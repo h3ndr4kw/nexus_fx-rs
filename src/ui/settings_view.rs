@@ -44,15 +44,17 @@ impl SettingsView {
 pub mod gpui_view {
     use super::*;
     use crate::theme::app_theme::AppPalette;
+    use crate::ui::main_workspace::gpui_workspace::MainWorkspace;
     use crate::ui::widgets::fuzzy_searchable_dropdown::gpui_widget::render_fuzzy_dropdown_display;
     use gpui::prelude::*;
-    use gpui::{div, px, rgb, FontWeight, SharedString};
+    use gpui::{div, px, rgb, Context, FontWeight, MouseButton, SharedString};
 
     pub fn render_settings_view(
         view: &SettingsView,
         show_startup_dialog: bool,
         ssh_logging_enabled: bool,
         palette: AppPalette,
+        cx: &mut Context<MainWorkspace>,
     ) -> gpui::Div {
         let mut container = div()
             .flex()
@@ -139,23 +141,81 @@ pub mod gpui_view {
             )
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.text_primary))
-                    .child(if show_startup_dialog {
-                        "☑ Show Sessions Manager dialog at startup"
-                    } else {
-                        "☐ Show Sessions Manager dialog at startup"
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.state.toggle_startup_dialog_setting();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(rgb(palette.primary_color))
+                            .bg(rgb(if show_startup_dialog {
+                                palette.primary_color
+                            } else {
+                                palette.surface_color
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x1E1E1E))
+                            .child(if show_startup_dialog { "✓" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(palette.text_primary))
+                            .child("Show Sessions Manager dialog at startup"),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.text_primary))
-                    .child(if ssh_logging_enabled {
-                        "☑ Enable SSH Session Logging globally (logs/ssh_<session>_<timestamp>.log)"
-                    } else {
-                        "☐ Enable SSH Session Logging globally (logs/ssh_<session>_<timestamp>.log)"
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.state.toggle_ssh_logging_setting();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(rgb(palette.primary_color))
+                            .bg(rgb(if ssh_logging_enabled {
+                                palette.primary_color
+                            } else {
+                                palette.surface_color
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x1E1E1E))
+                            .child(if ssh_logging_enabled { "✓" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(palette.text_primary))
+                            .child("Enable SSH Session Logging globally (logs/ssh_<session>_<timestamp>.log)"),
+                    ),
             )
             .child(
                 div()

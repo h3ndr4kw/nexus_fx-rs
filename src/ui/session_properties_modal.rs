@@ -199,13 +199,15 @@ impl SessionPropertiesModal {
 pub mod gpui_view {
     use super::*;
     use crate::theme::app_theme::AppPalette;
+    use crate::ui::main_workspace::gpui_workspace::MainWorkspace;
     use crate::ui::widgets::fuzzy_searchable_dropdown::gpui_widget::render_fuzzy_dropdown_display;
     use gpui::prelude::*;
-    use gpui::{div, px, rgb, FontWeight, SharedString};
+    use gpui::{div, px, rgb, Context, FontWeight, MouseButton, SharedString};
 
     pub fn render_session_properties_modal(
         modal: &SessionPropertiesModal,
         palette: AppPalette,
+        cx: &mut Context<MainWorkspace>,
     ) -> gpui::Div {
         let mut left_tree = div()
             .w(px(180.0))
@@ -226,6 +228,7 @@ pub mod gpui_view {
 
         for cat in PropertyCategory::ALL {
             let is_active = modal.active_category == *cat;
+            let category = *cat;
             left_tree = left_tree.child(
                 div()
                     .px(px(8.0))
@@ -242,6 +245,15 @@ pub mod gpui_view {
                     } else {
                         palette.text_primary
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _ev, _win, cx| {
+                            if let Some(m) = &mut this.state.active_properties_modal {
+                                m.active_category = category;
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(cat.label()),
             );
         }
@@ -433,24 +445,65 @@ pub mod gpui_view {
                 .items_center()
                 .justify_end()
                 .gap(px(8.0))
-                .child(action_btn("OK", palette.surface_color, palette))
-                .child(action_btn("Connect", palette.primary_color, palette))
-                .child(action_btn("Cancel", palette.error_color, palette)),
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(palette.surface_color))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.text_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                let _ = this.state.confirm_properties_modal(false);
+                                cx.notify();
+                            }),
+                        )
+                        .child("OK"),
+                )
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(palette.primary_color))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x1E1E1E))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                let _ = this.state.confirm_properties_modal(true);
+                                cx.notify();
+                            }),
+                        )
+                        .child("Connect"),
+                )
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(palette.error_color))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.text_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.cancel_properties_modal();
+                                cx.notify();
+                            }),
+                        )
+                        .child("Cancel"),
+                ),
         )
-    }
-
-    fn action_btn(label: &'static str, bg_hex: u32, palette: AppPalette) -> gpui::Div {
-        div()
-            .px(px(14.0))
-            .py(px(5.0))
-            .rounded(px(4.0))
-            .bg(rgb(bg_hex))
-            .border_1()
-            .border_color(rgb(palette.input_border_color))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(palette.text_primary))
-            .child(label)
     }
 
     fn form_field_label(label: &'static str, value: &str, palette: AppPalette) -> gpui::Div {

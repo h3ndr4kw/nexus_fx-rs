@@ -158,14 +158,23 @@ impl SessionsViewState {
 pub mod gpui_view {
     use super::*;
     use crate::theme::app_theme::AppPalette;
+    use crate::ui::main_workspace::gpui_workspace::MainWorkspace;
     use gpui::prelude::*;
-    use gpui::{div, px, rgb, FontWeight, SharedString};
+    use gpui::{div, px, rgb, Context, FontWeight, MouseButton, SharedString};
 
     pub fn render_sessions_table(
-        mgr: &SessionManager,
-        state: &SessionsViewState,
+        workspace: &MainWorkspace,
+        is_startup_modal: bool,
         palette: AppPalette,
+        cx: &mut Context<MainWorkspace>,
     ) -> gpui::Div {
+        let mgr = workspace.state.session_store.manager();
+        let state = if is_startup_modal {
+            &workspace.state.startup_dialog_state
+        } else {
+            &workspace.state.sessions_tab_state
+        };
+
         let rows = build_session_table_rows(mgr, state.current_folder_id.as_deref(), &state.search_query);
         let crumbs = state.breadcrumbs(mgr);
         let crumb_text = if crumbs.is_empty() {
@@ -198,14 +207,94 @@ pub mod gpui_view {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(toolbar_badge("+ New Session", palette.primary_color, palette))
-                            .child(toolbar_badge("+ New Folder", palette.surface_color, palette))
-                            .child(toolbar_badge("Connect", palette.success_color, palette))
-                            .child(toolbar_badge("Cut", palette.surface_color, palette))
-                            .child(toolbar_badge("Copy", palette.surface_color, palette))
-                            .child(toolbar_badge("Paste", palette.surface_color, palette))
-                            .child(toolbar_badge("Properties", palette.surface_color, palette))
-                            .child(toolbar_badge("Delete", palette.error_color, palette)),
+                            .child(interactive_toolbar_btn(
+                                "+ New Session",
+                                palette.primary_color,
+                                0x1E1E1E,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.create_new_session(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "+ New Folder",
+                                palette.surface_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.create_new_folder(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Connect",
+                                palette.success_color,
+                                0x1E1E1E,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.connect_selected_session(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Cut",
+                                palette.surface_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.cut_selected(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Copy",
+                                palette.surface_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.copy_selected(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Paste",
+                                palette.surface_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.paste_clipboard(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Properties",
+                                palette.surface_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.edit_selected_session(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "Delete",
+                                palette.error_color,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.delete_selected_session_or_folder(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -239,6 +328,17 @@ pub mod gpui_view {
                             .text_size(px(12.0))
                             .text_color(rgb(palette.primary_color))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev, _win, cx| {
+                                    if is_startup_modal {
+                                        this.state.startup_dialog_state.navigate_to_folder(None);
+                                    } else {
+                                        this.state.sessions_tab_state.navigate_to_folder(None);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
                             .child(SharedString::from(format!("📁 {}", crumb_text))),
                     )
                     .child(
@@ -246,8 +346,27 @@ pub mod gpui_view {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(toolbar_badge("⬆ Up Folder", palette.surface_secondary, palette))
-                            .child(toolbar_badge("↻ Refresh", palette.surface_secondary, palette)),
+                            .child(interactive_toolbar_btn(
+                                "⬆ Up Folder",
+                                palette.surface_secondary,
+                                palette.text_primary,
+                                palette,
+                                move |this, _, cx| {
+                                    this.state.navigate_up_folder(is_startup_modal);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                            .child(interactive_toolbar_btn(
+                                "↻ Refresh",
+                                palette.surface_secondary,
+                                palette.text_primary,
+                                palette,
+                                |_this, _, cx| {
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
                     ),
             )
             .child(
@@ -273,7 +392,7 @@ pub mod gpui_view {
                     .child(div().w(px(140.0)).child("Modified")),
             );
 
-        let mut rows_container = div().flex().flex_col().gap(px(2.0));
+        let mut rows_container = div().flex_1().flex().flex_col().gap(px(2.0)).overflow_hidden();
         for row in rows {
             let is_selected = state.selected_session_id.as_deref() == Some(row.id.as_str())
                 || state.selected_folder_id.as_deref() == Some(row.id.as_str());
@@ -282,6 +401,9 @@ pub mod gpui_view {
                 SessionRowKind::Session(_) if row.protocol_label == "LOCAL" => "💻",
                 SessionRowKind::Session(_) => "⚡",
             };
+            let row_id = row.id.clone();
+            let is_folder = matches!(row.kind, SessionRowKind::Folder(_));
+
             rows_container = rows_container.child(
                 div()
                     .flex()
@@ -294,8 +416,25 @@ pub mod gpui_view {
                     } else {
                         palette.surface_color
                     }))
+                    .border_1()
+                    .border_color(rgb(if is_selected {
+                        palette.primary_color
+                    } else {
+                        palette.surface_color
+                    }))
                     .text_size(px(12.0))
                     .text_color(rgb(palette.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _ev, _win, cx| {
+                            if is_folder {
+                                this.state.select_or_open_folder(&row_id, is_startup_modal);
+                            } else {
+                                this.state.select_or_connect_session(&row_id, is_startup_modal);
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .w(px(200.0))
@@ -335,11 +474,12 @@ pub mod gpui_view {
 
         table = table.child(rows_container);
 
-        if state.is_dialog_mode {
+        if is_startup_modal {
+            let is_checked = state.show_at_startup;
             table = table.child(
                 div()
                     .mt_auto()
-                    .pt(px(8.0))
+                    .pt(px(10.0))
                     .border_t_1()
                     .border_color(rgb(palette.input_border_color))
                     .flex()
@@ -347,21 +487,87 @@ pub mod gpui_view {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(palette.text_primary))
-                            .child(if state.show_at_startup {
-                                "☑ Show this dialog box at startup"
-                            } else {
-                                "☐ Show this dialog box at startup"
-                            }),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _win, cx| {
+                                    this.state.toggle_startup_dialog_setting();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .rounded(px(3.0))
+                                    .border_1()
+                                    .border_color(rgb(palette.primary_color))
+                                    .bg(rgb(if is_checked {
+                                        palette.primary_color
+                                    } else {
+                                        palette.surface_color
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x1E1E1E))
+                                    .child(if is_checked { "✓" } else { "" }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.text_primary))
+                                    .child("Show this dialog box at startup"),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(toolbar_badge("Connect", palette.primary_color, palette))
-                            .child(toolbar_badge("Close", palette.surface_color, palette)),
+                            .child(
+                                div()
+                                    .px(px(16.0))
+                                    .py(px(5.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(palette.primary_color))
+                                    .border_1()
+                                    .border_color(rgb(palette.input_border_color))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x1E1E1E))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _ev, _win, cx| {
+                                            this.state.connect_selected_session(true);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("Connect"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(16.0))
+                                    .py(px(5.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(palette.surface_color))
+                                    .border_1()
+                                    .border_color(rgb(palette.input_border_color))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.text_primary))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _ev, _win, cx| {
+                                            this.state.show_startup_sessions_modal = false;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("Close"),
+                            ),
                     ),
             );
         }
@@ -369,7 +575,15 @@ pub mod gpui_view {
         table
     }
 
-    fn toolbar_badge(label: &'static str, bg_hex: u32, palette: AppPalette) -> gpui::Div {
+    fn interactive_toolbar_btn(
+        label: &'static str,
+        bg_hex: u32,
+        text_hex: u32,
+        palette: AppPalette,
+        on_click: impl Fn(&mut MainWorkspace, &mut gpui::Window, &mut Context<MainWorkspace>)
+            + 'static,
+        cx: &mut Context<MainWorkspace>,
+    ) -> gpui::Div {
         div()
             .px(px(10.0))
             .py(px(4.0))
@@ -378,7 +592,14 @@ pub mod gpui_view {
             .border_1()
             .border_color(rgb(palette.input_border_color))
             .text_size(px(11.0))
-            .text_color(rgb(palette.text_primary))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(text_hex))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _ev, win, cx| {
+                    on_click(this, win, cx);
+                }),
+            )
             .child(label)
     }
 }

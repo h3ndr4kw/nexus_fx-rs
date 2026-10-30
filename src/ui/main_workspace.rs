@@ -176,6 +176,161 @@ impl MainWorkspaceState {
         self.settings_store.set_ssh_logging_enabled(next);
         self.nexus_state.global_ssh_logging_enabled = next;
     }
+
+    pub fn create_new_folder(&mut self, is_startup_modal: bool) {
+        let parent_id = if is_startup_modal {
+            self.startup_dialog_state.current_folder_id.clone()
+        } else {
+            self.sessions_tab_state.current_folder_id.clone()
+        };
+        self.session_store.create_folder("New Folder", parent_id, "");
+    }
+
+    pub fn create_new_session(&mut self, is_startup_modal: bool) {
+        let parent_id = if is_startup_modal {
+            self.startup_dialog_state.current_folder_id.clone()
+        } else {
+            self.sessions_tab_state.current_folder_id.clone()
+        };
+        self.open_new_session_modal(parent_id);
+    }
+
+    pub fn connect_selected_session(&mut self, is_startup_modal: bool) {
+        let selected_id = if is_startup_modal {
+            self.startup_dialog_state.selected_session_id.clone()
+        } else {
+            self.sessions_tab_state.selected_session_id.clone()
+        };
+
+        if let Some(id) = selected_id {
+            if let Some(s) = self.session_store.manager().get_session(&id).cloned() {
+                self.connect_session(&s, false);
+            }
+        } else if let Some(s) = self.session_store.manager().sessions().first().cloned() {
+            self.connect_session(&s, false);
+        }
+    }
+
+    pub fn edit_selected_session(&mut self, is_startup_modal: bool) {
+        let selected_id = if is_startup_modal {
+            self.startup_dialog_state.selected_session_id.clone()
+        } else {
+            self.sessions_tab_state.selected_session_id.clone()
+        };
+        if let Some(id) = selected_id {
+            self.open_edit_session_modal(&id);
+        }
+    }
+
+    pub fn delete_selected_session_or_folder(&mut self, is_startup_modal: bool) {
+        let (selected_sess, selected_folder) = if is_startup_modal {
+            (
+                self.startup_dialog_state.selected_session_id.clone(),
+                self.startup_dialog_state.selected_folder_id.clone(),
+            )
+        } else {
+            (
+                self.sessions_tab_state.selected_session_id.clone(),
+                self.sessions_tab_state.selected_folder_id.clone(),
+            )
+        };
+
+        if let Some(sid) = selected_sess {
+            self.session_store.delete_session(&sid);
+            if is_startup_modal {
+                self.startup_dialog_state.selected_session_id = None;
+            } else {
+                self.sessions_tab_state.selected_session_id = None;
+            }
+        } else if let Some(fid) = selected_folder {
+            self.session_store.delete_folder(&fid);
+            if is_startup_modal {
+                self.startup_dialog_state.selected_folder_id = None;
+            } else {
+                self.sessions_tab_state.selected_folder_id = None;
+            }
+        }
+    }
+
+    pub fn cut_selected(&mut self, is_startup_modal: bool) {
+        let state = if is_startup_modal {
+            &self.startup_dialog_state
+        } else {
+            &self.sessions_tab_state
+        };
+        if let Some(sid) = &state.selected_session_id {
+            self.session_store.cut_session(sid);
+        } else if let Some(fid) = &state.selected_folder_id {
+            self.session_store.cut_folder(fid);
+        }
+    }
+
+    pub fn copy_selected(&mut self, is_startup_modal: bool) {
+        let state = if is_startup_modal {
+            &self.startup_dialog_state
+        } else {
+            &self.sessions_tab_state
+        };
+        if let Some(sid) = &state.selected_session_id {
+            self.session_store.copy_session(sid);
+        } else if let Some(fid) = &state.selected_folder_id {
+            self.session_store.copy_folder(fid);
+        }
+    }
+
+    pub fn paste_clipboard(&mut self, is_startup_modal: bool) {
+        let target_folder = if is_startup_modal {
+            self.startup_dialog_state.current_folder_id.clone()
+        } else {
+            self.sessions_tab_state.current_folder_id.clone()
+        };
+        let _ = self.session_store.paste(target_folder);
+    }
+
+    pub fn navigate_up_folder(&mut self, is_startup_modal: bool) {
+        let mgr = self.session_store.manager().clone();
+        if is_startup_modal {
+            self.startup_dialog_state.navigate_up(&mgr);
+        } else {
+            self.sessions_tab_state.navigate_up(&mgr);
+        }
+    }
+
+    pub fn select_or_open_folder(&mut self, folder_id: &str, is_startup_modal: bool) {
+        let state = if is_startup_modal {
+            &mut self.startup_dialog_state
+        } else {
+            &mut self.sessions_tab_state
+        };
+        if state.selected_folder_id.as_deref() == Some(folder_id) {
+            state.navigate_to_folder(Some(folder_id.to_string()));
+        } else {
+            state.selected_folder_id = Some(folder_id.to_string());
+            state.selected_session_id = None;
+        }
+    }
+
+    pub fn select_or_connect_session(&mut self, session_id: &str, is_startup_modal: bool) {
+        let is_already_selected = if is_startup_modal {
+            self.startup_dialog_state.selected_session_id.as_deref() == Some(session_id)
+        } else {
+            self.sessions_tab_state.selected_session_id.as_deref() == Some(session_id)
+        };
+
+        if is_already_selected {
+            if let Some(s) = self.session_store.manager().get_session(session_id).cloned() {
+                self.connect_session(&s, false);
+            }
+        } else {
+            let state = if is_startup_modal {
+                &mut self.startup_dialog_state
+            } else {
+                &mut self.sessions_tab_state
+            };
+            state.selected_session_id = Some(session_id.to_string());
+            state.selected_folder_id = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -391,9 +546,10 @@ pub mod gpui_workspace {
 
             let active_body = match self.state.selected_tab {
                 AppTab::Sessions => render_sessions_table(
-                    self.state.session_store.manager(),
-                    &self.state.sessions_tab_state,
+                    self,
+                    false,
                     palette,
+                    cx,
                 ),
                 AppTab::Nexus => render_nexus_workspace(
                     &self.state.nexus_state,
@@ -409,6 +565,7 @@ pub mod gpui_workspace {
                     self.state.settings_store.show_session_dialog_at_startup(),
                     self.state.settings_store.ssh_logging_enabled(),
                     palette,
+                    cx,
                 ),
             };
 
@@ -429,23 +586,27 @@ pub mod gpui_workspace {
             if let Some(modal) = &self.state.active_properties_modal {
                 root = root.child(
                     div()
-                        .p(px(24.0))
+                        .absolute()
+                        .size_full()
+                        .bg(rgb(0x000000 & 0x77FFFFFF))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(render_session_properties_modal(modal, palette)),
+                        .child(render_session_properties_modal(modal, palette, cx)),
                 );
             } else if self.state.show_startup_sessions_modal {
                 root = root.child(
                     div()
-                        .p(px(24.0))
+                        .absolute()
+                        .size_full()
+                        .bg(rgb(0x000000 & 0x77FFFFFF))
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(
                             div()
                                 .w(px(860.0))
-                                .h(px(500.0))
+                                .h(px(520.0))
                                 .rounded(px(6.0))
                                 .bg(rgb(palette.surface_color))
                                 .border_1()
@@ -477,6 +638,8 @@ pub mod gpui_workspace {
                                                 .py(px(2.0))
                                                 .rounded(px(3.0))
                                                 .bg(rgb(palette.surface_color))
+                                                .border_1()
+                                                .border_color(rgb(palette.input_border_color))
                                                 .text_size(px(11.0))
                                                 .text_color(rgb(palette.error_color))
                                                 .on_mouse_down(
@@ -491,9 +654,10 @@ pub mod gpui_workspace {
                                         ),
                                 )
                                 .child(div().flex_1().child(render_sessions_table(
-                                    self.state.session_store.manager(),
-                                    &self.state.startup_dialog_state,
+                                    self,
+                                    true,
                                     palette,
+                                    cx,
                                 ))),
                         ),
                 );
