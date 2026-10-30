@@ -24,7 +24,7 @@ fn main() {
         };
 
         let _ = cx.open_window(window_options, |_window, cx| {
-            cx.new(|_cx| MainWorkspace::new(workspace_state))
+            cx.new(|cx| MainWorkspace::new(workspace_state, cx))
         });
     });
 }

@@ -375,16 +375,36 @@ pub mod gpui_workspace {
 
     pub struct MainWorkspace {
         pub state: MainWorkspaceState,
+        pub focus_handle: gpui::FocusHandle,
     }
 
     impl MainWorkspace {
-        pub fn new(state: MainWorkspaceState) -> Self {
-            Self { state }
+        pub fn new(state: MainWorkspaceState, cx: &mut Context<Self>) -> Self {
+            Self {
+                state,
+                focus_handle: cx.focus_handle(),
+            }
+        }
+
+        pub fn handle_key_down(&mut self, ev: &gpui::KeyDownEvent) -> bool {
+            if let Some(modal) = &mut self.state.active_properties_modal {
+                if ev.keystroke.key.as_str() == "escape" && modal.active_dropdown.is_none() {
+                    self.state.cancel_properties_modal();
+                    return true;
+                }
+                if ev.keystroke.key.as_str() == "enter" && modal.active_dropdown.is_none() {
+                    let _ = self.state.confirm_properties_modal(false);
+                    return true;
+                }
+                return modal.handle_key_down(ev);
+            }
+            false
         }
     }
 
     impl Render for MainWorkspace {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            window.focus(&self.focus_handle, cx);
             let palette = self.state.settings_store.active_palette();
 
             let title_bar = div()
@@ -577,6 +597,13 @@ pub mod gpui_workspace {
 
             let mut root = div()
                 .size_full()
+                .relative()
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _win, cx| {
+                    if this.handle_key_down(ev) {
+                        cx.notify();
+                    }
+                }))
                 .flex()
                 .flex_col()
                 .bg(rgb(palette.background))
@@ -587,6 +614,8 @@ pub mod gpui_workspace {
                 root = root.child(
                     div()
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .bg(rgb(0x000000 & 0x77FFFFFF))
                         .flex()
@@ -598,6 +627,8 @@ pub mod gpui_workspace {
                 root = root.child(
                     div()
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .bg(rgb(0x000000 & 0x77FFFFFF))
                         .flex()
