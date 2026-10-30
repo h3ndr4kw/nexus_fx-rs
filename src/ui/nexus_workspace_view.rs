@@ -5,6 +5,9 @@ use crate::services::session_manager::{CircularJumpHostError, ResolvedSshRoute, 
 use crate::services::ssh_log_service::SshLogService;
 use crate::services::ssh_tunnel_manager::SshTunnelManager;
 use crate::services::terminal_session::{TerminalBuffer, TerminalSessionHandle};
+use crate::ui::interactive_runbook_sidebar::{
+    InteractiveRunbookSidebarState, SYNCED_TARGET_LABEL,
+};
 use crate::ui::widgets::fuzzy_searchable_dropdown::FuzzyDropdownState;
 
 pub const MAX_COMMAND_HISTORY: usize = 200;
@@ -50,6 +53,7 @@ pub struct NexusPaneState {
     pub tunnel_manager: SshTunnelManager,
     pub log_service: SshLogService,
     pub global_ssh_logging_enabled: bool,
+    pub runbook_sidebar: InteractiveRunbookSidebarState,
 }
 
 impl Default for NexusPaneState {
@@ -78,6 +82,7 @@ impl Default for NexusPaneState {
             tunnel_manager: SshTunnelManager::new(),
             log_service: SshLogService::default(),
             global_ssh_logging_enabled: false,
+            runbook_sidebar: InteractiveRunbookSidebarState::default(),
         }
     }
 }
@@ -177,8 +182,91 @@ impl NexusPaneState {
             .filter(|sel| items.contains(sel))
             .unwrap_or(BroadcastTarget::AllConnectedSessions);
 
+        let target_labels: Vec<String> = items.iter().map(|t| t.label()).collect();
         self.broadcast_target_dropdown.items = items;
         self.broadcast_target_dropdown.selected_item = Some(current_sel);
+        self.runbook_sidebar.sync_available_targets(&target_labels);
+    }
+
+    pub fn resolve_recipients_for_target(&self, target: &BroadcastTarget) -> Vec<TerminalSessionHandle> {
+        let mut recipients: Vec<TerminalSessionHandle> = Vec::new();
+        match target {
+            BroadcastTarget::AllConnectedSessions => {
+                for tab in self.left_tabs.iter().chain(self.right_tabs.iter()) {
+                    recipients.push(tab.terminal.clone());
+                }
+            }
+            BroadcastTarget::ActiveLeftAndRightSplitPanes => {
+                if let Some(left) = self.active_left_tab() {
+                    recipients.push(left.terminal.clone());
+                }
+                if self.is_split_view
+                    && let Some(right) = self.active_right_tab()
+                {
+                    recipients.push(right.terminal.clone());
+                }
+            }
+            BroadcastTarget::SingleTab { tab_id, .. } => {
+                for tab in self.left_tabs.iter().chain(self.right_tabs.iter()) {
+                    if &tab.tab_id == tab_id {
+                        recipients.push(tab.terminal.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        recipients
+    }
+
+    pub fn execute_notebook_script_cell(
+        &mut self,
+        block_id: &str,
+        selection_range: Option<(usize, usize)>,
+    ) -> usize {
+        let Some(doc) = self.runbook_sidebar.active_document() else {
+            return 0;
+        };
+        let Some(block) = doc.blocks.iter().find(|b| b.id == block_id) else {
+            return 0;
+        };
+        let lines = block.lines_to_execute(selection_range);
+        if lines.is_empty() {
+            return 0;
+        }
+
+        let override_label = block
+            .target_node_override
+            .clone()
+            .unwrap_or_else(|| SYNCED_TARGET_LABEL.to_string());
+
+        let resolved_target = if override_label == SYNCED_TARGET_LABEL {
+            self.broadcast_target_dropdown
+                .selected_item
+                .clone()
+                .unwrap_or(BroadcastTarget::AllConnectedSessions)
+        } else {
+            self.broadcast_target_dropdown
+                .items
+                .iter()
+                .find(|t| t.label() == override_label)
+                .cloned()
+                .unwrap_or(BroadcastTarget::AllConnectedSessions)
+        };
+
+        let target_label = resolved_target.label();
+        let recipients = self.resolve_recipients_for_target(&resolved_target);
+
+        for line in &lines {
+            for handle in &recipients {
+                handle.with_lock(|buf| {
+                    buf.send_line(line);
+                });
+            }
+        }
+
+        self.runbook_sidebar
+            .record_block_execution(block_id, &target_label, &lines);
+        recipients.len()
     }
 
     pub fn active_left_tab(&self) -> Option<&ConnectedTerminalTab> {
@@ -294,6 +382,9 @@ pub mod gpui_view {
     use crate::models::session_models::SessionProtocol;
     use crate::theme::app_theme::{AppPalette, NexusTerminalFontFamily};
     use crate::theme::terminal_theme::TerminalPalette;
+    use crate::ui::interactive_runbook_sidebar::gpui_view::{
+        render_floating_send_progress_dialog, render_interactive_runbook_sidebar,
+    };
     use crate::ui::widgets::fuzzy_searchable_dropdown::gpui_widget::render_fuzzy_dropdown_display;
     use gpui::prelude::*;
     use gpui::{div, px, rgb, FontWeight, SharedString};
@@ -322,6 +413,12 @@ pub mod gpui_view {
                 palette,
                 terminal_palette,
                 font_family,
+            ));
+        }
+        if state.runbook_sidebar.is_visible {
+            split_row = split_row.child(render_interactive_runbook_sidebar(
+                &state.runbook_sidebar,
+                palette,
             ));
         }
 
@@ -440,7 +537,7 @@ pub mod gpui_view {
                     .child("Send ⏎"),
             );
 
-        div()
+        let mut workspace_col = div()
             .flex()
             .flex_col()
             .size_full()
@@ -449,7 +546,19 @@ pub mod gpui_view {
             .bg(rgb(palette.background))
             .child(top_bar)
             .child(split_row)
-            .child(broadcast_bar)
+            .child(broadcast_bar);
+
+        if let Some(progress) = &state.runbook_sidebar.active_send_progress {
+            workspace_col = workspace_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(render_floating_send_progress_dialog(progress, palette)),
+            );
+        }
+
+        workspace_col
     }
 
     fn render_terminal_pane(
@@ -690,5 +799,59 @@ mod tests {
 
         state.close_left_tab(0);
         assert_eq!(state.tunnel_manager.active_tunnel_count(), 0);
+    }
+
+    #[test]
+    fn execute_notebook_script_cell_dispatches_lines_to_target_and_updates_progress_dialog() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "nexus_fx_nb_exec_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut mgr = SessionManager::new_in_memory();
+        let s1 = mgr.create_session(SessionProfile::new_ssh("OAM_1", "10.0.0.10", 22, "root"));
+        let mut state = NexusPaneState::default();
+        state.runbook_sidebar = InteractiveRunbookSidebarState::new(&temp_dir);
+        state.open_session(&mgr, &s1, false).unwrap();
+
+        state
+            .runbook_sidebar
+            .create_new_notebook("ops", &["All Connected Sessions".to_string()])
+            .unwrap();
+        let h_id = state.runbook_sidebar.active_document().unwrap().blocks[0]
+            .id
+            .clone();
+        let cell_id = state
+            .runbook_sidebar
+            .insert_block_below(
+                &h_id,
+                crate::models::playbook_models::PlaybookBlockType::ScriptCell,
+                &["All Connected Sessions".to_string()],
+            )
+            .unwrap();
+        state
+            .runbook_sidebar
+            .update_block_content(&cell_id, "echo step1\necho step2");
+
+        let count = state.execute_notebook_script_cell(&cell_id, None);
+        assert_eq!(count, 1);
+
+        state.left_tabs[0].terminal.with_lock(|buf| {
+            assert_eq!(
+                buf.sent_inputs(),
+                &["echo step1\n".to_string(), "echo step2\n".to_string()]
+            );
+        });
+
+        let progress = state
+            .runbook_sidebar
+            .active_send_progress
+            .as_ref()
+            .expect("progress dialog state should be populated");
+        assert!(progress.is_completed);
+        assert_eq!(progress.total_lines, 2);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

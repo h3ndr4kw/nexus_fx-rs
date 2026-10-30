@@ -1,3 +1,4 @@
+pub mod playbook_parser;
 pub mod session_manager;
 pub mod settings_service;
 pub mod ssh_log_service;
