@@ -1,5 +1,6 @@
 use crate::services::settings_service::{AppSettings, SettingsService};
 use crate::theme::app_theme::{AppPalette, AppThemeType, NexusTerminalFontFamily};
+use crate::theme::terminal_theme::{NexusTerminalThemeMode, TerminalPalette};
 
 #[derive(Debug, Clone)]
 pub enum SettingsStoreEvent {
@@ -45,8 +46,16 @@ impl SettingsStore {
         self.inner.active_palette()
     }
 
+    pub fn active_terminal_palette(&self) -> TerminalPalette {
+        self.inner.active_terminal_palette()
+    }
+
     pub fn app_theme(&self) -> AppThemeType {
         self.inner.settings().app_theme
+    }
+
+    pub fn terminal_theme_mode(&self) -> NexusTerminalThemeMode {
+        self.inner.settings().terminal_theme_mode
     }
 
     pub fn terminal_font_family(&self) -> NexusTerminalFontFamily {
@@ -57,8 +66,16 @@ impl SettingsStore {
         self.inner.settings().show_session_dialog_at_startup
     }
 
+    pub fn ssh_logging_enabled(&self) -> bool {
+        self.inner.settings().ssh_logging_enabled
+    }
+
     pub fn set_app_theme(&mut self, theme: AppThemeType) {
         self.inner.set_app_theme(theme);
+    }
+
+    pub fn set_terminal_theme_mode(&mut self, mode: NexusTerminalThemeMode) {
+        self.inner.set_terminal_theme_mode(mode);
     }
 
     pub fn set_terminal_font_family(&mut self, font: NexusTerminalFontFamily) {
@@ -67,6 +84,10 @@ impl SettingsStore {
 
     pub fn set_show_session_dialog_at_startup(&mut self, show: bool) {
         self.inner.set_show_session_dialog_at_startup(show);
+    }
+
+    pub fn set_ssh_logging_enabled(&mut self, enabled: bool) {
+        self.inner.set_ssh_logging_enabled(enabled);
     }
 }
 
