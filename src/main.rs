@@ -4,13 +4,10 @@ use nexus_fx_rs::ui::main_workspace::MainWorkspaceState;
 
 #[cfg(feature = "gui")]
 fn main() {
-    use gpui::{
-        px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds,
-        WindowOptions,
-    };
+    use gpui::{px, size, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
     use nexus_fx_rs::ui::main_workspace::gpui_workspace::MainWorkspace;
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         let session_store = SessionStore::load_default();
         let settings_store = SettingsStore::load_default();
         let workspace_state = MainWorkspaceState::new(session_store, settings_store);
