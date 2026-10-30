@@ -15,6 +15,20 @@ impl WindowCaptionButtons {
     ];
 }
 
+#[cfg(target_os = "windows")]
+mod win32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn GetActiveWindow() -> isize;
+        pub fn GetForegroundWindow() -> isize;
+        pub fn ShowWindowAsync(hwnd: isize, n_cmd_show: i32) -> i32;
+        pub fn IsZoomed(hwnd: isize) -> i32;
+    }
+
+    pub const SW_MAXIMIZE: i32 = 3;
+    pub const SW_RESTORE: i32 = 9;
+}
+
 #[cfg(feature = "gui")]
 pub fn render_window_caption_buttons(
     window: &gpui::Window,
@@ -24,6 +38,16 @@ pub fn render_window_caption_buttons(
     use gpui::prelude::*;
     use gpui::{div, px, rgb, FontWeight, MouseButton};
 
+    #[cfg(target_os = "windows")]
+    let is_maximized = window.is_maximized()
+        || unsafe {
+            let mut hwnd = win32::GetActiveWindow();
+            if hwnd == 0 {
+                hwnd = win32::GetForegroundWindow();
+            }
+            hwnd != 0 && win32::IsZoomed(hwnd) != 0
+        };
+    #[cfg(not(target_os = "windows"))]
     let is_maximized = window.is_maximized();
 
     let minimize_btn = div()
@@ -66,7 +90,26 @@ pub fn render_window_caption_buttons(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_this, _ev, window, cx| {
-                window.zoom_window();
+                #[cfg(target_os = "windows")]
+                unsafe {
+                    let mut hwnd = win32::GetActiveWindow();
+                    if hwnd == 0 {
+                        hwnd = win32::GetForegroundWindow();
+                    }
+                    if hwnd != 0 {
+                        if win32::IsZoomed(hwnd) != 0 {
+                            win32::ShowWindowAsync(hwnd, win32::SW_RESTORE);
+                        } else {
+                            win32::ShowWindowAsync(hwnd, win32::SW_MAXIMIZE);
+                        }
+                    } else {
+                        window.zoom_window();
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    window.zoom_window();
+                }
                 cx.notify();
             }),
         )
