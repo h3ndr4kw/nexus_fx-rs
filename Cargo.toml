@@ -1,0 +1,24 @@
+[package]
+name = "nexus_fx-rs"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["gui"]
+gui = ["dep:gpui", "dep:gpui-component", "dep:gpui-kit-assets", "dep:rfd"]
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6.0"
+gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, features = ["font-kit", "windows-manifest"], optional = true }
+gpui-component = { version = "0.8.1", optional = true }
+gpui-kit-assets = { version = "0.8.1", optional = true }
+nucleo-matcher = "0.3"
+rfd = { version = "0.15", optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+thiserror = "2.0"
+uuid = { version = "1.10", features = ["v4", "serde"] }
