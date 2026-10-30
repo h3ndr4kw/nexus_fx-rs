@@ -482,7 +482,7 @@ pub mod gpui_workspace {
                                 )
                                 .child("+ Quick Session"),
                         )
-                        .child(render_window_caption_buttons(palette)),
+                        .child(render_window_caption_buttons(window, palette, cx)),
                 );
 
             let mut sidebar = div()
