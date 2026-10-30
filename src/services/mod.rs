@@ -1,3 +1,4 @@
+pub mod file_explorer_service;
 pub mod playbook_parser;
 pub mod session_manager;
 pub mod settings_service;

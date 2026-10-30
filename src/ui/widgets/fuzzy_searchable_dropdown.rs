@@ -81,6 +81,7 @@ pub fn split_highlighted_segments(label: &str, matched_indices: &[u32]) -> Vec<(
 }
 
 /// State model for `FuzzySearchableDropdown<T>` usable in both unit tests and GPUI rendering.
+#[derive(Clone)]
 pub struct FuzzyDropdownState<T: Clone + PartialEq + 'static> {
     pub id: String,
     pub items: Vec<T>,
@@ -90,6 +91,20 @@ pub struct FuzzyDropdownState<T: Clone + PartialEq + 'static> {
     pub is_open: bool,
     pub search_query: String,
     pub highlighted_index: usize,
+}
+
+impl<T: Clone + PartialEq + std::fmt::Debug + 'static> std::fmt::Debug for FuzzyDropdownState<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FuzzyDropdownState")
+            .field("id", &self.id)
+            .field("items", &self.items)
+            .field("selected_item", &self.selected_item)
+            .field("placeholder", &self.placeholder)
+            .field("is_open", &self.is_open)
+            .field("search_query", &self.search_query)
+            .field("highlighted_index", &self.highlighted_index)
+            .finish()
+    }
 }
 
 impl<T: Clone + PartialEq + 'static> FuzzyDropdownState<T> {
