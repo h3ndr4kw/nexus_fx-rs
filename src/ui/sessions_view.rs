@@ -200,6 +200,7 @@ pub mod gpui_view {
                             .gap(px(6.0))
                             .child(toolbar_badge("+ New Session", palette.primary_color, palette))
                             .child(toolbar_badge("+ New Folder", palette.surface_color, palette))
+                            .child(toolbar_badge("Connect", palette.success_color, palette))
                             .child(toolbar_badge("Cut", palette.surface_color, palette))
                             .child(toolbar_badge("Copy", palette.surface_color, palette))
                             .child(toolbar_badge("Paste", palette.surface_color, palette))
@@ -228,15 +229,26 @@ pub mod gpui_view {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .justify_between()
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
                     .bg(rgb(palette.surface_color))
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.primary_color))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(format!("📁 {}", crumb_text))),
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(palette.primary_color))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(format!("📁 {}", crumb_text))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(toolbar_badge("⬆ Up Folder", palette.surface_secondary, palette))
+                            .child(toolbar_badge("↻ Refresh", palette.surface_secondary, palette)),
+                    ),
             )
             .child(
                 // Table Header

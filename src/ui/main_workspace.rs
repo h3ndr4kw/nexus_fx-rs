@@ -1,6 +1,8 @@
 use crate::models::session_models::{SessionProfile, SessionProtocol};
+use crate::services::session_manager::SessionManagerError;
 use crate::state::session_store::SessionStore;
 use crate::state::settings_store::SettingsStore;
+use crate::theme::app_theme::{AppThemeType, NexusTerminalFontFamily};
 use crate::ui::file_explorer_placeholder_view::FileExplorerPlaceholderView;
 use crate::ui::nexus_workspace_view::NexusPaneState;
 use crate::ui::session_properties_modal::SessionPropertiesModal;
@@ -102,6 +104,90 @@ impl MainWorkspaceState {
             self.session_store.manager(),
         ));
     }
+
+    pub fn open_edit_session_modal(&mut self, session_id: &str) {
+        if let Some(existing) = self.session_store.manager().get_session(session_id).cloned() {
+            self.active_properties_modal = Some(SessionPropertiesModal::new(
+                existing,
+                self.session_store.manager(),
+            ));
+        }
+    }
+
+    pub fn confirm_properties_modal(
+        &mut self,
+        connect_now: bool,
+    ) -> Result<SessionProfile, SessionManagerError> {
+        let Some(modal) = &mut self.active_properties_modal else {
+            return Err(SessionManagerError::Validation("No active modal".into()));
+        };
+        let validated = modal.validate(self.session_store.manager())?;
+        let is_new = modal.is_new;
+
+        if is_new {
+            self.session_store.create_session(validated.clone());
+        } else {
+            self.session_store.update_session(validated.clone())?;
+        }
+        self.file_explorer_view
+            .refresh_targets(self.session_store.manager());
+        self.active_properties_modal = None;
+
+        if connect_now {
+            self.connect_session(&validated, false);
+        }
+        Ok(validated)
+    }
+
+    pub fn cancel_properties_modal(&mut self) {
+        self.active_properties_modal = None;
+    }
+
+    pub fn apply_selected_theme(&mut self, theme: AppThemeType) {
+        self.settings_store.set_app_theme(theme);
+        self.settings_view.theme_dropdown.selected_item = Some(theme);
+        self.settings_view.theme_dropdown.is_open = false;
+    }
+
+    pub fn apply_selected_font(&mut self, font: NexusTerminalFontFamily) {
+        self.settings_store.set_terminal_font_family(font);
+        self.settings_view.font_dropdown.selected_item = Some(font);
+        self.settings_view.font_dropdown.is_open = false;
+    }
+
+    pub fn toggle_startup_dialog_setting(&mut self) {
+        let next = !self.settings_store.show_session_dialog_at_startup();
+        self.settings_store.set_show_session_dialog_at_startup(next);
+        self.startup_dialog_state.show_at_startup = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::app_theme::AppThemeType;
+
+    #[test]
+    fn workspace_interactive_handlers_manage_sessions_modals_and_settings() {
+        let mut ws = MainWorkspaceState::new(
+            SessionStore::new_in_memory(),
+            SettingsStore::new_in_memory(),
+        );
+        ws.open_new_session_modal(None);
+        assert!(ws.active_properties_modal.is_some());
+
+        if let Some(modal) = &mut ws.active_properties_modal {
+            modal.draft.name = "PROD_OAM".to_string();
+            modal.draft.host = "10.20.30.40".to_string();
+        }
+        assert!(ws.confirm_properties_modal(true).is_ok());
+        assert!(ws.active_properties_modal.is_none());
+        assert_eq!(ws.selected_tab, AppTab::Nexus);
+        assert_eq!(ws.nexus_state.left_tabs.len(), 1);
+
+        ws.apply_selected_theme(AppThemeType::Dracula);
+        assert_eq!(ws.settings_store.app_theme(), AppThemeType::Dracula);
+    }
 }
 
 #[cfg(feature = "gui")]
@@ -181,7 +267,32 @@ pub mod gpui_workspace {
                                 .child("Rust + GPUI Edition"),
                         ),
                 )
-                .child(render_window_caption_buttons(palette));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(palette.surface_color))
+                                .border_1()
+                                .border_color(rgb(palette.input_border_color))
+                                .text_size(px(11.0))
+                                .text_color(rgb(palette.primary_color))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _ev, _win, cx| {
+                                        this.state.open_new_session_modal(None);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("+ Quick Session"),
+                        )
+                        .child(render_window_caption_buttons(palette)),
+                );
 
             let mut sidebar = div()
                 .w(px(170.0))
