@@ -3,6 +3,7 @@ use crate::services::session_manager::SessionManagerError;
 use crate::state::session_store::SessionStore;
 use crate::state::settings_store::SettingsStore;
 use crate::theme::app_theme::{AppThemeType, NexusTerminalFontFamily};
+use crate::theme::terminal_theme::NexusTerminalThemeMode;
 use crate::ui::file_explorer_placeholder_view::FileExplorerPlaceholderView;
 use crate::ui::nexus_workspace_view::NexusPaneState;
 use crate::ui::session_properties_modal::SessionPropertiesModal;
@@ -60,6 +61,9 @@ impl MainWorkspaceState {
         startup_dialog_state.is_dialog_mode = true;
         startup_dialog_state.show_at_startup = show_startup;
 
+        let mut nexus_state = NexusPaneState::default();
+        nexus_state.global_ssh_logging_enabled = settings_store.ssh_logging_enabled();
+
         Self {
             session_store,
             settings_store,
@@ -69,7 +73,7 @@ impl MainWorkspaceState {
             sessions_tab_state: SessionsViewState::default(),
             startup_dialog_state,
             active_properties_modal: None,
-            nexus_state: NexusPaneState::default(),
+            nexus_state,
             file_explorer_view,
             settings_view,
         }
@@ -149,6 +153,12 @@ impl MainWorkspaceState {
         self.settings_view.theme_dropdown.is_open = false;
     }
 
+    pub fn apply_selected_terminal_theme(&mut self, mode: NexusTerminalThemeMode) {
+        self.settings_store.set_terminal_theme_mode(mode);
+        self.settings_view.terminal_theme_dropdown.selected_item = Some(mode);
+        self.settings_view.terminal_theme_dropdown.is_open = false;
+    }
+
     pub fn apply_selected_font(&mut self, font: NexusTerminalFontFamily) {
         self.settings_store.set_terminal_font_family(font);
         self.settings_view.font_dropdown.selected_item = Some(font);
@@ -159,6 +169,12 @@ impl MainWorkspaceState {
         let next = !self.settings_store.show_session_dialog_at_startup();
         self.settings_store.set_show_session_dialog_at_startup(next);
         self.startup_dialog_state.show_at_startup = next;
+    }
+
+    pub fn toggle_ssh_logging_setting(&mut self) {
+        let next = !self.settings_store.ssh_logging_enabled();
+        self.settings_store.set_ssh_logging_enabled(next);
+        self.nexus_state.global_ssh_logging_enabled = next;
     }
 }
 
@@ -379,13 +395,19 @@ pub mod gpui_workspace {
                     &self.state.sessions_tab_state,
                     palette,
                 ),
-                AppTab::Nexus => render_nexus_workspace(&self.state.nexus_state, palette),
+                AppTab::Nexus => render_nexus_workspace(
+                    &self.state.nexus_state,
+                    palette,
+                    self.state.settings_store.active_terminal_palette(),
+                    self.state.settings_store.terminal_font_family(),
+                ),
                 AppTab::FileExplorer => {
                     render_file_explorer_placeholder(&self.state.file_explorer_view, palette)
                 }
                 AppTab::Settings => render_settings_view(
                     &self.state.settings_view,
                     self.state.settings_store.show_session_dialog_at_startup(),
+                    self.state.settings_store.ssh_logging_enabled(),
                     palette,
                 ),
             };

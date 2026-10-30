@@ -1,9 +1,11 @@
 use crate::services::settings_service::SettingsService;
 use crate::theme::app_theme::{AppThemeType, NexusTerminalFontFamily};
+use crate::theme::terminal_theme::NexusTerminalThemeMode;
 use crate::ui::widgets::fuzzy_searchable_dropdown::FuzzyDropdownState;
 
 pub struct SettingsView {
     pub theme_dropdown: FuzzyDropdownState<AppThemeType>,
+    pub terminal_theme_dropdown: FuzzyDropdownState<NexusTerminalThemeMode>,
     pub font_dropdown: FuzzyDropdownState<NexusTerminalFontFamily>,
     pub status_message: Option<String>,
 }
@@ -18,6 +20,13 @@ impl SettingsView {
                 Some(current.app_theme),
                 |t| format!("{} ({})", t.label(), t.id()),
                 "Select App Color Theme",
+            ),
+            terminal_theme_dropdown: FuzzyDropdownState::new(
+                "settings_terminal_theme_mode",
+                NexusTerminalThemeMode::ALL.to_vec(),
+                Some(current.terminal_theme_mode),
+                |m| m.label().to_string(),
+                "Select Terminal Theme Mode",
             ),
             font_dropdown: FuzzyDropdownState::new(
                 "settings_terminal_font",
@@ -42,6 +51,7 @@ pub mod gpui_view {
     pub fn render_settings_view(
         view: &SettingsView,
         show_startup_dialog: bool,
+        ssh_logging_enabled: bool,
         palette: AppPalette,
     ) -> gpui::Div {
         let mut container = div()
@@ -72,7 +82,7 @@ pub mod gpui_view {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .w(px(150.0))
+                            .w(px(170.0))
                             .text_size(px(12.0))
                             .text_color(rgb(palette.text_color))
                             .child("App Color Theme:"),
@@ -90,7 +100,26 @@ pub mod gpui_view {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .w(px(150.0))
+                            .w(px(170.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb(palette.text_color))
+                            .child("Terminal Theme Mode:"),
+                    )
+                    .child(
+                        div().w(px(300.0)).child(render_fuzzy_dropdown_display(
+                            &view.terminal_theme_dropdown,
+                            palette,
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(170.0))
                             .text_size(px(12.0))
                             .text_color(rgb(palette.text_color))
                             .child("Terminal Font:"),
@@ -106,7 +135,7 @@ pub mod gpui_view {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(palette.primary_color))
-                    .child("Startup & Sessions"),
+                    .child("Startup & SSH Session Logging"),
             )
             .child(
                 div()
@@ -116,6 +145,16 @@ pub mod gpui_view {
                         "☑ Show Sessions Manager dialog at startup"
                     } else {
                         "☐ Show Sessions Manager dialog at startup"
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.text_primary))
+                    .child(if ssh_logging_enabled {
+                        "☑ Enable SSH Session Logging globally (logs/ssh_<session>_<timestamp>.log)"
+                    } else {
+                        "☐ Enable SSH Session Logging globally (logs/ssh_<session>_<timestamp>.log)"
                     }),
             )
             .child(
