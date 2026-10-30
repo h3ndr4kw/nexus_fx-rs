@@ -5,7 +5,8 @@ edition = "2024"
 
 [features]
 default = ["gui"]
-gui = ["dep:gpui", "dep:gpui-component", "dep:gpui-kit-assets", "dep:rfd"]
+gui = ["dep:gpui", "dep:rfd"]
+gpui-kit = ["gui", "dep:gpui-component", "dep:gpui-kit-assets"]
 
 [dependencies]
 anyhow = "1.0"

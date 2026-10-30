@@ -1,0 +1,372 @@
+use crate::models::session_models::{SessionProfile, SessionProtocol};
+use crate::state::session_store::SessionStore;
+use crate::state::settings_store::SettingsStore;
+use crate::ui::file_explorer_placeholder_view::FileExplorerPlaceholderView;
+use crate::ui::nexus_workspace_view::NexusPaneState;
+use crate::ui::session_properties_modal::SessionPropertiesModal;
+use crate::ui::sessions_view::SessionsViewState;
+use crate::ui::settings_view::SettingsView;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppTab {
+    #[default]
+    Sessions,
+    Nexus,
+    FileExplorer,
+    Settings,
+}
+
+impl AppTab {
+    pub const ALL: &'static [AppTab] = &[
+        AppTab::Sessions,
+        AppTab::Nexus,
+        AppTab::FileExplorer,
+        AppTab::Settings,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::Nexus => "Nexus",
+            Self::FileExplorer => "File Explorer",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+pub struct MainWorkspaceState {
+    pub session_store: SessionStore,
+    pub settings_store: SettingsStore,
+    pub selected_tab: AppTab,
+    pub is_sidebar_visible: bool,
+    pub show_startup_sessions_modal: bool,
+    pub sessions_tab_state: SessionsViewState,
+    pub startup_dialog_state: SessionsViewState,
+    pub active_properties_modal: Option<SessionPropertiesModal>,
+    pub nexus_state: NexusPaneState,
+    pub file_explorer_view: FileExplorerPlaceholderView,
+    pub settings_view: SettingsView,
+}
+
+impl MainWorkspaceState {
+    pub fn new(session_store: SessionStore, settings_store: SettingsStore) -> Self {
+        let show_startup = settings_store.show_session_dialog_at_startup();
+        let file_explorer_view = FileExplorerPlaceholderView::new(session_store.manager());
+        let settings_view = SettingsView::new(settings_store.service());
+
+        let mut startup_dialog_state = SessionsViewState::default();
+        startup_dialog_state.is_dialog_mode = true;
+        startup_dialog_state.show_at_startup = show_startup;
+
+        Self {
+            session_store,
+            settings_store,
+            selected_tab: AppTab::Sessions,
+            is_sidebar_visible: true,
+            show_startup_sessions_modal: show_startup,
+            sessions_tab_state: SessionsViewState::default(),
+            startup_dialog_state,
+            active_properties_modal: None,
+            nexus_state: NexusPaneState::default(),
+            file_explorer_view,
+            settings_view,
+        }
+    }
+
+    pub fn connect_session(&mut self, session: &SessionProfile, open_in_right_split: bool) {
+        if self
+            .nexus_state
+            .open_session(self.session_store.manager(), session, open_in_right_split)
+            .is_ok()
+        {
+            self.selected_tab = AppTab::Nexus;
+            self.show_startup_sessions_modal = false;
+        }
+    }
+
+    pub fn open_session_in_file_explorer(&mut self, session: &SessionProfile) {
+        if session.protocol != SessionProtocol::Ssh {
+            return;
+        }
+        self.file_explorer_view
+            .open_session_on_right(self.session_store.manager(), session);
+        self.selected_tab = AppTab::FileExplorer;
+        self.show_startup_sessions_modal = false;
+    }
+
+    pub fn open_new_session_modal(&mut self, parent_folder_id: Option<String>) {
+        let mut draft = SessionProfile::new_ssh("New Session", "", 22, "root");
+        draft.parent_id = parent_folder_id;
+        self.active_properties_modal = Some(SessionPropertiesModal::new(
+            draft,
+            self.session_store.manager(),
+        ));
+    }
+}
+
+#[cfg(feature = "gui")]
+pub mod gpui_workspace {
+    use super::*;
+    use crate::ui::file_explorer_placeholder_view::gpui_view::render_file_explorer_placeholder;
+    use crate::ui::nexus_workspace_view::gpui_view::render_nexus_workspace;
+    use crate::ui::session_properties_modal::gpui_view::render_session_properties_modal;
+    use crate::ui::sessions_view::gpui_view::render_sessions_table;
+    use crate::ui::settings_view::gpui_view::render_settings_view;
+    use crate::ui::widgets::window_caption_buttons::render_window_caption_buttons;
+    use gpui::prelude::*;
+    use gpui::{div, px, rgb, Context, FontWeight, MouseButton, SharedString, Window};
+
+    pub struct MainWorkspace {
+        pub state: MainWorkspaceState,
+    }
+
+    impl MainWorkspace {
+        pub fn new(state: MainWorkspaceState) -> Self {
+            Self { state }
+        }
+    }
+
+    impl Render for MainWorkspace {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let palette = self.state.settings_store.active_palette();
+
+            let title_bar = div()
+                .h(px(38.0))
+                .px(px(12.0))
+                .bg(rgb(palette.surface_secondary))
+                .border_b_1()
+                .border_color(rgb(palette.input_border_color))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(3.0))
+                                .text_size(px(14.0))
+                                .text_color(rgb(palette.text_color))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _ev, _win, cx| {
+                                        this.state.is_sidebar_visible =
+                                            !this.state.is_sidebar_visible;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("☰"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .text_color(rgb(palette.primary_color))
+                                .child("⚡"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(palette.text_primary))
+                                .child("NexusFX"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(palette.text_muted))
+                                .child("Rust + GPUI Edition"),
+                        ),
+                )
+                .child(render_window_caption_buttons(palette));
+
+            let mut sidebar = div()
+                .w(px(170.0))
+                .h_full()
+                .p(px(8.0))
+                .bg(rgb(palette.surface_secondary))
+                .border_r_1()
+                .border_color(rgb(palette.input_border_color))
+                .flex()
+                .flex_col()
+                .gap(px(4.0));
+
+            for tab in [AppTab::Sessions, AppTab::Nexus, AppTab::FileExplorer] {
+                let is_selected = self.state.selected_tab == tab;
+                sidebar = sidebar.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(if is_selected {
+                            palette.surface_color
+                        } else {
+                            palette.surface_secondary
+                        }))
+                        .border_1()
+                        .border_color(rgb(if is_selected {
+                            palette.primary_color
+                        } else {
+                            palette.surface_secondary
+                        }))
+                        .text_size(px(12.0))
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(if is_selected {
+                            palette.primary_color
+                        } else {
+                            palette.text_primary
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _ev, _win, cx| {
+                                this.state.selected_tab = tab;
+                                cx.notify();
+                            }),
+                        )
+                        .child(tab.label()),
+                );
+            }
+
+            let is_settings = self.state.selected_tab == AppTab::Settings;
+            sidebar = sidebar.child(
+                div()
+                    .mt_auto()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(if is_settings {
+                        palette.surface_color
+                    } else {
+                        palette.surface_secondary
+                    }))
+                    .text_size(px(12.0))
+                    .text_color(rgb(if is_settings {
+                        palette.primary_color
+                    } else {
+                        palette.text_primary
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.state.selected_tab = AppTab::Settings;
+                            cx.notify();
+                        }),
+                    )
+                    .child(AppTab::Settings.label()),
+            );
+
+            let active_body = match self.state.selected_tab {
+                AppTab::Sessions => render_sessions_table(
+                    self.state.session_store.manager(),
+                    &self.state.sessions_tab_state,
+                    palette,
+                ),
+                AppTab::Nexus => render_nexus_workspace(&self.state.nexus_state, palette),
+                AppTab::FileExplorer => {
+                    render_file_explorer_placeholder(&self.state.file_explorer_view, palette)
+                }
+                AppTab::Settings => render_settings_view(
+                    &self.state.settings_view,
+                    self.state.settings_store.show_session_dialog_at_startup(),
+                    palette,
+                ),
+            };
+
+            let mut main_row = div().flex_1().flex();
+            if self.state.is_sidebar_visible {
+                main_row = main_row.child(sidebar);
+            }
+            main_row = main_row.child(div().flex_1().child(active_body));
+
+            let mut root = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(palette.background))
+                .child(title_bar)
+                .child(main_row);
+
+            if let Some(modal) = &self.state.active_properties_modal {
+                root = root.child(
+                    div()
+                        .p(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(render_session_properties_modal(modal, palette)),
+                );
+            } else if self.state.show_startup_sessions_modal {
+                root = root.child(
+                    div()
+                        .p(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(860.0))
+                                .h(px(500.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(palette.surface_color))
+                                .border_1()
+                                .border_color(rgb(palette.primary_color))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .px(px(14.0))
+                                        .py(px(10.0))
+                                        .bg(rgb(palette.surface_secondary))
+                                        .border_b_1()
+                                        .border_color(rgb(palette.input_border_color))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(SharedString::from(
+                                                    "Sessions — Startup Manager",
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(8.0))
+                                                .py(px(2.0))
+                                                .rounded(px(3.0))
+                                                .bg(rgb(palette.surface_color))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(palette.error_color))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _ev, _win, cx| {
+                                                        this.state.show_startup_sessions_modal =
+                                                            false;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child("Close ✕"),
+                                        ),
+                                )
+                                .child(div().flex_1().child(render_sessions_table(
+                                    self.state.session_store.manager(),
+                                    &self.state.startup_dialog_state,
+                                    palette,
+                                ))),
+                        ),
+                );
+            }
+
+            root
+        }
+    }
+}
