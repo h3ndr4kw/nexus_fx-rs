@@ -439,7 +439,8 @@ impl TerminalEngine for GhosttyEngine {
             TextScope::ScreenAndScrollback => {
                 let Ok(mut formatter) = Formatter::new(
                     &self.term,
-                    FormatterOptions::new().with_format(Format::Plain).with_trim(true),
+                    // Soft-wrapped rows are joined back into their lines.
+                    FormatterOptions::new().with_format(Format::Plain).with_trim(true).with_unwrap(true),
                 ) else {
                     return String::new();
                 };

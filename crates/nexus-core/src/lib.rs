@@ -1,6 +1,7 @@
 //! NexusFX core: data, terminal, connections and the headless workspace.
 //! This crate must never depend on gpui or any other UI crate.
 
+pub mod connection;
 pub mod fsio;
 pub mod known_hosts;
 pub mod paths;
