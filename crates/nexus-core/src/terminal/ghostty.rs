@@ -1,0 +1,471 @@
+//! The engine on libghostty-vt. This is the only file that names
+//! ghostty-vt types.
+
+use ghostty_vt::Terminal;
+use ghostty_vt::error::Error as GhosttyError;
+use ghostty_vt::fmt::{Format, Formatter, FormatterOptions};
+use ghostty_vt::key;
+use ghostty_vt::mouse;
+use ghostty_vt::paste;
+use ghostty_vt::render::{CellIterator, RenderState, RowIterator};
+use ghostty_vt::screen::{CellWide, Screen};
+use ghostty_vt::selection::{FormatOptions, SelectWordOptions, Selection};
+use ghostty_vt::style::{Palette, RgbColor, Style, Underline};
+use ghostty_vt::terminal::{
+    Event, Mode, Options, Point, PointCoordinate, ScrollViewport,
+};
+
+use super::engine::{Scroll, SelectionRequest, TerminalEngine, TextScope};
+use super::frame::{Cursor, Frame, GridPoint, Rgb, Row, Run, RunStyle, Scrollbar};
+use super::input::{Key, KeyInput, Mods, MouseButton, MouseInput, MouseKind};
+use super::theme::TerminalColors;
+
+/// Cell size assumed until the first `resize` (the mouse encoder needs one).
+const DEFAULT_CELL_PX: (u32, u32) = (8, 16);
+/// ghostty limits scrollback in bytes as well as lines; give the byte limit
+/// enough room that the line limit is the one that applies.
+const BYTES_PER_SCROLLBACK_LINE: usize = 1024;
+
+pub(super) struct GhosttyEngine {
+    term: Terminal,
+    render: RenderState,
+    rows: RowIterator,
+    cells: CellIterator,
+    keys: key::Encoder,
+    mouse: mouse::Encoder,
+    replies: Vec<u8>,
+    cell_px: (u32, u32),
+    /// The 256-colour palette ghostty starts with; the theme replaces 0..16.
+    base_palette: [RgbColor; 256],
+    buttons_down: u8,
+}
+
+impl GhosttyEngine {
+    pub(super) fn new(cols: u16, rows: u16, scrollback_lines: u32, colors: &TerminalColors) -> Self {
+        let lines = scrollback_lines as usize;
+        let mut term = Terminal::new(Options {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            max_scrollback: lines.saturating_mul(BYTES_PER_SCROLLBACK_LINE).max(1 << 20),
+        })
+        .expect("libghostty-vt could not create a terminal");
+        let _ = term.set_scrollback_max_lines(Some(lines));
+        let _ = term.resize(cols.max(1), rows.max(1), DEFAULT_CELL_PX.0, DEFAULT_CELL_PX.1);
+        let base_palette = term
+            .default_color_palette()
+            .map(|p| p.0)
+            .unwrap_or([RgbColor { r: 0, g: 0, b: 0 }; 256]);
+        let mut engine = Self {
+            term,
+            render: RenderState::new().expect("render state"),
+            rows: RowIterator::new().expect("row iterator"),
+            cells: CellIterator::new().expect("cell iterator"),
+            keys: key::Encoder::new().expect("key encoder"),
+            mouse: mouse::Encoder::new().expect("mouse encoder"),
+            replies: Vec::new(),
+            cell_px: DEFAULT_CELL_PX,
+            base_palette,
+            buttons_down: 0,
+        };
+        engine.set_colors(colors);
+        engine
+    }
+
+    fn drain_events(&mut self) {
+        for event in self.term.events() {
+            if let Event::PtyWrite(bytes) = event {
+                self.replies.extend_from_slice(&bytes);
+            }
+        }
+    }
+
+    fn viewport_ref(&self, p: GridPoint) -> Option<ghostty_vt::screen::GridRef<'_>> {
+        self.term
+            .grid_ref(Point::Viewport(PointCoordinate { x: p.col, y: u32::from(p.row) }))
+            .ok()
+    }
+
+    fn mods(m: Mods) -> key::Mods {
+        let mut out = key::Mods::empty();
+        if m.shift {
+            out |= key::Mods::SHIFT;
+        }
+        if m.ctrl {
+            out |= key::Mods::CTRL;
+        }
+        if m.alt {
+            out |= key::Mods::ALT;
+        }
+        if m.meta {
+            out |= key::Mods::SUPER;
+        }
+        out
+    }
+}
+
+fn rgb(c: RgbColor) -> Rgb {
+    Rgb(c.r, c.g, c.b)
+}
+
+fn ghostty_rgb(c: Rgb) -> RgbColor {
+    RgbColor { r: c.0, g: c.1, b: c.2 }
+}
+
+fn run_style(s: &Style) -> RunStyle {
+    RunStyle {
+        bold: s.bold,
+        italic: s.italic,
+        underline: s.underline != Underline::None,
+        faint: s.faint,
+        strikethrough: s.strikethrough,
+    }
+}
+
+/// The physical key ghostty expects for a printable character.
+fn char_key(c: char) -> key::Key {
+    use key::Key as K;
+    match c.to_ascii_lowercase() {
+        'a' => K::A, 'b' => K::B, 'c' => K::C, 'd' => K::D, 'e' => K::E, 'f' => K::F,
+        'g' => K::G, 'h' => K::H, 'i' => K::I, 'j' => K::J, 'k' => K::K, 'l' => K::L,
+        'm' => K::M, 'n' => K::N, 'o' => K::O, 'p' => K::P, 'q' => K::Q, 'r' => K::R,
+        's' => K::S, 't' => K::T, 'u' => K::U, 'v' => K::V, 'w' => K::W, 'x' => K::X,
+        'y' => K::Y, 'z' => K::Z,
+        '0' | ')' => K::Digit0, '1' | '!' => K::Digit1, '2' | '@' => K::Digit2,
+        '3' | '#' => K::Digit3, '4' | '$' => K::Digit4, '5' | '%' => K::Digit5,
+        '6' | '^' => K::Digit6, '7' | '&' => K::Digit7, '8' | '*' => K::Digit8,
+        '9' | '(' => K::Digit9,
+        ' ' => K::Space,
+        '`' | '~' => K::Backquote,
+        '\\' | '|' => K::Backslash,
+        '[' | '{' => K::BracketLeft,
+        ']' | '}' => K::BracketRight,
+        ',' | '<' => K::Comma,
+        '=' | '+' => K::Equal,
+        '-' | '_' => K::Minus,
+        '.' | '>' => K::Period,
+        '\'' | '"' => K::Quote,
+        ';' | ':' => K::Semicolon,
+        '/' | '?' => K::Slash,
+        _ => K::Unidentified,
+    }
+}
+
+fn function_key(n: u8) -> key::Key {
+    use key::Key as K;
+    match n {
+        1 => K::F1, 2 => K::F2, 3 => K::F3, 4 => K::F4, 5 => K::F5, 6 => K::F6,
+        7 => K::F7, 8 => K::F8, 9 => K::F9, 10 => K::F10, 11 => K::F11, 12 => K::F12,
+        13 => K::F13, 14 => K::F14, 15 => K::F15, 16 => K::F16, 17 => K::F17, 18 => K::F18,
+        19 => K::F19, 20 => K::F20, 21 => K::F21, 22 => K::F22, 23 => K::F23, 24 => K::F24,
+        _ => K::Unidentified,
+    }
+}
+
+impl TerminalEngine for GhosttyEngine {
+    fn write(&mut self, bytes: &[u8]) {
+        self.term.vt_write(bytes);
+        self.drain_events();
+    }
+
+    fn take_replies(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.replies)
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16, cell_width_px: u32, cell_height_px: u32) {
+        self.cell_px = (cell_width_px.max(1), cell_height_px.max(1));
+        let _ = self.term.resize(cols.max(1), rows.max(1), self.cell_px.0, self.cell_px.1);
+        self.drain_events();
+    }
+
+    fn size(&self) -> (u16, u16) {
+        (self.term.cols().unwrap_or(1), self.term.rows().unwrap_or(1))
+    }
+
+    fn frame(&mut self) -> Frame {
+        let (cols, rows) = self.size();
+        let mut frame = Frame {
+            cols,
+            rows,
+            title: self.term.title().unwrap_or_default().to_string(),
+            alt_screen: matches!(self.term.active_screen(), Ok(Screen::Alternate)),
+            mouse_reporting: self.term.is_mouse_tracking().unwrap_or(false),
+            ..Frame::default()
+        };
+        if let Ok(sb) = self.term.scrollbar() {
+            frame.scrollbar = Scrollbar {
+                total_rows: sb.total as usize,
+                viewport_rows: sb.len as usize,
+                offset: sb.offset as usize,
+            };
+            frame.at_bottom = sb.offset + sb.len >= sb.total;
+        }
+
+        let Ok(snapshot) = self.render.update(&self.term) else {
+            return frame;
+        };
+        let (default_fg, default_bg) = match snapshot.colors() {
+            Ok(c) => (rgb(c.foreground), rgb(c.background)),
+            Err(_) => (Rgb(0xFF, 0xFF, 0xFF), Rgb(0, 0, 0)),
+        };
+        // The cursor is shown wherever it is in the viewport, even when the
+        // program hid it (the Dart terminal uses alwaysShowCursor).
+        if let Ok(Some(c)) = snapshot.cursor_viewport() {
+            frame.cursor = Some(Cursor { col: c.x, row: c.y });
+        }
+
+        let mut text = String::new();
+        if let Ok(mut row_iter) = self.rows.update(&snapshot) {
+            while let Some(row) = row_iter.next() {
+                let mut out = Row {
+                    runs: Vec::new(),
+                    selection: row
+                        .selection()
+                        .ok()
+                        .flatten()
+                        .map(|s| (s.start_x, s.end_x.saturating_add(1))),
+                };
+                let Ok(mut cell_iter) = self.cells.update(row) else {
+                    frame.lines.push(out);
+                    continue;
+                };
+                let mut col: u16 = 0;
+                while let Some(cell) = cell_iter.next() {
+                    let wide = cell.raw_cell().and_then(|c| c.wide()).unwrap_or(CellWide::Narrow);
+                    if wide == CellWide::SpacerTail {
+                        // The second half of a wide character: already counted.
+                        col += 1;
+                        continue;
+                    }
+                    let style = cell.style().unwrap_or_default();
+                    text.clear();
+                    if !style.invisible {
+                        let _ = cell.graphemes_utf8(&mut text);
+                    }
+                    if text.is_empty() {
+                        text.push(' ');
+                    }
+                    let mut fg = cell.fg_color().ok().flatten().map(rgb).unwrap_or(default_fg);
+                    let mut bg = cell.bg_color().ok().flatten().map(rgb);
+                    if style.inverse {
+                        let new_fg = bg.unwrap_or(default_bg);
+                        bg = Some(fg);
+                        fg = new_fg;
+                    }
+                    let cells = if wide == CellWide::Wide { 2 } else { 1 };
+                    let run_style = run_style(&style);
+                    match out.runs.last_mut() {
+                        Some(last) if last.fg == fg && last.bg == bg && last.style == run_style => {
+                            last.text.push_str(&text);
+                            last.cells += cells;
+                        }
+                        _ => out.runs.push(Run {
+                            col,
+                            cells,
+                            text: text.clone(),
+                            fg,
+                            bg,
+                            style: run_style,
+                        }),
+                    }
+                    col += if wide == CellWide::Wide { 1 } else { cells };
+                }
+                frame.lines.push(out);
+            }
+        }
+        let _ = snapshot.clean();
+        frame
+    }
+
+    fn scroll(&mut self, scroll: Scroll) {
+        let target = match scroll {
+            Scroll::Lines(n) => ScrollViewport::Delta(n as isize),
+            Scroll::Top => ScrollViewport::Top,
+            Scroll::Bottom => ScrollViewport::Bottom,
+            Scroll::ToRow(r) => ScrollViewport::Row(r),
+        };
+        self.term.scroll_viewport(target);
+    }
+
+    fn encode_key(&mut self, input: &KeyInput) -> Vec<u8> {
+        let Ok(mut event) = key::Event::new() else {
+            return Vec::new();
+        };
+        let (logical, text) = match input.key {
+            Key::Char(c) => {
+                let text = input.text.clone().or_else(|| (!c.is_control()).then(|| c.to_string()));
+                event.set_unshifted_codepoint(c.to_ascii_lowercase());
+                (char_key(c), text)
+            }
+            Key::Enter => (key::Key::Enter, None),
+            Key::Tab => (key::Key::Tab, None),
+            Key::Backspace => (key::Key::Backspace, None),
+            Key::Escape => (key::Key::Escape, None),
+            Key::Up => (key::Key::ArrowUp, None),
+            Key::Down => (key::Key::ArrowDown, None),
+            Key::Left => (key::Key::ArrowLeft, None),
+            Key::Right => (key::Key::ArrowRight, None),
+            Key::Home => (key::Key::Home, None),
+            Key::End => (key::Key::End, None),
+            Key::PageUp => (key::Key::PageUp, None),
+            Key::PageDown => (key::Key::PageDown, None),
+            Key::Insert => (key::Key::Insert, None),
+            Key::Delete => (key::Key::Delete, None),
+            Key::F(n) => (function_key(n), None),
+        };
+        event
+            .set_action(key::Action::Press)
+            .set_key(logical)
+            .set_mods(Self::mods(input.mods))
+            .set_utf8(text);
+        self.keys.set_options_from_terminal(&self.term);
+        let mut out = Vec::with_capacity(16);
+        let _ = self.keys.encode_to_vec(&event, &mut out);
+        out
+    }
+
+    fn encode_paste(&mut self, text: &str) -> Vec<u8> {
+        let bracketed = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+        let mut data = text.as_bytes().to_vec();
+        let mut buf = vec![0u8; data.len() + 16];
+        loop {
+            match paste::encode(&mut data, bracketed, &mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    return buf;
+                }
+                Err(GhosttyError::OutOfSpace { required }) => {
+                    // The data was modified in place; start again from the text.
+                    data = text.as_bytes().to_vec();
+                    buf = vec![0u8; required];
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
+    }
+
+    fn encode_mouse(&mut self, input: &MouseInput) -> Vec<u8> {
+        if !self.term.is_mouse_tracking().unwrap_or(false) {
+            return Vec::new();
+        }
+        let Ok(mut event) = mouse::Event::new() else {
+            return Vec::new();
+        };
+        let to_button = |b: MouseButton| match b {
+            MouseButton::Left => mouse::Button::Left,
+            MouseButton::Middle => mouse::Button::Middle,
+            MouseButton::Right => mouse::Button::Right,
+        };
+        let (action, button) = match input.kind {
+            MouseKind::Press(b) => {
+                self.buttons_down = self.buttons_down.saturating_add(1);
+                (mouse::Action::Press, to_button(b))
+            }
+            MouseKind::Release(b) => {
+                self.buttons_down = self.buttons_down.saturating_sub(1);
+                (mouse::Action::Release, to_button(b))
+            }
+            MouseKind::WheelUp => (mouse::Action::Press, mouse::Button::Four),
+            MouseKind::WheelDown => (mouse::Action::Press, mouse::Button::Five),
+        };
+        let (cw, ch) = self.cell_px;
+        let (cols, rows) = self.size();
+        event
+            .set_action(action)
+            .set_button(Some(button))
+            .set_mods(Self::mods(input.mods))
+            .set_position(mouse::Position {
+                x: (u32::from(input.at.col) * cw + cw / 2) as f32,
+                y: (u32::from(input.at.row) * ch + ch / 2) as f32,
+            });
+        self.mouse
+            .set_options_from_terminal(&self.term)
+            .set_size(mouse::EncoderSize {
+                screen_width: u32::from(cols) * cw,
+                screen_height: u32::from(rows) * ch,
+                cell_width: cw,
+                cell_height: ch,
+                padding_top: 0,
+                padding_bottom: 0,
+                padding_right: 0,
+                padding_left: 0,
+            })
+            .set_any_button_pressed(self.buttons_down > 0);
+        let mut out = Vec::with_capacity(16);
+        let _ = self.mouse.encode_to_vec(&event, &mut out);
+        out
+    }
+
+    fn select(&mut self, request: SelectionRequest) {
+        let term = &self.term;
+        let selection = match request {
+            SelectionRequest::Clear => None,
+            SelectionRequest::Range { anchor, head } => {
+                match (self.viewport_ref(anchor), self.viewport_ref(head)) {
+                    (Some(a), Some(h)) => Some(Selection::new(a, h, false)),
+                    _ => None,
+                }
+            }
+            SelectionRequest::Word(at) => self
+                .viewport_ref(at)
+                .and_then(|r| term.select_word(SelectWordOptions::new(r)).ok().flatten()),
+            SelectionRequest::All => term.select_all().ok().flatten(),
+        };
+        let _ = term.set_selection(selection.as_ref());
+    }
+
+    fn selection_text(&mut self) -> Option<String> {
+        let bytes = self
+            .term
+            .format_selection_alloc(FormatOptions::new().with_trim(true))
+            .ok()
+            .flatten()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn text(&mut self, scope: TextScope) -> String {
+        match scope {
+            TextScope::Screen => {
+                let frame = self.frame();
+                let mut out = String::new();
+                for (i, row) in frame.lines.iter().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    let line: String = row.runs.iter().map(|r| r.text.as_str()).collect();
+                    out.push_str(line.trim_end());
+                }
+                out
+            }
+            TextScope::ScreenAndScrollback => {
+                let Ok(mut formatter) = Formatter::new(
+                    &self.term,
+                    FormatterOptions::new().with_format(Format::Plain).with_trim(true),
+                ) else {
+                    return String::new();
+                };
+                formatter
+                    .format_alloc()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        // Erase the scrollback (ED 3) and the screen (ED 2), cursor home. This
+        // only changes local state: nothing is sent to the program.
+        self.term.vt_write(b"\x1b[3J\x1b[2J\x1b[H");
+        self.drain_events();
+    }
+
+    fn set_colors(&mut self, colors: &TerminalColors) {
+        let mut palette = self.base_palette;
+        for (slot, c) in palette.iter_mut().zip(colors.ansi.iter()) {
+            *slot = ghostty_rgb(*c);
+        }
+        let _ = self.term.set_default_color_palette(Some(Palette(palette)));
+        let _ = self.term.set_default_fg_color(Some(ghostty_rgb(colors.foreground)));
+        let _ = self.term.set_default_bg_color(Some(ghostty_rgb(colors.background)));
+        let _ = self.term.set_default_cursor_color(Some(ghostty_rgb(colors.cursor)));
+    }
+}

@@ -1,5 +1,8 @@
 //! NexusFX desktop app. In Stage 1A this is only a release-build proof.
 
+use nexus_core::settings::TerminalThemeMode;
+use nexus_core::terminal::{TextScope, builtin_colors, new_engine};
+
 use gpui::{
     App, AppContext, Bounds, Context, IntoElement, Render, SharedString, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, size,
@@ -17,15 +20,9 @@ impl Render for ProbeView {
 
 fn main() {
     let smoke = std::env::args().any(|a| a == "--smoke");
-    let text = match nexus_core::terminal::probe() {
-        Ok(t) => t.trim_end().to_string(),
-        Err(e) => {
-            eprintln!("probe failed: {e}");
-            std::process::exit(1);
-        }
-    };
+    let text = engine_first_line();
     if smoke {
-        println!("probe: {text}");
+        println!("engine: {text}");
     }
 
     gpui_platform::application().run(move |cx: &mut App| {
@@ -51,4 +48,18 @@ fn main() {
             cx.quit();
         }
     });
+}
+
+/// Writes a fixed string through the terminal engine and returns the first
+/// screen line, proving the engine links and runs in this binary.
+fn engine_first_line() -> String {
+    let colors = builtin_colors(TerminalThemeMode::AntigravityDark).expect("built-in theme");
+    let mut engine = new_engine(80, 24, 1000, &colors);
+    engine.write(b"ghostty-vt ok");
+    engine
+        .text(TextScope::Screen)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
