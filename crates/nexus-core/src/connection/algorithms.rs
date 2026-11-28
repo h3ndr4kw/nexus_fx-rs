@@ -168,8 +168,12 @@ pub fn build_algorithms(ssh_macs: &str, custom_ssh_options: &str) -> AlgorithmPr
 /// The russh preference lists for `prefs`. Names russh does not know are
 /// skipped. Compression keeps russh's default.
 pub fn to_russh(prefs: &AlgorithmPrefs) -> Preferred {
-    let kex: Vec<kex::Name> =
+    let mut kex: Vec<kex::Name> =
         prefs.kex.iter().filter_map(|n| kex::Name::try_from(*n).ok()).collect();
+    // Markers, not algorithms: russh decides on strict KEX (Terrapin
+    // mitigation) and RFC 8308 ext-info by finding them in this list.
+    kex.push(kex::EXTENSION_SUPPORT_AS_CLIENT);
+    kex.push(kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT);
     let key: Vec<russh::keys::Algorithm> = prefs
         .host_key
         .iter()
@@ -270,7 +274,7 @@ mod tests {
         let cipher: Vec<&str> = r.cipher.iter().map(AsRef::as_ref).collect();
         let mac: Vec<&str> = r.mac.iter().map(AsRef::as_ref).collect();
         let key: Vec<String> = r.key.iter().map(|a| a.to_string()).collect();
-        assert_eq!(kex, p.kex);
+        assert_eq!(&kex[..p.kex.len()], p.kex);
         assert_eq!(cipher, p.cipher);
         assert_eq!(mac, p.mac);
         assert_eq!(key, p.host_key);
@@ -285,9 +289,18 @@ mod tests {
             mac: vec!["hmac-md5", "hmac-sha1"],
         };
         let r = to_russh(&p);
-        assert_eq!(r.kex.len(), 1);
+        assert_eq!(r.kex.len(), 1 + 2); // one algorithm and the two markers
         assert_eq!(r.key.len(), 1);
         assert!(r.cipher.is_empty());
         assert_eq!(r.mac.len(), 1);
+    }
+
+    #[test]
+    fn to_russh_keeps_the_strict_kex_and_ext_info_markers() {
+        for opts in ["", "KexAlgorithms=diffie-hellman-group14-sha1"] {
+            let r = to_russh(&build_algorithms("auto", opts));
+            assert!(r.kex.contains(&kex::EXTENSION_SUPPORT_AS_CLIENT), "{opts}");
+            assert!(r.kex.contains(&kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT), "{opts}");
+        }
     }
 }

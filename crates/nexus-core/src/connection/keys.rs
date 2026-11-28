@@ -60,6 +60,18 @@ fn parse_private_key(
     }
 
     let pass = passphrase.filter(|p| !p.is_empty());
+    if let Some(legacy) = legacy_encrypted(pem) {
+        let Some(pass) = pass else {
+            return Err(KeyLoadError(format!(
+                "{source} is protected by a passphrase; enter it in the session properties."
+            )));
+        };
+        let decrypted = decrypt_legacy(&legacy, pass, source)?;
+        // A wrong passphrase can still leave valid padding; the key then
+        // fails to parse.
+        return keys::decode_secret_key(&decrypted, None)
+            .map_err(|_| KeyLoadError(format!("Wrong passphrase for {source}.")));
+    }
     match keys::decode_secret_key(pem, pass) {
         Ok(key) => Ok(key),
         Err(keys::Error::KeyIsEncrypted) => Err(KeyLoadError(format!(
@@ -77,6 +89,107 @@ fn parse_private_key(
             }
         }
     }
+}
+
+/// An OpenSSL-style encrypted `RSA PRIVATE KEY` / `EC PRIVATE KEY` block.
+struct LegacyEncrypted {
+    label: &'static str,
+    cipher: String,
+    iv: Vec<u8>,
+    data: Vec<u8>,
+}
+
+fn legacy_encrypted(pem: &str) -> Option<LegacyEncrypted> {
+    let label = if pem.contains("-----BEGIN RSA PRIVATE KEY-----") {
+        "RSA PRIVATE KEY"
+    } else if pem.contains("-----BEGIN EC PRIVATE KEY-----") {
+        "EC PRIVATE KEY"
+    } else {
+        return None;
+    };
+    let begin = format!("-----BEGIN {label}-----");
+    let mut lines = pem.lines().skip_while(|l| l.trim() != begin);
+    lines.next()?;
+    let (mut encrypted, mut dek, mut body) = (false, None, String::new());
+    for l in lines {
+        let l = l.trim();
+        if l.starts_with("-----END ") {
+            break;
+        }
+        if let Some(v) = l.strip_prefix("Proc-Type:") {
+            encrypted = v.contains("ENCRYPTED");
+        } else if let Some(v) = l.strip_prefix("DEK-Info:") {
+            dek = Some(v.trim().to_string());
+        } else if !l.is_empty() {
+            body.push_str(l);
+        }
+    }
+    if !encrypted {
+        return None;
+    }
+    let dek = dek.unwrap_or_default();
+    let (cipher, iv_hex) = dek.split_once(',').unwrap_or((dek.as_str(), ""));
+    let iv = (0..iv_hex.len() / 2)
+        .map_while(|i| u8::from_str_radix(iv_hex.get(i * 2..i * 2 + 2)?, 16).ok())
+        .collect();
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.decode(body).unwrap_or_default();
+    Some(LegacyEncrypted { label, cipher: cipher.trim().to_string(), iv, data })
+}
+
+/// Decrypts with OpenSSL's legacy scheme (MD5 EVP_BytesToKey, one round,
+/// salt = first 8 bytes of the IV) and returns the key as an unencrypted PEM.
+fn decrypt_legacy(k: &LegacyEncrypted, pass: &str, source: &str) -> Result<String, KeyLoadError> {
+    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    use base64::Engine as _;
+    use md5::{Digest, Md5};
+
+    let key_len = match k.cipher.to_ascii_uppercase().as_str() {
+        "AES-128-CBC" => 16,
+        "AES-192-CBC" => 24,
+        "AES-256-CBC" => 32,
+        _ => {
+            return Err(KeyLoadError(format!(
+                "{source} uses an unsupported key encryption ({}).",
+                k.cipher
+            )));
+        }
+    };
+    let wrong = || KeyLoadError(format!("Wrong passphrase for {source}."));
+    if k.iv.len() != 16 {
+        return Err(KeyLoadError(format!("{source} could not be parsed: invalid DEK-Info header")));
+    }
+    let mut key = Vec::new();
+    let mut last: Vec<u8> = Vec::new();
+    while key.len() < key_len {
+        let mut h = Md5::new();
+        h.update(&last);
+        h.update(pass.as_bytes());
+        h.update(&k.iv[..8]);
+        last = h.finalize().to_vec();
+        key.extend_from_slice(&last);
+    }
+    key.truncate(key_len);
+
+    let plain = match key_len {
+        16 => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &k.iv)
+            .map(|c| c.decrypt_padded_vec_mut::<Pkcs7>(&k.data)),
+        24 => cbc::Decryptor::<aes::Aes192>::new_from_slices(&key, &k.iv)
+            .map(|c| c.decrypt_padded_vec_mut::<Pkcs7>(&k.data)),
+        _ => cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, &k.iv)
+            .map(|c| c.decrypt_padded_vec_mut::<Pkcs7>(&k.data)),
+    }
+    .map_err(|_| wrong())?
+    .map_err(|_| wrong())?;
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(plain);
+    let mut out = format!("-----BEGIN {}-----\n", k.label);
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {}-----\n", k.label));
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -202,5 +315,49 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
         );
         assert!(err(&p, None).starts_with(&format!("{p} is not a supported key type: ")));
+    }
+
+    const RSA_PLAIN: &str = include_str!("test_keys/rsa_plain.pem");
+    const RSA_AES128: &str = include_str!("test_keys/rsa_aes128.pem");
+    const RSA_AES256: &str = include_str!("test_keys/rsa_aes256.pem");
+    const RSA_DES3: &str = include_str!("test_keys/rsa_des3.pem");
+    const EC_AES256: &str = include_str!("test_keys/ec_aes256.pem");
+
+    #[test]
+    fn legacy_pem_keys_load_like_dart() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = write(&dir, "plain", RSA_PLAIN);
+        assert!(load_private_key(&plain, None, &home()).unwrap().algorithm().is_rsa());
+
+        let a128 = write(&dir, "a128", RSA_AES128);
+        assert!(load_private_key(&a128, Some("hunter2"), &home()).unwrap().algorithm().is_rsa());
+        assert_eq!(err(&a128, Some("wrong")), format!("Wrong passphrase for {a128}."));
+        assert_eq!(
+            err(&a128, None),
+            format!("{a128} is protected by a passphrase; enter it in the session properties.")
+        );
+
+        let a256 = write(&dir, "a256", RSA_AES256);
+        assert!(load_private_key(&a256, Some("hunter2"), &home()).unwrap().algorithm().is_rsa());
+        assert_eq!(err(&a256, Some("wrong")), format!("Wrong passphrase for {a256}."));
+
+        let ec = write(&dir, "ec", EC_AES256);
+        let key = load_private_key(&ec, Some("hunter2"), &home()).unwrap();
+        assert!(matches!(key.algorithm(), Algorithm::Ecdsa { .. }));
+        assert_eq!(err(&ec, Some("wrong")), format!("Wrong passphrase for {ec}."));
+        assert_eq!(
+            err(&ec, None),
+            format!("{ec} is protected by a passphrase; enter it in the session properties.")
+        );
+    }
+
+    #[test]
+    fn an_unsupported_legacy_cipher_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let des = write(&dir, "des", RSA_DES3);
+        assert_eq!(
+            err(&des, Some("hunter2")),
+            format!("{des} uses an unsupported key encryption (DES-EDE3-CBC).")
+        );
     }
 }
