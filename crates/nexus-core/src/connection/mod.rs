@@ -1,6 +1,8 @@
 //! Connections that feed a terminal: a local shell now, SSH in later tasks.
 //! Every kind is driven the same way, through a `ConnectionHandle`.
 
+pub mod algorithms;
+pub mod keys;
 pub mod local;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
