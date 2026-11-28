@@ -7,7 +7,7 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use thiserror::Error;
 
-use crate::models::playbook_models::{PlaybookBlock, PlaybookBlockType, PlaybookDocument};
+use crate::runbook::models::{PlaybookBlock, PlaybookBlockType, PlaybookDocument};
 
 #[derive(Debug, Error)]
 pub enum PlaybookParseError {

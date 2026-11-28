@@ -1,0 +1,9 @@
+[package]
+name = "nexus-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nexus-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

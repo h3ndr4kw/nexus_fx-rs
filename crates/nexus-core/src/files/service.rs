@@ -10,7 +10,7 @@ use tar::{Archive as TarArchive, Builder as TarBuilder};
 use zip::{ZipArchive, ZipWriter};
 use zip::write::SimpleFileOptions;
 
-use crate::models::file_explorer_models::FileExplorerItem;
+use crate::files::models::FileExplorerItem;
 
 pub struct FileExplorerService;
 

@@ -1,7 +1,0 @@
-appTheme: antigravity
-terminalThemeMode: matchAppTheme
-nexusTerminalFontFamily: courierNew
-nexusTerminalFontSize: 14.0
-showSessionDialogAtStartup: true
-nexusAutoCloseTabOnDisconnect: false
-sshLoggingEnabled: false

@@ -1,0 +1,5 @@
+[env]
+GHOSTTY_VT_PREBUILT_MSVC = "1"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
