@@ -8,6 +8,9 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use crate::models::session_models::SessionProtocol;
 use crate::services::session_manager::ResolvedSshRoute;
+use crate::services::ssh_client::{
+    SshConnectParams, SshHopParams, SshStatus, spawn_ssh_shell,
+};
 use crate::services::ssh_log_service::{SshSessionLogger, strip_ansi};
 use crate::services::ssh_tunnel_manager::TunnelLease;
 use crate::theme::terminal_theme::TerminalPalette;
@@ -112,6 +115,8 @@ pub struct TerminalBuffer {
     tunnel_lease: Option<TunnelLease>,
     pty_writer: Option<Sender<Vec<u8>>>,
     pty_output_rx: Option<Receiver<Vec<u8>>>,
+    ssh_status_rx: Option<Receiver<SshStatus>>,
+    ssh_resize_tx: Option<Sender<(u16, u16)>>,
 }
 
 impl TerminalBuffer {
@@ -141,6 +146,127 @@ impl TerminalBuffer {
             tunnel_lease: None,
             pty_writer: None,
             pty_output_rx: None,
+            ssh_status_rx: None,
+            ssh_resize_tx: None,
+        }
+    }
+
+    /// Builds a buffer backed by a *real* connection: a local PTY for `Local` sessions, or a live
+    /// `russh` password-authenticated shell (with optional jump host) for SSH sessions.
+    pub fn connect_live(
+        route: &ResolvedSshRoute,
+        rows: u16,
+        cols: u16,
+        logger: Option<SshSessionLogger>,
+        tunnel_lease: Option<TunnelLease>,
+    ) -> Self {
+        let s = &route.target_session;
+        let scrollback = s.scrollback_lines.max(100) as usize;
+        let mut buf = Self::new(rows, cols, scrollback, Some(s.login_script.clone()));
+        buf.logger = logger;
+        buf.tunnel_lease = tunnel_lease;
+
+        if s.protocol == SessionProtocol::Local {
+            match buf.spawn_local_pty() {
+                Ok(()) => {
+                    buf.connection_state = TerminalConnectionState::Connected {
+                        host: "localhost".to_string(),
+                        via_jump: None,
+                        used_fallback: false,
+                    };
+                }
+                Err(e) => buf.fail(format!("Failed to start local shell: {e}")),
+            }
+            return buf;
+        }
+
+        if s.host.trim().is_empty() {
+            buf.fail("Host is required for SSH sessions".to_string());
+            return buf;
+        }
+
+        let jump = route
+            .jump_host
+            .as_ref()
+            .filter(|h| !h.trim().is_empty())
+            .map(|jh| SshHopParams {
+                hosts: select_connect_hosts(jh, route.jump_fallback_host.as_deref()),
+                port: route.jump_port,
+                username: route
+                    .jump_username
+                    .clone()
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or_else(|| s.username.clone()),
+                password: route
+                    .jump_password
+                    .clone()
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| s.password.clone()),
+            });
+
+        let params = SshConnectParams {
+            target: SshHopParams {
+                hosts: select_connect_hosts(&s.host, s.fallback_host.as_deref()),
+                port: s.port,
+                username: s.username.clone(),
+                password: s.password.clone(),
+            },
+            jump,
+            rows: buf.rows,
+            cols: buf.cols,
+        };
+
+        let msg = format!(
+            "\x1b[1;36m[NexusFX]\x1b[0m Connecting to {}@{}:{} ...\r\n",
+            s.username, s.host, s.port
+        );
+        buf.parser.process(msg.as_bytes());
+
+        let channels = spawn_ssh_shell(params);
+        buf.pty_writer = Some(channels.writer);
+        buf.pty_output_rx = Some(channels.output_rx);
+        buf.ssh_status_rx = Some(channels.status_rx);
+        buf.ssh_resize_tx = Some(channels.resize);
+        buf
+    }
+
+    fn fail(&mut self, message: String) {
+        let text = format!("\x1b[1;31m[NexusFX] {message}\x1b[0m\r\n");
+        self.parser.process(text.as_bytes());
+        self.connection_state = TerminalConnectionState::Error(message);
+    }
+
+    fn poll_ssh_status(&mut self) {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.ssh_status_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                SshStatus::Connected {
+                    host,
+                    via_jump,
+                    used_fallback,
+                } => {
+                    self.connection_state = TerminalConnectionState::Connected {
+                        host,
+                        via_jump,
+                        used_fallback,
+                    };
+                }
+                SshStatus::Failed(msg) => {
+                    self.pty_writer = None;
+                    self.fail(msg);
+                }
+                SshStatus::Closed(reason) => {
+                    self.pty_writer = None;
+                    let text = format!("\r\n\x1b[1;33m[NexusFX] Disconnected: {reason}\x1b[0m\r\n");
+                    self.parser.process(text.as_bytes());
+                    self.connection_state = TerminalConnectionState::Disconnected { reason };
+                }
+            }
         }
     }
 
@@ -247,6 +373,7 @@ impl TerminalBuffer {
 
     /// Polls any newly arrived bytes from an active local PTY or SSH channel.
     pub fn poll_async_output(&mut self) -> usize {
+        // Drain output first so data sent right before a close is not lost.
         let mut chunks = Vec::new();
         if let Some(rx) = &self.pty_output_rx {
             while let Ok(chunk) = rx.try_recv() {
@@ -257,6 +384,7 @@ impl TerminalBuffer {
         for chunk in chunks {
             self.feed_bytes(&chunk);
         }
+        self.poll_ssh_status();
         count
     }
 
@@ -331,6 +459,9 @@ impl TerminalBuffer {
         let nz_rows = NonZeroU16::new(self.rows).expect("rows >= 2");
         let nz_cols = NonZeroU16::new(self.cols).expect("cols >= 10");
         self.parser.screen_mut().set_size(nz_rows, nz_cols);
+        if let Some(tx) = &self.ssh_resize_tx {
+            let _ = tx.send((self.rows, self.cols));
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {

@@ -12,8 +12,8 @@ use crate::ui::settings_view::SettingsView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppTab {
-    #[default]
     Sessions,
+    #[default]
     Nexus,
     FileExplorer,
     Settings,
@@ -21,10 +21,8 @@ pub enum AppTab {
 
 impl AppTab {
     pub const ALL: &'static [AppTab] = &[
-        AppTab::Sessions,
         AppTab::Nexus,
         AppTab::FileExplorer,
-        AppTab::Settings,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -41,8 +39,10 @@ pub struct MainWorkspaceState {
     pub session_store: SessionStore,
     pub settings_store: SettingsStore,
     pub selected_tab: AppTab,
+    pub previous_tab: AppTab,
     pub is_sidebar_visible: bool,
     pub show_startup_sessions_modal: bool,
+    pub show_keyboard_shortcuts_modal: bool,
     pub sessions_tab_state: SessionsViewState,
     pub startup_dialog_state: SessionsViewState,
     pub active_properties_modal: Option<SessionPropertiesModal>,
@@ -67,9 +67,11 @@ impl MainWorkspaceState {
         Self {
             session_store,
             settings_store,
-            selected_tab: AppTab::Sessions,
+            selected_tab: AppTab::Nexus,
+            previous_tab: AppTab::Nexus,
             is_sidebar_visible: true,
             show_startup_sessions_modal: show_startup,
+            show_keyboard_shortcuts_modal: false,
             sessions_tab_state: SessionsViewState::default(),
             startup_dialog_state,
             active_properties_modal: None,
@@ -77,6 +79,27 @@ impl MainWorkspaceState {
             file_explorer_view,
             settings_view,
         }
+    }
+
+    pub fn toggle_settings(&mut self) {
+        if self.selected_tab == AppTab::Settings {
+            self.selected_tab = self.previous_tab;
+        } else {
+            self.previous_tab = self.selected_tab;
+            self.selected_tab = AppTab::Settings;
+        }
+    }
+
+    pub fn toggle_primary_sidebar(&mut self) {
+        self.is_sidebar_visible = !self.is_sidebar_visible;
+    }
+
+    pub fn toggle_secondary_sidebar(&mut self) {
+        self.nexus_state.runbook_sidebar.is_visible = !self.nexus_state.runbook_sidebar.is_visible;
+    }
+
+    pub fn toggle_keyboard_shortcuts(&mut self) {
+        self.show_keyboard_shortcuts_modal = !self.show_keyboard_shortcuts_modal;
     }
 
     pub fn connect_session(&mut self, session: &SessionProfile, open_in_right_split: bool) {
@@ -344,6 +367,33 @@ mod tests {
             SessionStore::new_in_memory(),
             SettingsStore::new_in_memory(),
         );
+        // Defaults to Nexus terminal tab matching updated nexus_fx
+        assert_eq!(ws.selected_tab, AppTab::Nexus);
+        assert_eq!(AppTab::ALL, &[AppTab::Nexus, AppTab::FileExplorer]);
+
+        // Toggle Settings and verify it remembers previous tab
+        ws.toggle_settings();
+        assert_eq!(ws.selected_tab, AppTab::Settings);
+        ws.toggle_settings();
+        assert_eq!(ws.selected_tab, AppTab::Nexus);
+
+        // Toggle Sidebars and Keyboard Shortcuts
+        assert!(ws.is_sidebar_visible);
+        ws.toggle_primary_sidebar();
+        assert!(!ws.is_sidebar_visible);
+        ws.toggle_primary_sidebar();
+        assert!(ws.is_sidebar_visible);
+
+        assert!(!ws.nexus_state.runbook_sidebar.is_visible);
+        ws.toggle_secondary_sidebar();
+        assert!(ws.nexus_state.runbook_sidebar.is_visible);
+
+        assert!(!ws.show_keyboard_shortcuts_modal);
+        ws.toggle_keyboard_shortcuts();
+        assert!(ws.show_keyboard_shortcuts_modal);
+        ws.toggle_keyboard_shortcuts();
+        assert!(!ws.show_keyboard_shortcuts_modal);
+
         ws.open_new_session_modal(None);
         assert!(ws.active_properties_modal.is_some());
 
@@ -364,6 +414,7 @@ mod tests {
 #[cfg(feature = "gui")]
 pub mod gpui_workspace {
     use super::*;
+    use crate::theme::app_theme::AppPalette;
     use crate::ui::file_explorer_placeholder_view::gpui_view::render_file_explorer_placeholder;
     use crate::ui::nexus_workspace_view::gpui_view::render_nexus_workspace;
     use crate::ui::session_properties_modal::gpui_view::render_session_properties_modal;
@@ -380,6 +431,25 @@ pub mod gpui_workspace {
 
     impl MainWorkspace {
         pub fn new(state: MainWorkspaceState, cx: &mut Context<Self>) -> Self {
+            // Repaint periodically while the Nexus tab is open so live terminal output shows up.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(33))
+                        .await;
+                    let alive = this
+                        .update(cx, |this, cx| {
+                            if this.state.selected_tab == AppTab::Nexus {
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
             Self {
                 state,
                 focus_handle: cx.focus_handle(),
@@ -387,19 +457,172 @@ pub mod gpui_workspace {
         }
 
         pub fn handle_key_down(&mut self, ev: &gpui::KeyDownEvent) -> bool {
-            if let Some(modal) = &mut self.state.active_properties_modal {
-                if ev.keystroke.key.as_str() == "escape" && modal.active_dropdown.is_none() {
-                    self.state.cancel_properties_modal();
+            let key = ev.keystroke.key.as_str();
+            let mods = &ev.keystroke.modifiers;
+
+            // Global shortcut Alt+1: Toggle Session Manager
+            if mods.alt && !mods.control && key == "1" {
+                self.state.show_startup_sessions_modal = !self.state.show_startup_sessions_modal;
+                return true;
+            }
+
+            // Global shortcut Ctrl+B / Ctrl+Shift+B: Toggle Sidebars
+            if (mods.control || mods.platform) && !mods.alt && key.eq_ignore_ascii_case("b") {
+                if mods.shift {
+                    if self.state.selected_tab == AppTab::Nexus {
+                        self.state.toggle_secondary_sidebar();
+                        return true;
+                    }
+                } else {
+                    self.state.toggle_primary_sidebar();
                     return true;
                 }
-                if ev.keystroke.key.as_str() == "enter" && modal.active_dropdown.is_none() {
+            }
+
+            // Global shortcut Ctrl+,: Toggle Settings
+            if (mods.control || mods.platform) && !mods.alt && key == "," {
+                self.state.toggle_settings();
+                return true;
+            }
+
+            // Global shortcut F1 or Ctrl+/: Toggle Keyboard Shortcuts
+            if key == "f1" || ((mods.control || mods.platform) && key == "/") {
+                self.state.toggle_keyboard_shortcuts();
+                return true;
+            }
+
+            // Escape priority order: Properties Modal -> Shortcuts Modal -> Session Manager Modal
+            if key == "escape" {
+                if let Some(modal) = &mut self.state.active_properties_modal {
+                    if modal.active_dropdown.is_none() {
+                        self.state.cancel_properties_modal();
+                        return true;
+                    }
+                }
+                if self.state.show_keyboard_shortcuts_modal {
+                    self.state.show_keyboard_shortcuts_modal = false;
+                    return true;
+                }
+                if self.state.show_startup_sessions_modal {
+                    self.state.show_startup_sessions_modal = false;
+                    return true;
+                }
+            }
+
+            if let Some(modal) = &mut self.state.active_properties_modal {
+                if key == "enter" && modal.active_dropdown.is_none() {
                     let _ = self.state.confirm_properties_modal(false);
                     return true;
                 }
                 return modal.handle_key_down(ev);
             }
+
+            if self.state.selected_tab == AppTab::Nexus {
+                if key == "f6" {
+                    self.state.nexus_state.toggle_pane_focus();
+                    return true;
+                }
+
+                // Keyboard shortcuts for Nexus tabs:
+                if (mods.control || mods.platform) && !mods.alt {
+                    // Next Tab: Ctrl+Tab or Ctrl+PageDown
+                    if key == "tab" || key == "pagedown" {
+                        if mods.shift {
+                            self.state.nexus_state.select_prev_tab();
+                        } else {
+                            self.state.nexus_state.select_next_tab();
+                        }
+                        return true;
+                    }
+
+                    // Prev Tab: Ctrl+PageUp
+                    if key == "pageup" {
+                        self.state.nexus_state.select_prev_tab();
+                        return true;
+                    }
+
+                    // Close Tab: Ctrl+W, Ctrl+Shift+W, Ctrl+F4
+                    if key.eq_ignore_ascii_case("w") || key == "f4" {
+                        self.state.nexus_state.close_active_tab();
+                        return true;
+                    }
+
+                    // Direct Jump: Ctrl+1 .. Ctrl+9
+                    if !mods.shift {
+                        if let Ok(num) = key.parse::<usize>() {
+                            if (1..=9).contains(&num) {
+                                let idx = num - 1;
+                                let is_right = self.state.nexus_state.is_split_view
+                                    && self.state.nexus_state.focus_right_pane;
+                                self.state.nexus_state.select_tab_by_index(is_right, idx);
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                if let Some(data) = terminal_key_to_input(ev) {
+                    return self.state.nexus_state.send_key_to_focused(&data);
+                }
+            }
             false
         }
+    }
+
+    /// Translates a GPUI key event into the byte sequence a terminal expects.
+    fn terminal_key_to_input(ev: &gpui::KeyDownEvent) -> Option<String> {
+        let ks = &ev.keystroke;
+        let key = ks.key.as_str();
+        let mods = &ks.modifiers;
+
+        let special = match key {
+            "enter" => Some("\r"),
+            "backspace" => Some("\x7f"),
+            "tab" if mods.shift => Some("\x1b[Z"),
+            "tab" => Some("\t"),
+            "escape" => Some("\x1b"),
+            "up" => Some("\x1b[A"),
+            "down" => Some("\x1b[B"),
+            "right" => Some("\x1b[C"),
+            "left" => Some("\x1b[D"),
+            "home" => Some("\x1b[H"),
+            "end" => Some("\x1b[F"),
+            "delete" => Some("\x1b[3~"),
+            "pageup" => Some("\x1b[5~"),
+            "pagedown" => Some("\x1b[6~"),
+            "space" if !mods.control => Some(" "),
+            _ => None,
+        };
+        if let Some(s) = special {
+            return Some(s.to_string());
+        }
+
+        if mods.control && !mods.alt && !mods.platform {
+            let mut chars = key.chars();
+            if let (Some(c), None) = (chars.next(), chars.next())
+                && c.is_ascii_alphabetic()
+            {
+                return Some(((c.to_ascii_lowercase() as u8 - b'a' + 1) as char).to_string());
+            }
+            return match key {
+                "space" | "@" => Some("\0".to_string()),
+                "[" => Some("\x1b".to_string()),
+                "\\" => Some("\x1c".to_string()),
+                "]" => Some("\x1d".to_string()),
+                _ => None,
+            };
+        }
+
+        if mods.platform {
+            return None;
+        }
+
+        let text = ks.key_char.as_deref().filter(|s| !s.is_empty())?;
+        Some(if mods.alt {
+            format!("\x1b{text}")
+        } else {
+            text.to_string()
+        })
     }
 
     impl Render for MainWorkspace {
@@ -407,10 +630,172 @@ pub mod gpui_workspace {
             window.focus(&self.focus_handle, cx);
             let palette = self.state.settings_store.active_palette();
 
+            let is_settings = self.state.selected_tab == AppTab::Settings;
+            let is_nexus = self.state.selected_tab == AppTab::Nexus;
+
+            let mut right_controls = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                // Session Manager (Alt+1)
+                .child(
+                    div()
+                        .h(px(28.0))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(rgb(palette.surface_color))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(palette.text_color))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.show_startup_sessions_modal = true;
+                                cx.notify();
+                            }),
+                        )
+                        .child("⊞ Session Manager"),
+                )
+                // Settings button (gear)
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(rgb(if is_settings {
+                            palette.surface_color
+                        } else {
+                            palette.surface_secondary
+                        }))
+                        .border_1()
+                        .border_color(rgb(if is_settings {
+                            palette.primary_color
+                        } else {
+                            palette.input_border_color
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(if is_settings {
+                            palette.primary_color
+                        } else {
+                            palette.text_color
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.toggle_settings();
+                                cx.notify();
+                            }),
+                        )
+                        .child("⚙"),
+                )
+                // Vertical divider
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(16.0))
+                        .mx(px(2.0))
+                        .bg(rgb(palette.input_border_color)),
+                )
+                // Primary Sidebar Toggle (Left Sidebar)
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(rgb(palette.surface_secondary))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(if self.state.is_sidebar_visible {
+                            palette.primary_color
+                        } else {
+                            palette.text_muted
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.toggle_primary_sidebar();
+                                cx.notify();
+                            }),
+                        )
+                        .child("◧"),
+                );
+
+            // Secondary Sidebar Toggle (Runbook) only visible when on Nexus tab
+            if is_nexus {
+                right_controls = right_controls.child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(rgb(palette.surface_secondary))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(if self.state.nexus_state.runbook_sidebar.is_visible {
+                            palette.primary_color
+                        } else {
+                            palette.text_muted
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.toggle_secondary_sidebar();
+                                cx.notify();
+                            }),
+                        )
+                        .child("◨"),
+                );
+            }
+
+            // Keyboard Shortcuts button
+            right_controls = right_controls
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(rgb(palette.surface_secondary))
+                        .border_1()
+                        .border_color(rgb(palette.input_border_color))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(palette.text_color))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.state.toggle_keyboard_shortcuts();
+                                cx.notify();
+                            }),
+                        )
+                        .child("⌨"),
+                )
+                .child(render_window_caption_buttons(window, palette, cx));
+
             let title_bar = div()
                 .h(px(38.0))
                 .px(px(12.0))
-                .bg(rgb(palette.surface_secondary))
+                .bg(rgb(palette.background))
                 .border_b_1()
                 .border_color(rgb(palette.input_border_color))
                 .flex()
@@ -420,27 +805,10 @@ pub mod gpui_workspace {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .text_size(px(14.0))
-                                .text_color(rgb(palette.text_color))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _ev, _win, cx| {
-                                        this.state.is_sidebar_visible =
-                                            !this.state.is_sidebar_visible;
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("☰"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.0))
+                                .text_size(px(16.0))
                                 .text_color(rgb(palette.primary_color))
                                 .child("⚡"),
                         )
@@ -450,59 +818,37 @@ pub mod gpui_workspace {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(palette.text_primary))
                                 .child("NexusFX"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(rgb(palette.text_muted))
-                                .child("Rust + GPUI Edition"),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(3.0))
-                                .bg(rgb(palette.surface_color))
-                                .border_1()
-                                .border_color(rgb(palette.input_border_color))
-                                .text_size(px(11.0))
-                                .text_color(rgb(palette.primary_color))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _ev, _win, cx| {
-                                        this.state.open_new_session_modal(None);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("+ Quick Session"),
-                        )
-                        .child(render_window_caption_buttons(window, palette, cx)),
-                );
+                .child(div().flex_1())
+                .child(right_controls);
 
             let mut sidebar = div()
                 .w(px(170.0))
                 .h_full()
-                .p(px(8.0))
+                .p(px(6.0))
+                .rounded(px(8.0))
                 .bg(rgb(palette.surface_secondary))
-                .border_r_1()
+                .border_1()
                 .border_color(rgb(palette.input_border_color))
                 .flex()
                 .flex_col()
-                .gap(px(4.0));
+                .gap(px(3.0));
 
-            for tab in [AppTab::Sessions, AppTab::Nexus, AppTab::FileExplorer] {
+            for tab in [AppTab::Nexus, AppTab::FileExplorer] {
                 let is_selected = self.state.selected_tab == tab;
+                let icon_str = match tab {
+                    AppTab::Nexus => ">_ ",
+                    AppTab::FileExplorer => "📁 ",
+                    _ => "",
+                };
                 sidebar = sidebar.child(
                     div()
+                        .h(px(36.0))
                         .px(px(12.0))
                         .py(px(8.0))
                         .rounded(px(4.0))
+                        .cursor_pointer()
                         .bg(rgb(if is_selected {
                             palette.surface_color
                         } else {
@@ -532,37 +878,9 @@ pub mod gpui_workspace {
                                 cx.notify();
                             }),
                         )
-                        .child(tab.label()),
+                        .child(format!("{}{}", icon_str, tab.label())),
                 );
             }
-
-            let is_settings = self.state.selected_tab == AppTab::Settings;
-            sidebar = sidebar.child(
-                div()
-                    .mt_auto()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(if is_settings {
-                        palette.surface_color
-                    } else {
-                        palette.surface_secondary
-                    }))
-                    .text_size(px(12.0))
-                    .text_color(rgb(if is_settings {
-                        palette.primary_color
-                    } else {
-                        palette.text_primary
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _ev, _win, cx| {
-                            this.state.selected_tab = AppTab::Settings;
-                            cx.notify();
-                        }),
-                    )
-                    .child(AppTab::Settings.label()),
-            );
 
             let active_body = match self.state.selected_tab {
                 AppTab::Sessions => render_sessions_table(
@@ -576,6 +894,7 @@ pub mod gpui_workspace {
                     palette,
                     self.state.settings_store.active_terminal_palette(),
                     self.state.settings_store.terminal_font_family(),
+                    cx,
                 ),
                 AppTab::FileExplorer => {
                     render_file_explorer_placeholder(&self.state.file_explorer_view, palette)
@@ -589,11 +908,25 @@ pub mod gpui_workspace {
                 ),
             };
 
-            let mut main_row = div().flex_1().flex();
+            let mut main_row = div()
+                .flex_1()
+                .flex()
+                .p(px(3.0))
+                .gap(px(3.0));
+
             if self.state.is_sidebar_visible {
                 main_row = main_row.child(sidebar);
             }
-            main_row = main_row.child(div().flex_1().child(active_body));
+            main_row = main_row.child(
+                div()
+                    .flex_1()
+                    .rounded(px(8.0))
+                    .bg(rgb(palette.surface_color))
+                    .border_1()
+                    .border_color(rgb(palette.input_border_color))
+                    .overflow_hidden()
+                    .child(active_body),
+            );
 
             let mut root = div()
                 .size_full()
@@ -636,8 +969,8 @@ pub mod gpui_workspace {
                         .justify_center()
                         .child(
                             div()
-                                .w(px(860.0))
-                                .h(px(520.0))
+                                .w(px(880.0))
+                                .h(px(540.0))
                                 .rounded(px(6.0))
                                 .bg(rgb(palette.surface_color))
                                 .border_1()
@@ -660,7 +993,7 @@ pub mod gpui_workspace {
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(rgb(palette.text_primary))
                                                 .child(SharedString::from(
-                                                    "Sessions — Startup Manager",
+                                                    "Session Manager",
                                                 )),
                                         )
                                         .child(
@@ -668,6 +1001,7 @@ pub mod gpui_workspace {
                                                 .px(px(8.0))
                                                 .py(px(2.0))
                                                 .rounded(px(3.0))
+                                                .cursor_pointer()
                                                 .bg(rgb(palette.surface_color))
                                                 .border_1()
                                                 .border_color(rgb(palette.input_border_color))
@@ -692,9 +1026,137 @@ pub mod gpui_workspace {
                                 ))),
                         ),
                 );
+            } else if self.state.show_keyboard_shortcuts_modal {
+                root = root.child(render_keyboard_shortcuts_modal(palette, cx));
             }
 
             root
         }
+    }
+
+    fn render_keyboard_shortcuts_modal(
+        palette: AppPalette,
+        cx: &mut Context<MainWorkspace>,
+    ) -> gpui::Div {
+        let shortcuts = [
+            ("Alt + 1", "Session Manager", "Global"),
+            ("Ctrl + B", "Toggle Primary Sidebar", "Global"),
+            ("Ctrl + Shift + B", "Toggle Runbook Secondary Sidebar", "Nexus"),
+            ("Ctrl + ,", "Toggle Settings", "Global"),
+            ("F1 / Ctrl + /", "Keyboard Shortcuts", "Global"),
+            ("Ctrl + Tab / Ctrl + PgDn", "Next Tab", "Nexus"),
+            ("Ctrl + Shift + Tab / Ctrl + PgUp", "Previous Tab", "Nexus"),
+            ("Ctrl + 1 .. 9", "Switch to Tab 1-9", "Nexus"),
+            ("Ctrl + W / Ctrl + Shift + W", "Close Active Tab", "Nexus"),
+            ("F6", "Toggle Pane Focus", "Nexus Split"),
+            ("Ctrl + D", "Toggle Single / Dual Pane", "File Explorer"),
+            ("Esc", "Close Active Dialog / Modal", "Global"),
+        ];
+
+        let mut list = div().flex().flex_col().gap(px(6.0)).p(px(14.0));
+        for (keys, action, context) in shortcuts {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(palette.surface_secondary))
+                    .border_1()
+                    .border_color(rgb(palette.input_border_color))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(palette.surface_color))
+                                    .border_1()
+                                    .border_color(rgb(palette.primary_color))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(palette.primary_color))
+                                    .child(keys),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(action),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(palette.text_muted))
+                            .child(context),
+                    ),
+            );
+        }
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(rgb(0x000000 & 0x77FFFFFF))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(540.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(palette.surface_color))
+                    .border_1()
+                    .border_color(rgb(palette.primary_color))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .bg(rgb(palette.surface_secondary))
+                            .border_b_1()
+                            .border_color(rgb(palette.input_border_color))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(palette.text_primary))
+                                    .child("Keyboard Shortcuts"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(3.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(palette.surface_color))
+                                    .border_1()
+                                    .border_color(rgb(palette.input_border_color))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(palette.error_color))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _ev, _win, cx| {
+                                            this.state.show_keyboard_shortcuts_modal = false;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("Close ✕"),
+                            ),
+                    )
+                    .child(list),
+            )
     }
 }

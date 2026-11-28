@@ -373,26 +373,29 @@ pub mod gpui_view {
                 // Table Header
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .px(px(10.0))
-                    .py(px(6.0))
+                    .w_full()
+                    .h(px(30.0))
+                    .px(px(11.0))
+                    .whitespace_nowrap()
                     .bg(rgb(palette.surface_secondary))
                     .border_b_1()
                     .border_color(rgb(palette.input_border_color))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(palette.text_color))
-                    .child(div().w(px(200.0)).child("Name"))
-                    .child(div().w(px(150.0)).child("Host"))
-                    .child(div().w(px(110.0)).child("User Name"))
-                    .child(div().w(px(80.0)).child("Protocol"))
-                    .child(div().w(px(60.0)).child("Port"))
-                    .child(div().w(px(160.0)).child("Route / Jump Host"))
-                    .child(div().flex_1().child("Description"))
-                    .child(div().w(px(140.0)).child("Modified")),
+                    .child(div().w(px(200.0)).flex_none().overflow_hidden().child("Name"))
+                    .child(div().w(px(150.0)).flex_none().overflow_hidden().child("Host"))
+                    .child(div().w(px(110.0)).flex_none().overflow_hidden().child("User Name"))
+                    .child(div().w(px(80.0)).flex_none().overflow_hidden().child("Protocol"))
+                    .child(div().w(px(60.0)).flex_none().overflow_hidden().child("Port"))
+                    .child(div().w(px(160.0)).flex_none().overflow_hidden().child("Route / Jump Host"))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child("Description"))
+                    .child(div().w(px(140.0)).flex_none().overflow_hidden().child("Modified")),
             );
 
-        let mut rows_container = div().flex_1().flex().flex_col().gap(px(2.0)).overflow_hidden();
+        let mut rows_container = div().flex_1().min_h_0().flex().flex_col().gap(px(2.0)).overflow_hidden();
         for row in rows {
             let is_selected = state.selected_session_id.as_deref() == Some(row.id.as_str())
                 || state.selected_folder_id.as_deref() == Some(row.id.as_str());
@@ -438,33 +441,44 @@ pub mod gpui_view {
                     .child(
                         div()
                             .w(px(200.0))
+                            .flex_none()
+                            .overflow_hidden()
                             .font_weight(FontWeight::MEDIUM)
                             .child(SharedString::from(format!("{} {}", icon, row.name))),
                     )
-                    .child(div().w(px(150.0)).child(SharedString::from(row.host)))
-                    .child(div().w(px(110.0)).child(SharedString::from(row.username)))
+                    .child(div().w(px(150.0)).flex_none().overflow_hidden().child(SharedString::from(row.host)))
+                    .child(div().w(px(110.0)).flex_none().overflow_hidden().child(SharedString::from(row.username)))
                     .child(
                         div()
                             .w(px(80.0))
+                            .flex_none()
+                            .overflow_hidden()
                             .text_color(rgb(palette.primary_color))
                             .child(SharedString::from(row.protocol_label)),
                     )
-                    .child(div().w(px(60.0)).child(SharedString::from(row.port_label)))
+                    .child(div().w(px(60.0)).flex_none().overflow_hidden().child(SharedString::from(row.port_label)))
                     .child(
                         div()
                             .w(px(160.0))
+                            .flex_none()
+                            .overflow_hidden()
                             .text_color(rgb(palette.accent_color))
                             .child(SharedString::from(row.route_label)),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_color(rgb(palette.text_color))
                             .child(SharedString::from(row.description)),
                     )
                     .child(
                         div()
                             .w(px(140.0))
+                            .flex_none()
+                            .overflow_hidden()
                             .text_size(px(11.0))
                             .text_color(rgb(palette.text_muted))
                             .child(SharedString::from(row.modified_label)),

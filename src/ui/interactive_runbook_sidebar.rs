@@ -126,7 +126,7 @@ impl InteractiveRunbookSidebarState {
     pub fn new(default_dir: impl Into<PathBuf>) -> Self {
         let resolved = resolve_directory_path(default_dir.into());
         let mut state = Self {
-            is_visible: true,
+            is_visible: false,
             selected_folder_path: Some(resolved.clone()),
             resolved_dir_path: resolved,
             expanded_folders: HashSet::new(),

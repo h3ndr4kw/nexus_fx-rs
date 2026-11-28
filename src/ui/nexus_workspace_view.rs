@@ -45,6 +45,7 @@ pub struct NexusPaneState {
     pub right_tabs: Vec<ConnectedTerminalTab>,
     pub active_right_index: usize,
     pub is_split_view: bool,
+    pub focus_right_pane: bool,
     pub broadcast_command: String,
     pub broadcast_target_dropdown: FuzzyDropdownState<BroadcastTarget>,
     pub command_history: Vec<String>,
@@ -68,6 +69,7 @@ impl Default for NexusPaneState {
             right_tabs: Vec::new(),
             active_right_index: 0,
             is_split_view: false,
+            focus_right_pane: false,
             broadcast_command: String::new(),
             broadcast_target_dropdown: FuzzyDropdownState::new(
                 "nexus_broadcast_target",
@@ -111,7 +113,7 @@ impl NexusPaneState {
             .ok()
             .flatten();
 
-        let buffer = TerminalBuffer::from_route(&route, 24, 80, logger, lease);
+        let buffer = TerminalBuffer::connect_live(&route, 24, 80, logger, lease);
         let tab = ConnectedTerminalTab {
             tab_id: format!("tab_{}", Uuid::new_v4().simple()),
             session_id: session.id.clone(),
@@ -160,6 +162,56 @@ impl NexusPaneState {
                 self.is_split_view = false;
             }
             self.refresh_broadcast_targets();
+        }
+    }
+
+    pub fn select_next_tab(&mut self) {
+        if self.is_split_view && self.focus_right_pane {
+            if !self.right_tabs.is_empty() {
+                self.active_right_index = (self.active_right_index + 1) % self.right_tabs.len();
+            }
+        } else if !self.left_tabs.is_empty() {
+            self.active_left_index = (self.active_left_index + 1) % self.left_tabs.len();
+        }
+    }
+
+    pub fn select_prev_tab(&mut self) {
+        if self.is_split_view && self.focus_right_pane {
+            if !self.right_tabs.is_empty() {
+                self.active_right_index = if self.active_right_index == 0 {
+                    self.right_tabs.len() - 1
+                } else {
+                    self.active_right_index - 1
+                };
+            }
+        } else if !self.left_tabs.is_empty() {
+            self.active_left_index = if self.active_left_index == 0 {
+                self.left_tabs.len() - 1
+            } else {
+                self.active_left_index - 1
+            };
+        }
+    }
+
+    pub fn select_tab_by_index(&mut self, is_right: bool, index: usize) {
+        if is_right {
+            if index < self.right_tabs.len() {
+                self.active_right_index = index;
+                self.focus_right_pane = true;
+            }
+        } else if index < self.left_tabs.len() {
+            self.active_left_index = index;
+            self.focus_right_pane = false;
+        }
+    }
+
+    pub fn close_active_tab(&mut self) {
+        if self.is_split_view && self.focus_right_pane {
+            if !self.right_tabs.is_empty() {
+                self.close_right_tab(self.active_right_index);
+            }
+        } else if !self.left_tabs.is_empty() {
+            self.close_left_tab(self.active_left_index);
         }
     }
 
@@ -276,6 +328,35 @@ impl NexusPaneState {
     pub fn active_right_tab(&self) -> Option<&ConnectedTerminalTab> {
         self.right_tabs.get(self.active_right_index)
     }
+    /// Terminal that currently receives keyboard input (right pane only when split and focused).
+    pub fn focused_terminal(&self) -> Option<TerminalSessionHandle> {
+        if self.is_split_view
+            && self.focus_right_pane
+            && let Some(t) = self.active_right_tab()
+        {
+            return Some(t.terminal.clone());
+        }
+        self.active_left_tab()
+            .or_else(|| self.active_right_tab())
+            .map(|t| t.terminal.clone())
+    }
+
+    /// Sends raw keyboard input to the focused terminal. Returns `false` if there is none.
+    pub fn send_key_to_focused(&self, data: &str) -> bool {
+        match self.focused_terminal() {
+            Some(term) => {
+                term.with_lock(|b| b.send_input(data));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn toggle_pane_focus(&mut self) {
+        if self.is_split_view {
+            self.focus_right_pane = !self.focus_right_pane;
+        }
+    }
 
     pub fn set_broadcast_input(&mut self, value: impl Into<String>) {
         self.broadcast_command = value.into();
@@ -379,40 +460,45 @@ impl NexusPaneState {
 #[cfg(feature = "gui")]
 pub mod gpui_view {
     use super::*;
-    use crate::models::session_models::SessionProtocol;
     use crate::theme::app_theme::{AppPalette, NexusTerminalFontFamily};
     use crate::theme::terminal_theme::TerminalPalette;
     use crate::ui::interactive_runbook_sidebar::gpui_view::{
         render_floating_send_progress_dialog, render_interactive_runbook_sidebar,
     };
+    use crate::ui::main_workspace::gpui_workspace::MainWorkspace;
     use crate::ui::widgets::fuzzy_searchable_dropdown::gpui_widget::render_fuzzy_dropdown_display;
     use gpui::prelude::*;
-    use gpui::{div, px, rgb, FontWeight, SharedString};
+    use gpui::{div, px, rgb, Context, FontWeight, MouseButton, SharedString};
 
     pub fn render_nexus_workspace(
         state: &NexusPaneState,
         palette: AppPalette,
         terminal_palette: TerminalPalette,
         font_family: NexusTerminalFontFamily,
+        cx: &mut Context<MainWorkspace>,
     ) -> gpui::Div {
         let left_pane = render_terminal_pane(
             "Left Terminal Pane",
+            false,
             &state.left_tabs,
             state.active_left_index,
             palette,
             terminal_palette,
             font_family,
+            cx,
         );
 
         let mut split_row = div().flex_1().flex().gap(px(8.0)).child(left_pane);
         if state.is_split_view {
             split_row = split_row.child(render_terminal_pane(
                 "Right Split Pane",
+                true,
                 &state.right_tabs,
                 state.active_right_index,
                 palette,
                 terminal_palette,
                 font_family,
+                cx,
             ));
         }
         if state.runbook_sidebar.is_visible {
@@ -421,54 +507,6 @@ pub mod gpui_view {
                 palette,
             ));
         }
-
-        let active_tunnels = state.tunnel_manager.active_tunnel_count();
-        let top_bar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(12.0))
-            .py(px(8.0))
-            .rounded(px(4.0))
-            .bg(rgb(palette.surface_secondary))
-            .border_1()
-            .border_color(rgb(palette.input_border_color))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(palette.primary_color))
-                            .child("⚡ Nexus Terminal Workspace"),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded(px(3.0))
-                            .bg(rgb(palette.surface_color))
-                            .text_size(px(11.0))
-                            .text_color(rgb(palette.accent_color))
-                            .child(SharedString::from(format!(
-                                "Active Jump Tunnels: {}",
-                                active_tunnels
-                            ))),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(palette.text_color))
-                    .child(if state.is_split_view {
-                        "Split View: Active (Left + Right)"
-                    } else {
-                        "Single Pane View"
-                    }),
-            );
 
         let broadcast_bar = div()
             .flex()
@@ -534,7 +572,7 @@ pub mod gpui_view {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xFFFFFF))
-                    .child("Send ⏎"),
+                    .child("Send ↵"),
             );
 
         let mut workspace_col = div()
@@ -544,7 +582,6 @@ pub mod gpui_view {
             .p(px(12.0))
             .gap(px(8.0))
             .bg(rgb(palette.background))
-            .child(top_bar)
             .child(split_row)
             .child(broadcast_bar);
 
@@ -563,11 +600,13 @@ pub mod gpui_view {
 
     fn render_terminal_pane(
         pane_title: &'static str,
+        is_right: bool,
         tabs: &[ConnectedTerminalTab],
         active_idx: usize,
         palette: AppPalette,
         terminal_palette: TerminalPalette,
         font_family: NexusTerminalFontFamily,
+        cx: &mut Context<MainWorkspace>,
     ) -> gpui::Div {
         let mut tab_bar = div()
             .flex()
@@ -589,53 +628,94 @@ pub mod gpui_view {
         } else {
             for (i, tab) in tabs.iter().enumerate() {
                 let is_active = i == active_idx;
-                tab_bar = tab_bar.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(3.0))
-                        .bg(rgb(if is_active {
-                            palette.surface_color
+                let tab_label = tab.label.clone();
+
+                let tab_item = div()
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.0))
+                    .bg(rgb(if is_active {
+                        palette.surface_color
+                    } else {
+                        palette.background
+                    }))
+                    .hover(|s| {
+                        if !is_active {
+                            s.bg(rgb(palette.surface_secondary))
                         } else {
-                            palette.background
-                        }))
-                        .border_1()
-                        .border_color(rgb(if is_active {
-                            palette.primary_color
-                        } else {
-                            palette.input_border_color
-                        }))
-                        .text_size(px(11.0))
-                        .text_color(rgb(if is_active {
-                            palette.primary_color
-                        } else {
-                            palette.text_primary
-                        }))
-                        .child(SharedString::from(format!("● {}", tab.label))),
-                );
+                            s
+                        }
+                    })
+                    .border_1()
+                    .border_color(rgb(if is_active {
+                        palette.primary_color
+                    } else {
+                        palette.input_border_color
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _ev, _win, cx| {
+                            if is_right {
+                                this.state.nexus_state.close_right_tab(i);
+                            } else {
+                                this.state.nexus_state.close_left_tab(i);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(if is_active {
+                                palette.primary_color
+                            } else {
+                                palette.text_primary
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev, _win, cx| {
+                                    this.state.nexus_state.select_tab_by_index(is_right, i);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(SharedString::from(format!("● {}", tab_label))),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .rounded_r(px(3.0))
+                            .text_size(px(10.0))
+                            .text_color(rgb(palette.text_muted))
+                            .hover(|s| s.text_color(rgb(0xFF5555)).bg(rgb(palette.surface_secondary)))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev, _win, cx| {
+                                    if is_right {
+                                        this.state.nexus_state.close_right_tab(i);
+                                    } else {
+                                        this.state.nexus_state.close_left_tab(i);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child("✕"),
+                    );
+
+                tab_bar = tab_bar.child(tab_item);
             }
         }
 
         let body = if let Some(active) = tabs.get(active_idx) {
-            let s = &active.route.target_session;
-            let route_desc = if s.protocol == SessionProtocol::Local {
-                "Local OS Shell (ConPTY / PTY)".to_string()
-            } else if let Some(jh) = &active.route.jump_host {
-                format!(
-                    "SSH {}@{}:{} via Jump Host {}:{} ({:?})",
-                    s.username, s.host, s.port, jh, active.route.jump_port, s.tunnel_mode
-                )
-            } else {
-                format!("Direct SSH {}@{}:{}", s.username, s.host, s.port)
-            };
-
-            let (line_snapshots, cursor_pos, scrollback) = active.terminal.with_lock(|buf| {
+            let line_snapshots = active.terminal.with_lock(|buf| {
                 buf.poll_async_output();
-                (
-                    buf.snapshot_lines(terminal_palette),
-                    buf.cursor_position(),
-                    buf.scrollback(),
-                )
+                buf.snapshot_lines(terminal_palette)
             });
 
             let mut grid = div()
@@ -665,36 +745,7 @@ pub mod gpui_view {
                 grid = grid.child(row_div);
             }
 
-            let status_strip = div()
-                .px(px(10.0))
-                .py(px(4.0))
-                .bg(rgb(palette.surface_secondary))
-                .border_t_1()
-                .border_color(rgb(palette.input_border_color))
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(px(11.0))
-                .child(
-                    div()
-                        .text_color(rgb(palette.accent_color))
-                        .child(SharedString::from(route_desc)),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(palette.text_muted))
-                        .child(SharedString::from(format!(
-                            "Cursor ({}, {}) | Scrollback: {}",
-                            cursor_pos.0, cursor_pos.1, scrollback
-                        ))),
-                );
-
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(grid)
-                .child(status_strip)
+            grid
         } else {
             div()
                 .flex_1()
@@ -853,5 +904,56 @@ mod tests {
         assert_eq!(progress.total_lines, 2);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn tab_navigation_and_close_methods_cycle_and_close_tabs() {
+        let mut mgr = SessionManager::new_in_memory();
+        let s1 = mgr.create_session(SessionProfile::new_ssh("Debian", "192.168.1.10", 22, "root"));
+        let s2 = mgr.create_session(SessionProfile::new_ssh("Ubuntu", "192.168.1.11", 22, "root"));
+        let s3 = mgr.create_session(SessionProfile::new_ssh("Arch", "192.168.1.12", 22, "root"));
+
+        let mut state = NexusPaneState::default();
+        state.open_session(&mgr, &s1, false).unwrap();
+        state.open_session(&mgr, &s2, false).unwrap();
+        state.open_session(&mgr, &s3, false).unwrap();
+
+        assert_eq!(state.left_tabs.len(), 3);
+        assert_eq!(state.active_left_index, 2);
+
+        // Test select_next_tab cycling
+        state.select_next_tab();
+        assert_eq!(state.active_left_index, 0);
+        state.select_next_tab();
+        assert_eq!(state.active_left_index, 1);
+
+        // Test select_prev_tab cycling
+        state.select_prev_tab();
+        assert_eq!(state.active_left_index, 0);
+        state.select_prev_tab();
+        assert_eq!(state.active_left_index, 2);
+
+        // Test select_tab_by_index
+        state.select_tab_by_index(false, 1);
+        assert_eq!(state.active_left_index, 1);
+
+        // Test close_active_tab
+        state.close_active_tab();
+        assert_eq!(state.left_tabs.len(), 2);
+        assert_eq!(state.left_tabs[0].label, "Debian");
+        assert_eq!(state.left_tabs[1].label, "Arch");
+
+        // Test split pane tab navigation
+        state.open_session(&mgr, &s2, true).unwrap();
+        state.open_session(&mgr, &s3, true).unwrap();
+        assert_eq!(state.right_tabs.len(), 2);
+        assert_eq!(state.active_right_index, 1);
+        state.focus_right_pane = true;
+
+        state.select_next_tab();
+        assert_eq!(state.active_right_index, 0);
+
+        state.close_active_tab();
+        assert_eq!(state.right_tabs.len(), 1);
     }
 }
