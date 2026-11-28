@@ -2,6 +2,7 @@
 //! This crate must never depend on gpui or any other UI crate.
 
 pub mod fsio;
+pub mod known_hosts;
 pub mod paths;
 pub mod runbook;
 pub mod sessions;
