@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::session_models::{SessionProfile, SessionProtocol};
+use crate::sessions::model::{SessionProfile, SessionProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

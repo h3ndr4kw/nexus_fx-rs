@@ -7,4 +7,4 @@ pub mod runbook;
 pub mod sessions;
 pub mod settings;
 pub mod terminal;
-// pub mod files; (enabled in Task 5: files::models needs the session model)
+pub mod files;
