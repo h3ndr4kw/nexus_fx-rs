@@ -57,6 +57,7 @@ impl ResolvedRoute {
     }
 }
 
+#[derive(Clone)]
 struct Clipboard {
     cut: bool,
     item: ItemRef,
@@ -68,6 +69,8 @@ pub struct SessionManager {
     sessions: Vec<SessionProfile>,
     clipboard: Option<Clipboard>,
     load_error: Option<String>,
+    /// What the file on disk holds; memory is rolled back to it when a save fails.
+    saved: SessionsFile,
 }
 
 fn now_micros() -> i64 {
@@ -79,6 +82,13 @@ fn local_session() -> SessionProfile {
     s.protocol = SessionProtocol::Local;
     s.description = "Local system shell".into();
     s
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 fn by_name_key(name: &str) -> String {
@@ -96,6 +106,7 @@ impl SessionManager {
             sessions: Vec::new(),
             clipboard: None,
             load_error: None,
+            saved: SessionsFile { version: 1, folders: Vec::new(), sessions: Vec::new() },
         };
         match std::fs::read_to_string(&m.path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -106,6 +117,7 @@ impl SessionManager {
             Ok(text) => match parse_sessions(&text) {
                 Err(e) => m.load_error = Some(e.to_string()),
                 Ok(file) => {
+                    m.saved = file.clone();
                     m.folders = file.folders;
                     m.sessions = file.sessions;
                     if m.sessions.is_empty() {
@@ -145,9 +157,21 @@ impl SessionManager {
         }
     }
 
-    fn save(&self) -> Result<(), SessionsError> {
-        write_atomic(&self.path, render_sessions(&self.snapshot()).as_bytes())?;
-        Ok(())
+    /// Writes the tree. On failure memory goes back to what is on disk, so a
+    /// failed mutation leaves no trace and a later save cannot revive it.
+    fn save(&mut self) -> Result<(), SessionsError> {
+        let snap = self.snapshot();
+        match write_atomic(&self.path, render_sessions(&snap).as_bytes()) {
+            Ok(()) => {
+                self.saved = snap;
+                Ok(())
+            }
+            Err(e) => {
+                self.folders = self.saved.folders.clone();
+                self.sessions = self.saved.sessions.clone();
+                Err(e.into())
+            }
+        }
     }
 
     pub fn folders(&self) -> &[SessionFolder] {
@@ -418,6 +442,7 @@ impl SessionManager {
             return Ok(());
         };
         let (cut, item) = (clip.cut, clip.item.clone());
+        let previous_clipboard = self.clipboard.clone();
         if cut {
             match &item {
                 ItemRef::Session(id) => self.set_session_parent(id, target),
@@ -442,49 +467,54 @@ impl SessionManager {
                 ItemRef::Folder(id) => {
                     if let Some(orig) = self.folders.iter().find(|f| f.id == *id).cloned() {
                         let name = self.unique_copy_name(&orig.name, target, true);
-                        self.deep_clone_folder(&orig.id, target, name);
+                        let folders = self.folders.clone();
+                        let sessions = self.sessions.clone();
+                        self.deep_clone_folder(&folders, &sessions, &orig.id, target, name);
                     }
                 }
             }
         }
-        self.save()
+        let result = self.save();
+        if result.is_err() {
+            self.clipboard = previous_clipboard;
+        }
+        result
     }
 
-    fn deep_clone_folder(&mut self, source: &str, target_parent: Option<&str>, name: String) {
-        let Some(orig) = self.folders.iter().find(|f| f.id == source).cloned() else {
+    /// Clones `source` and everything below it. The source subtree is read
+    /// from `folders`/`sessions`, snapshots taken before anything was added,
+    /// so pasting a folder into itself copies the original subtree once.
+    fn deep_clone_folder(
+        &mut self,
+        folders: &[SessionFolder],
+        sessions: &[SessionProfile],
+        source: &str,
+        target_parent: Option<&str>,
+        name: String,
+    ) {
+        let Some(orig) = folders.iter().find(|f| f.id == source) else {
             return;
         };
         let new_folder = SessionFolder {
             id: self.free_folder_id(),
             parent_id: target_parent.map(str::to_string),
             name,
-            description: orig.description,
+            description: orig.description.clone(),
             modified_at: Local::now().naive_local(),
         };
         let new_id = new_folder.id.clone();
         self.folders.push(new_folder);
 
-        let child_sessions: Vec<SessionProfile> = self
-            .sessions
-            .iter()
-            .filter(|s| s.parent_id.as_deref() == Some(source))
-            .cloned()
-            .collect();
-        for mut s in child_sessions {
+        for s in sessions.iter().filter(|s| s.parent_id.as_deref() == Some(source)) {
+            let mut s = s.clone();
             s.id = self.free_session_id();
             s.parent_id = Some(new_id.clone());
             s.modified_at = Local::now().naive_local();
             self.sessions.push(s);
         }
 
-        let child_folders: Vec<(String, String)> = self
-            .folders
-            .iter()
-            .filter(|f| f.parent_id.as_deref() == Some(source))
-            .map(|f| (f.id.clone(), f.name.clone()))
-            .collect();
-        for (cid, cname) in child_folders {
-            self.deep_clone_folder(&cid, Some(&new_id), cname);
+        for cf in folders.iter().filter(|f| f.parent_id.as_deref() == Some(source)) {
+            self.deep_clone_folder(folders, sessions, &cf.id, Some(&new_id), cf.name.clone());
         }
     }
 
@@ -623,7 +653,16 @@ impl SessionManager {
         })
     }
 
+    /// Refused while the manager is read-only (the in-memory tree is empty
+    /// then) and when `path` is the manager's own sessions file, which would
+    /// replace the store with an export (`InvalidMove`).
     pub fn export_to_file(&self, path: &Path) -> Result<(), SessionsError> {
+        self.writable()?;
+        if same_file(path, &self.path) {
+            return Err(SessionsError::InvalidMove(
+                "cannot export over the sessions file itself".into(),
+            ));
+        }
         write_atomic(path, render_sessions(&self.snapshot()).as_bytes())?;
         Ok(())
     }
@@ -1113,6 +1152,95 @@ mod tests {
         assert_eq!(names(&mgr.child_folders(None), |f| &f.name), ["a", "b", "C"]);
         let got = names(&mgr.child_sessions(None), |s| &s.name);
         assert_eq!(got, ["Alpha", "beta", "LOCAL", "zed"]);
+    }
+
+    #[test]
+    fn export_is_refused_while_read_only_and_over_the_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let bytes: &[u8] = b"{\"version\":1,\"sessions\":[{\"id\":\"s1\",\"na";
+        std::fs::write(&path, bytes).unwrap();
+        let broken = SessionManager::load(path.clone());
+        assert!(matches!(broken.export_to_file(&path), Err(SessionsError::ReadOnly)));
+        assert!(matches!(
+            broken.export_to_file(&dir.path().join("out.json")),
+            Err(SessionsError::ReadOnly)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let (d2, p2, mgr) = setup();
+        let before = std::fs::read(&p2).unwrap();
+        assert!(matches!(mgr.export_to_file(&p2), Err(SessionsError::InvalidMove(_))));
+        let alias = d2.path().join(".").join("sessions.json");
+        assert!(matches!(mgr.export_to_file(&alias), Err(SessionsError::InvalidMove(_))));
+        assert_eq!(std::fs::read(&p2).unwrap(), before);
+        mgr.export_to_file(&d2.path().join("ok.json")).unwrap();
+    }
+
+    #[test]
+    fn copying_a_folder_into_itself_terminates_with_one_nested_copy() {
+        let (_d, _p, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "").unwrap();
+        let mut s = ssh("s", "S", "h");
+        s.parent_id = Some(f.id.clone());
+        mgr.create_session(s).unwrap();
+        let (folders0, sessions0) = (mgr.folders().len(), mgr.sessions().len());
+        mgr.copy_item(ItemRef::Folder(f.id.clone()));
+        mgr.paste_into(Some(&f.id)).unwrap();
+        assert_eq!(mgr.folders().len(), folders0 + 1);
+        assert_eq!(mgr.sessions().len(), sessions0 + 1);
+        let inner = mgr.child_folders(Some(&f.id));
+        assert_eq!(inner.len(), 1);
+        assert_eq!(inner[0].name, "F - Copy");
+        assert_eq!(mgr.child_sessions(Some(&inner[0].id)).len(), 1);
+        assert!(mgr.child_folders(Some(&inner[0].id)).is_empty());
+    }
+
+    #[test]
+    fn copying_a_folder_into_a_descendant_terminates() {
+        let (_d, _p, mut mgr) = setup();
+        let a = mgr.create_folder(None, "A", "").unwrap();
+        let b = mgr.create_folder(Some(&a.id), "B", "").unwrap();
+        let folders0 = mgr.folders().len();
+        mgr.copy_item(ItemRef::Folder(a.id.clone()));
+        mgr.paste_into(Some(&b.id)).unwrap();
+        // The copy holds A's original subtree (A, B) once: two new folders.
+        assert_eq!(mgr.folders().len(), folders0 + 2);
+        let under_b = mgr.child_folders(Some(&b.id));
+        assert_eq!(under_b.len(), 1);
+        assert_eq!(under_b[0].name, "A - Copy");
+        let copied_b = mgr.child_folders(Some(&under_b[0].id));
+        assert_eq!(copied_b.len(), 1);
+        assert_eq!(copied_b[0].name, "B");
+        assert!(mgr.child_folders(Some(&copied_b[0].id)).is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_memory_and_clipboard_unchanged() {
+        let (_d, path, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "").unwrap();
+        mgr.create_session(ssh("s", "S", "h")).unwrap();
+        mgr.cut_item(ItemRef::Session("s".into()));
+        // Make every save fail: the target path becomes a non-empty directory.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("blocker"), "x").unwrap();
+        let folders = mgr.folders().to_vec();
+        let sessions = mgr.sessions().to_vec();
+
+        assert!(mgr.paste_into(Some(&f.id)).is_err());
+        assert!(mgr.has_clipboard());
+        assert_eq!(mgr.folders(), folders.as_slice());
+        assert_eq!(mgr.sessions(), sessions.as_slice());
+        assert!(mgr.create_folder(None, "G", "").is_err());
+        assert!(mgr.create_session(ssh("t", "T", "h")).is_err());
+        assert!(mgr.delete_session("s").is_err());
+        assert!(mgr.delete_folder(&f.id).is_err());
+        assert!(mgr.move_session("s", Some(&f.id)).is_err());
+        assert!(mgr.duplicate_session("s").is_err());
+        assert_eq!(mgr.folders(), folders.as_slice());
+        assert_eq!(mgr.sessions(), sessions.as_slice());
+        assert!(mgr.has_clipboard());
     }
 
     #[test]
