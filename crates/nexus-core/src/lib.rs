@@ -4,5 +4,6 @@
 pub mod fsio;
 pub mod paths;
 pub mod runbook;
+pub mod settings;
 pub mod terminal;
 // pub mod files; (enabled in Task 5: files::models needs the session model)

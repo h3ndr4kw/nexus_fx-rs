@@ -1,0 +1,63 @@
+# Smart-E HE Application Settings
+nexus_only_when_active: false
+nexus_auto_close_tab_on_disconnect: false
+nexus_auto_session_logging: true
+nexus_cascade_exit: false
+nexus_runbook_show_send_progress: false
+nexus_runbook_auto_close: true
+nexus_runbook_auto_close_delay: 1
+show_nodes_tab: false
+nexus_pulse_style: "neonSonarWave"
+nexus_pulse_color: "emerald"
+nexus_tab_style: "pill"
+floating_command_width: 50
+right_sidebar_width: 440
+left_sidebar_width: 170
+app_theme: "antigravity"
+app_font_size: "medium"
+border_animation_duration: 8.0
+remember_me: true
+remembered_username: "admin"
+tools_page_view: "grid"
+gilan_dashboard:
+  url: ""
+  username: ""
+nodes_page_view:
+  current: "cards"
+  enabled:
+    - "cards"
+    - "tree"
+    - "table"
+    - "map"
+auto_check_updates: true
+auto_download_updates: false
+transfer_notifications: true
+reduce_motion: false
+show_session_dialog_at_startup: true
+update_remote_path: ""
+runbook_folder: ''
+local_shell: ''
+logs_folder: ''
+file_explorer_density: "standard"
+file_explorer_font_family: "monospace"
+file_explorer_icon_theme: "smart"
+file_explorer_status_bar: "detailed"
+file_explorer_archive_format: "tarGz"
+file_explorer_sort_key: "name"
+file_explorer_sort_descending: false
+nexus_terminal_font_family: "jetbrainsMono"
+nexus_terminal_font_size: 14.0
+nexus_terminal_line_height: 1.25
+nexus_terminal_theme_mode: "antigravityDark"
+notebook_heading_font: "segoeUi"
+notebook_heading_size: 20.0
+notebook_text_font: "segoeUi"
+notebook_text_size: 13.0
+notebook_text_line_height: 1.5
+notebook_code_font: "sameAsTerminal"
+notebook_code_size: 13.0
+notebook_max_width: 0.0
+notebook_zoom: 1.0
+notebook_render_markdown: true
+pinned_tools:
+  - "cluster_deployment"

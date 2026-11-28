@@ -1,0 +1,304 @@
+//! The settings model. Defaults and ranges come from the Dart `SettingsService`.
+
+macro_rules! dart_enum {
+    ($(#[$m:meta])* $name:ident { $($variant:ident => $dart:literal, $label:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            /// The Dart enum `name`.
+            pub fn dart_name(self) -> &'static str {
+                match self { $($name::$variant => $dart),+ }
+            }
+            /// The human label the Dart enum shows (also accepted by the Dart loader).
+            pub fn label(self) -> &'static str {
+                match self { $($name::$variant => $label),+ }
+            }
+        }
+    };
+}
+
+dart_enum!(AppTheme {
+    Antigravity => "antigravity", "",
+    Light => "light", "",
+    CatppuccinMocha => "catppuccinMocha", "",
+    CatppuccinMacchiato => "catppuccinMacchiato", "",
+    VscodeDark => "vscodeDark", "",
+    JetbrainsDarcula => "jetbrainsDarcula", "",
+    TokyoNight => "tokyoNight", "",
+    TokyoNightStorm => "tokyoNightStorm", "",
+    Nord => "nord", "",
+    OneDarkPro => "oneDarkPro", "",
+    Dracula => "dracula", "",
+    MonokaiPro => "monokaiPro", "",
+    GruvboxDark => "gruvboxDark", "",
+});
+
+dart_enum!(TerminalThemeMode {
+    AntigravityDark => "antigravityDark", "Antigravity Dark",
+    FollowAppTheme => "followAppTheme", "Follow App Theme",
+    ClassicDark => "classicDark", "Classic Dark",
+    HighContrast => "highContrast", "High Contrast",
+    MatrixGreen => "matrixGreen", "Matrix Green",
+});
+
+dart_enum!(TerminalFontFamily {
+    CourierNew => "courierNew", "Courier New",
+    Consolas => "consolas", "Consolas",
+    CascadiaMono => "cascadiaMono", "Cascadia Mono",
+    JetbrainsMono => "jetbrainsMono", "JetBrains Mono",
+    FiraCodeNerdFontMono => "firaCodeNerdFontMono", "FiraCode Nerd Font Mono",
+    LucidaConsole => "lucidaConsole", "Lucida Console",
+    Monospace => "monospace", "System Monospace",
+});
+
+dart_enum!(TabStyle {
+    Pill => "pill", "Pill",
+    Classic => "classic", "Classic",
+    Attached => "attached", "Attached",
+});
+
+impl AppTheme {
+    /// camelCase to snake_case, as `_themeToYamlString` writes it.
+    pub fn yaml_name(self) -> String {
+        let mut out = String::new();
+        for c in self.dart_name().chars() {
+            if c.is_ascii_uppercase() {
+                out.push('_');
+                out.push(c.to_ascii_lowercase());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+}
+
+/// Dart enum names (and labels, where the Dart loader also accepts them) for
+/// the enum-valued keys that `Settings` keeps as strings.
+pub(crate) struct Choices {
+    pub names: &'static [&'static str],
+    pub labels: &'static [&'static str],
+}
+
+pub(crate) const PULSE_STYLE: Choices = Choices {
+    names: &["neonSonarWave", "breathingGlowCore", "telemetryHeartbeat", "classicRadar"],
+    labels: &["Neon Sonar Wave", "Breathing Glow Core", "Telemetry Heartbeat", "Classic Radar"],
+};
+pub(crate) const PULSE_COLOR: Choices = Choices {
+    names: &["emerald", "ruby", "sapphire", "amethyst", "diamond", "amber"],
+    labels: &[
+        "Emerald (Cyber Green)",
+        "Ruby (Crimson Rose)",
+        "Sapphire (Electric Azure)",
+        "Amethyst (Neon Violet)",
+        "Diamond (Frost White)",
+        "Amber (Solar Gold)",
+    ],
+};
+pub(crate) const APP_FONT_SIZE: Choices =
+    Choices { names: &["small", "medium", "large", "extraLarge"], labels: &[] };
+pub(crate) const TOOLS_VIEW: Choices = Choices { names: &["list", "grid"], labels: &[] };
+pub(crate) const NODE_VIEW: Choices = Choices { names: &["cards", "tree", "table", "map"], labels: &[] };
+pub(crate) const FE_DENSITY: Choices = Choices { names: &["compact", "standard", "large"], labels: &[] };
+pub(crate) const FE_FONT: Choices = Choices { names: &["monospace", "sansSerif"], labels: &[] };
+pub(crate) const FE_ICONS: Choices = Choices { names: &["smart", "classic"], labels: &[] };
+pub(crate) const FE_STATUS: Choices = Choices { names: &["detailed", "minimal"], labels: &[] };
+pub(crate) const FE_ARCHIVE: Choices = Choices { names: &["tarGz", "zip"], labels: &[] };
+pub(crate) const FE_SORT: Choices = Choices { names: &["name", "size", "modified"], labels: &[] };
+pub(crate) const NOTEBOOK_FONT: Choices = Choices {
+    names: &[
+        "sameAsTerminal",
+        "segoeUi",
+        "calibri",
+        "arial",
+        "georgia",
+        "courierNew",
+        "consolas",
+        "cascadiaMono",
+        "jetbrainsMono",
+        "firaCodeNerdFontMono",
+    ],
+    labels: &[
+        "Same as Terminal",
+        "Segoe UI",
+        "Calibri",
+        "Arial",
+        "Georgia",
+        "Courier New",
+        "Consolas",
+        "Cascadia Mono",
+        "JetBrains Mono",
+        "FiraCode Nerd Font Mono",
+    ],
+};
+
+/// Case-insensitive lookup by name or label; returns the canonical Dart name.
+pub(crate) fn choose(c: &Choices, value: &str) -> Option<&'static str> {
+    let v = value.trim().to_lowercase();
+    for (i, n) in c.names.iter().enumerate() {
+        if n.to_lowercase() == v || c.labels.get(i).is_some_and(|l| l.to_lowercase() == v) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+pub const ZOOM_MIN: f64 = 0.6;
+pub const ZOOM_MAX: f64 = 2.0;
+
+/// Every key `_saveSettings` writes, in snake_case and in the same order.
+/// Nested YAML keys are flat fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub nexus_only_when_active: bool,
+    pub nexus_auto_close_tab_on_disconnect: bool,
+    pub nexus_auto_session_logging: bool,
+    pub nexus_cascade_exit: bool,
+    pub nexus_runbook_show_send_progress: bool,
+    pub nexus_runbook_auto_close: bool,
+    pub nexus_runbook_auto_close_delay: i64,
+    pub show_nodes_tab: bool,
+    pub nexus_pulse_style: String,
+    pub nexus_pulse_color: String,
+    pub nexus_tab_style: TabStyle,
+    pub floating_command_width: f64,
+    pub right_sidebar_width: f64,
+    pub left_sidebar_width: f64,
+    pub app_theme: AppTheme,
+    pub app_font_size: String,
+    pub border_animation_duration: f64,
+    pub remember_me: bool,
+    pub remembered_username: String,
+    pub tools_page_view: String,
+    pub gilan_dashboard_url: String,
+    pub gilan_dashboard_username: String,
+    pub nodes_page_view_current: String,
+    pub nodes_page_view_enabled: Vec<String>,
+    pub auto_check_updates: bool,
+    pub auto_download_updates: bool,
+    pub transfer_notifications: bool,
+    pub reduce_motion: bool,
+    pub show_session_dialog_at_startup: bool,
+    pub update_remote_path: String,
+    pub runbook_folder: String,
+    pub local_shell: String,
+    pub logs_folder: String,
+    pub file_explorer_density: String,
+    pub file_explorer_font_family: String,
+    pub file_explorer_icon_theme: String,
+    pub file_explorer_status_bar: String,
+    pub file_explorer_archive_format: String,
+    pub file_explorer_sort_key: String,
+    pub file_explorer_sort_descending: bool,
+    pub nexus_terminal_font_family: TerminalFontFamily,
+    pub nexus_terminal_font_size: f64,
+    pub nexus_terminal_line_height: f64,
+    pub nexus_terminal_theme_mode: TerminalThemeMode,
+    pub notebook_heading_font: String,
+    pub notebook_heading_size: f64,
+    pub notebook_text_font: String,
+    pub notebook_text_size: f64,
+    pub notebook_text_line_height: f64,
+    pub notebook_code_font: String,
+    pub notebook_code_size: f64,
+    pub notebook_max_width: f64,
+    pub notebook_zoom: f64,
+    pub notebook_render_markdown: bool,
+    pub pinned_tools: Vec<String>,
+    /// Top-level blocks whose key the Dart app does not know, verbatim, written after the known keys.
+    pub unknown_blocks: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let s = |v: &str| v.to_string();
+        Settings {
+            nexus_only_when_active: false,
+            nexus_auto_close_tab_on_disconnect: false,
+            nexus_auto_session_logging: true,
+            nexus_cascade_exit: false,
+            nexus_runbook_show_send_progress: false,
+            nexus_runbook_auto_close: true,
+            nexus_runbook_auto_close_delay: 1,
+            show_nodes_tab: false,
+            nexus_pulse_style: s("neonSonarWave"),
+            nexus_pulse_color: s("emerald"),
+            nexus_tab_style: TabStyle::Pill,
+            floating_command_width: 50.0,
+            right_sidebar_width: 440.0,
+            left_sidebar_width: 170.0,
+            app_theme: AppTheme::Antigravity,
+            app_font_size: s("medium"),
+            border_animation_duration: 8.0,
+            remember_me: true,
+            remembered_username: s("admin"),
+            tools_page_view: s("grid"),
+            gilan_dashboard_url: String::new(),
+            gilan_dashboard_username: String::new(),
+            nodes_page_view_current: s("cards"),
+            nodes_page_view_enabled: ["cards", "tree", "table", "map"].map(s).to_vec(),
+            auto_check_updates: true,
+            auto_download_updates: false,
+            transfer_notifications: true,
+            reduce_motion: false,
+            show_session_dialog_at_startup: true,
+            update_remote_path: String::new(),
+            runbook_folder: String::new(),
+            local_shell: String::new(),
+            logs_folder: String::new(),
+            file_explorer_density: s("standard"),
+            file_explorer_font_family: s("monospace"),
+            file_explorer_icon_theme: s("smart"),
+            file_explorer_status_bar: s("detailed"),
+            file_explorer_archive_format: s("tarGz"),
+            file_explorer_sort_key: s("name"),
+            file_explorer_sort_descending: false,
+            nexus_terminal_font_family: TerminalFontFamily::JetbrainsMono,
+            nexus_terminal_font_size: 14.0,
+            nexus_terminal_line_height: 1.25,
+            nexus_terminal_theme_mode: TerminalThemeMode::AntigravityDark,
+            notebook_heading_font: s("segoeUi"),
+            notebook_heading_size: 20.0,
+            notebook_text_font: s("segoeUi"),
+            notebook_text_size: 13.0,
+            notebook_text_line_height: 1.5,
+            notebook_code_font: s("sameAsTerminal"),
+            notebook_code_size: 13.0,
+            notebook_max_width: 0.0,
+            notebook_zoom: 1.0,
+            notebook_render_markdown: true,
+            pinned_tools: vec![s("cluster_deployment")],
+            unknown_blocks: Vec::new(),
+        }
+    }
+}
+
+/// Dart `clampZoom`: round to one decimal, then clamp.
+pub(crate) fn clamp_zoom(zoom: f64) -> f64 {
+    ((zoom * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+impl Settings {
+    /// Clamp every ranged value to the range the Dart loader accepts.
+    pub(crate) fn clamp(&mut self) {
+        fn c(v: &mut f64, lo: f64, hi: f64) {
+            *v = if v.is_nan() { lo } else { v.clamp(lo, hi) };
+        }
+        self.nexus_runbook_auto_close_delay = self.nexus_runbook_auto_close_delay.clamp(1, 30);
+        c(&mut self.floating_command_width, 20.0, 100.0);
+        c(&mut self.right_sidebar_width, 320.0, 1200.0);
+        c(&mut self.left_sidebar_width, 50.0, 480.0);
+        c(&mut self.border_animation_duration, 1.0, 30.0);
+        c(&mut self.nexus_terminal_font_size, 8.0, 36.0);
+        c(&mut self.nexus_terminal_line_height, 0.8, 2.0);
+        c(&mut self.notebook_heading_size, 8.0, 48.0);
+        c(&mut self.notebook_text_size, 8.0, 36.0);
+        c(&mut self.notebook_text_line_height, 1.0, 2.5);
+        c(&mut self.notebook_code_size, 8.0, 36.0);
+        c(&mut self.notebook_max_width, 0.0, 4000.0);
+        c(&mut self.notebook_zoom, ZOOM_MIN, ZOOM_MAX);
+        self.notebook_zoom = clamp_zoom(self.notebook_zoom);
+    }
+}
