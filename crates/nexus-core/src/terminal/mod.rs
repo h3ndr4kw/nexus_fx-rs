@@ -1,6 +1,7 @@
 //! Terminal emulation. `ghostty` is the only module that names ghostty-vt
 //! types; everything else talks to the `TerminalEngine` trait and plain data.
 
+pub mod actor;
 pub mod engine;
 pub mod frame;
 mod ghostty;

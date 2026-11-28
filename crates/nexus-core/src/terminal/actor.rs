@@ -1,0 +1,685 @@
+//! One thread per terminal. The engine's handles must stay on one thread,
+//! so the thread owns the engine and everyone else talks to it through a
+//! cheap, cloneable `TerminalHandle`.
+//!
+//! Output from the connection is queued and its size counted. A feeder
+//! waits while more than `HIGH_WATER_BYTES` are queued and resumes once the
+//! thread has drained below `LOW_WATER_BYTES` (the Dart app's watermarks),
+//! so a flooding remote cannot grow memory without bound. Control messages
+//! (keys, resize, scroll, selection) are applied before queued output, so
+//! typing stays responsive during a flood.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use tokio::sync::{Notify, oneshot};
+
+use super::engine::{Scroll, SelectionRequest, TerminalEngine, TextScope, new_engine};
+use super::frame::{Frame, GridPoint};
+use super::input::{Key, KeyInput, Mods, MouseInput, MouseKind};
+use super::theme::TerminalColors;
+
+pub const HIGH_WATER_BYTES: usize = 1024 * 1024;
+pub const LOW_WATER_BYTES: usize = 256 * 1024;
+/// Output processed between two looks at the control queue.
+const BATCH_BYTES: usize = 256 * 1024;
+
+pub struct TerminalConfig {
+    pub cols: u16,
+    pub rows: u16,
+    pub scrollback_lines: u32,
+    pub colors: TerminalColors,
+}
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+enum Msg {
+    Output(Vec<u8>),
+    Key(KeyInput),
+    Paste(String),
+    Mouse(MouseInput),
+    Wheel { lines: i32, at: GridPoint, mods: Mods },
+    Resize { cols: u16, rows: u16, cell_w: u32, cell_h: u32 },
+    Scroll(Scroll),
+    Select(SelectionRequest),
+    Clear,
+    Colors(TerminalColors),
+    /// Visibility changed; the flag itself lives in `Shared`.
+    VisibilityChanged,
+    SelectionText(oneshot::Sender<Option<String>>),
+    Text(TextScope, oneshot::Sender<String>),
+    Shutdown,
+}
+
+struct Shared {
+    pending: AtomicUsize,
+    closed: AtomicBool,
+    visible: AtomicBool,
+    /// Set when a frame is published, cleared when the UI reads it.
+    unread: AtomicBool,
+    frame: Mutex<Arc<Frame>>,
+    wake: Mutex<Option<Wake>>,
+    /// `cols << 16 | rows`.
+    size: AtomicU32,
+    drained: Notify,
+    drained_blocking: (Mutex<()>, Condvar),
+}
+
+impl Shared {
+    fn notify_drained(&self) {
+        self.drained.notify_waiters();
+        let _guard = self.drained_blocking.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.drained_blocking.1.notify_all();
+    }
+
+    fn must_wait(&self) -> bool {
+        !self.closed.load(Ordering::Acquire) && self.pending.load(Ordering::Acquire) > HIGH_WATER_BYTES
+    }
+
+    fn can_resume(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.pending.load(Ordering::Acquire) < LOW_WATER_BYTES
+    }
+}
+
+/// A cheap handle to one terminal thread. All methods are safe to call after
+/// the thread stopped: they then do nothing or return empty values.
+#[derive(Clone)]
+pub struct TerminalHandle {
+    tx: Sender<Msg>,
+    shared: Arc<Shared>,
+}
+
+/// Starts a terminal thread. The receiver yields bytes for the connection:
+/// encoded keys, pastes, mouse reports and terminal replies.
+pub fn spawn_terminal(
+    config: TerminalConfig,
+) -> (TerminalHandle, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
+    let (tx, rx) = mpsc::channel();
+    let (out_tx, out_rx) = tokio::sync::mpsc::unbounded_channel();
+    let cols = config.cols.max(1);
+    let rows = config.rows.max(1);
+    let shared = Arc::new(Shared {
+        pending: AtomicUsize::new(0),
+        closed: AtomicBool::new(false),
+        visible: AtomicBool::new(true),
+        unread: AtomicBool::new(false),
+        frame: Mutex::new(Arc::new(Frame::default())),
+        wake: Mutex::new(None),
+        size: AtomicU32::new(pack(cols, rows)),
+        drained: Notify::new(),
+        drained_blocking: (Mutex::new(()), Condvar::new()),
+    });
+    let thread_shared = shared.clone();
+    thread::Builder::new()
+        .name("nexus-terminal".into())
+        .spawn(move || {
+            let engine = new_engine(cols, rows, config.scrollback_lines, &config.colors);
+            Worker { engine, rx, out: out_tx, shared: thread_shared.clone(), dirty: true }.run();
+            thread_shared.closed.store(true, Ordering::Release);
+            thread_shared.notify_drained();
+        })
+        .expect("could not start a terminal thread");
+    (TerminalHandle { tx, shared }, out_rx)
+}
+
+fn pack(cols: u16, rows: u16) -> u32 {
+    (u32::from(cols) << 16) | u32::from(rows)
+}
+
+impl TerminalHandle {
+    fn send(&self, msg: Msg) -> bool {
+        !self.shared.closed.load(Ordering::Acquire) && self.tx.send(msg).is_ok()
+    }
+
+    fn enqueue_output(&self, bytes: Vec<u8>) {
+        let len = bytes.len();
+        self.shared.pending.fetch_add(len, Ordering::AcqRel);
+        if !self.send(Msg::Output(bytes)) {
+            self.shared.pending.fetch_sub(len, Ordering::AcqRel);
+        }
+    }
+
+    /// Queues output from the connection, waiting first while more than
+    /// `HIGH_WATER_BYTES` are pending until fewer than `LOW_WATER_BYTES` are.
+    pub async fn feed(&self, bytes: Vec<u8>) {
+        if self.shared.must_wait() {
+            loop {
+                let drained = self.shared.drained.notified();
+                if self.shared.can_resume() {
+                    break;
+                }
+                drained.await;
+            }
+        }
+        self.enqueue_output(bytes);
+    }
+
+    /// `feed` for blocking reader threads.
+    pub fn feed_blocking(&self, bytes: Vec<u8>) {
+        if self.shared.must_wait() {
+            let (lock, cvar) = &self.shared.drained_blocking;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !self.shared.can_resume() {
+                guard = cvar
+                    .wait_timeout(guard, Duration::from_millis(50))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }
+        self.enqueue_output(bytes);
+    }
+
+    /// Output bytes queued but not yet in the published frame.
+    pub fn pending_bytes(&self) -> usize {
+        self.shared.pending.load(Ordering::Acquire)
+    }
+
+    /// Sends the key to the program and scrolls to the bottom.
+    pub fn key(&self, key: KeyInput) {
+        self.send(Msg::Key(key));
+    }
+
+    /// Sends the text as a paste and scrolls to the bottom.
+    pub fn paste(&self, text: String) {
+        self.send(Msg::Paste(text));
+    }
+
+    pub fn mouse(&self, event: MouseInput) {
+        self.send(Msg::Mouse(event));
+    }
+
+    /// Negative `lines` scrolls up. Sent as wheel reports when the program
+    /// tracks the mouse, as arrow keys on the alternate screen, and otherwise
+    /// scrolls the viewport.
+    pub fn wheel(&self, lines: i32, at: GridPoint, mods: Mods) {
+        self.send(Msg::Wheel { lines, at, mods });
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16, cell_width_px: u32, cell_height_px: u32) {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        self.shared.size.store(pack(cols, rows), Ordering::Release);
+        self.send(Msg::Resize { cols, rows, cell_w: cell_width_px, cell_h: cell_height_px });
+    }
+
+    pub fn scroll(&self, scroll: Scroll) {
+        self.send(Msg::Scroll(scroll));
+    }
+
+    pub fn select(&self, request: SelectionRequest) {
+        self.send(Msg::Select(request));
+    }
+
+    pub fn clear(&self) {
+        self.send(Msg::Clear);
+    }
+
+    pub fn set_colors(&self, colors: TerminalColors) {
+        self.send(Msg::Colors(colors));
+    }
+
+    /// A hidden terminal keeps processing output but publishes no frames
+    /// and never calls the wake callback.
+    pub fn set_visible(&self, visible: bool) {
+        self.shared.visible.store(visible, Ordering::Release);
+        self.send(Msg::VisibilityChanged);
+    }
+
+    /// Called after a frame is published, at most once until `frame()` is read.
+    pub fn on_frame(&self, wake: impl Fn() + Send + Sync + 'static) {
+        *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(wake));
+    }
+
+    /// The latest published frame.
+    pub fn frame(&self) -> Arc<Frame> {
+        self.shared.unread.store(false, Ordering::Release);
+        self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        let v = self.shared.size.load(Ordering::Acquire);
+        ((v >> 16) as u16, v as u16)
+    }
+
+    pub async fn selection_text(&self) -> Option<String> {
+        let (tx, rx) = oneshot::channel();
+        if !self.send(Msg::SelectionText(tx)) {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+
+    pub async fn text(&self, scope: TextScope) -> String {
+        let (tx, rx) = oneshot::channel();
+        if !self.send(Msg::Text(scope, tx)) {
+            return String::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+struct Worker {
+    engine: Box<dyn TerminalEngine>,
+    rx: Receiver<Msg>,
+    out: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    shared: Arc<Shared>,
+    /// The engine changed since the last published frame.
+    dirty: bool,
+}
+
+enum Query {
+    SelectionText(oneshot::Sender<Option<String>>),
+    Text(TextScope, oneshot::Sender<String>),
+}
+
+impl Worker {
+    fn run(mut self) {
+        let mut output: VecDeque<Vec<u8>> = VecDeque::new();
+        // Bytes in `output` not yet written to the engine.
+        let mut queued: usize = 0;
+        // Each query waits for the output that was queued ahead of it.
+        let mut queries: Vec<(Query, usize)> = Vec::new();
+        loop {
+            // Block only when there is nothing left to do.
+            let first = if output.is_empty() {
+                match self.rx.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => return,
+                }
+            } else {
+                None
+            };
+            let mut controls: Vec<Msg> = Vec::new();
+            for msg in first.into_iter().chain(std::iter::from_fn(|| self.rx.try_recv().ok())) {
+                match msg {
+                    Msg::Output(bytes) => {
+                        queued += bytes.len();
+                        output.push_back(bytes);
+                    }
+                    Msg::SelectionText(tx) => queries.push((Query::SelectionText(tx), queued)),
+                    Msg::Text(scope, tx) => queries.push((Query::Text(scope, tx), queued)),
+                    Msg::Shutdown => return,
+                    other => controls.push(other),
+                }
+            }
+
+            for msg in controls {
+                self.apply(msg);
+            }
+
+            let mut processed = 0usize;
+            while processed < BATCH_BYTES {
+                let Some(bytes) = output.pop_front() else { break };
+                self.engine.write(&bytes);
+                processed += bytes.len();
+                self.dirty = true;
+            }
+            queued -= processed;
+            self.forward_replies();
+            self.publish();
+            if processed > 0 {
+                let before = self.shared.pending.fetch_sub(processed, Ordering::AcqRel);
+                if before.saturating_sub(processed) < LOW_WATER_BYTES {
+                    self.shared.notify_drained();
+                }
+            }
+
+            // A query is answered once the output queued ahead of it is
+            // written, so a sustained flood cannot starve it.
+            let mut waiting = Vec::with_capacity(queries.len());
+            for (query, ahead) in queries.drain(..) {
+                let ahead = ahead.saturating_sub(processed);
+                if ahead > 0 {
+                    waiting.push((query, ahead));
+                    continue;
+                }
+                match query {
+                    Query::SelectionText(tx) => {
+                        let _ = tx.send(self.engine.selection_text());
+                    }
+                    Query::Text(scope, tx) => {
+                        let _ = tx.send(self.engine.text(scope));
+                    }
+                }
+            }
+            queries = waiting;
+        }
+    }
+
+    fn send_out(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.out.send(bytes);
+        }
+    }
+
+    fn forward_replies(&mut self) {
+        let replies = self.engine.take_replies();
+        self.send_out(replies);
+    }
+
+    fn apply(&mut self, msg: Msg) {
+        match msg {
+            Msg::Key(key) => {
+                let bytes = self.engine.encode_key(&key);
+                self.send_out(bytes);
+                self.engine.scroll(Scroll::Bottom);
+            }
+            Msg::Paste(text) => {
+                let bytes = self.engine.encode_paste(&text);
+                self.send_out(bytes);
+                self.engine.scroll(Scroll::Bottom);
+            }
+            Msg::Mouse(event) => {
+                let bytes = self.engine.encode_mouse(&event);
+                self.send_out(bytes);
+                return;
+            }
+            Msg::Wheel { lines, at, mods } => {
+                if lines == 0 {
+                    return;
+                }
+                if self.engine.mouse_reporting() {
+                    let kind = if lines < 0 { MouseKind::WheelUp } else { MouseKind::WheelDown };
+                    for _ in 0..lines.unsigned_abs() {
+                        let bytes = self.engine.encode_mouse(&MouseInput { kind, at, mods });
+                        self.send_out(bytes);
+                    }
+                    return;
+                }
+                if self.engine.alt_screen() {
+                    let key = if lines < 0 { Key::Up } else { Key::Down };
+                    let mut bytes = Vec::new();
+                    for _ in 0..lines.unsigned_abs() {
+                        bytes.extend(self.engine.encode_key(&KeyInput {
+                            key,
+                            mods: Mods::default(),
+                            text: None,
+                        }));
+                    }
+                    self.send_out(bytes);
+                    return;
+                }
+                self.engine.scroll(Scroll::Lines(lines));
+            }
+            Msg::Resize { cols, rows, cell_w, cell_h } => {
+                self.engine.resize(cols, rows, cell_w, cell_h);
+            }
+            Msg::Scroll(scroll) => self.engine.scroll(scroll),
+            Msg::Select(request) => self.engine.select(request),
+            Msg::Clear => self.engine.clear(),
+            Msg::Colors(colors) => self.engine.set_colors(&colors),
+            Msg::VisibilityChanged => {}
+            Msg::Output(_) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Shutdown => {
+                unreachable!("sorted out before apply")
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Publishes a new frame when something changed and the terminal is
+    /// visible, and wakes the UI if it has read the previous frame.
+    fn publish(&mut self) {
+        if !self.dirty || !self.shared.visible.load(Ordering::Acquire) {
+            return;
+        }
+        self.dirty = false;
+        let frame = Arc::new(self.engine.frame());
+        let (cols, rows) = (frame.cols, frame.rows);
+        *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+        self.shared.size.store(pack(cols, rows), Ordering::Release);
+        if !self.shared.unread.swap(true, Ordering::AcqRel) {
+            let wake = self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::TerminalThemeMode;
+    use crate::terminal::engine::{Scroll, TextScope};
+    use crate::terminal::frame::GridPoint;
+    use crate::terminal::input::{Key, KeyInput, Mods};
+    use crate::terminal::theme::builtin_colors;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn cfg(cols: u16, rows: u16) -> TerminalConfig {
+        TerminalConfig {
+            cols,
+            rows,
+            scrollback_lines: 10_000,
+            colors: builtin_colors(TerminalThemeMode::AntigravityDark).unwrap(),
+        }
+    }
+
+    /// Waits until all fed output is in the published frame, then makes a
+    /// round trip through the thread so earlier control messages are applied.
+    async fn settle(h: &TerminalHandle) {
+        while h.pending_bytes() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let _ = h.text(TextScope::Screen).await;
+    }
+
+    async fn recv_within(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("timed out waiting for bytes")
+            .expect("channel closed")
+    }
+
+    fn key(k: Key, text: Option<&str>) -> KeyInput {
+        KeyInput { key: k, mods: Mods::default(), text: text.map(str::to_string) }
+    }
+
+    #[tokio::test]
+    async fn fed_bytes_show_up_in_the_published_frame() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        h.feed(b"hello".to_vec()).await;
+        settle(&h).await;
+        assert!(h.text(TextScope::Screen).await.contains("hello"));
+        assert_eq!(h.frame().lines[0].runs[0].text.trim_end(), "hello");
+    }
+
+    #[tokio::test]
+    async fn keys_and_replies_come_out_of_the_receiver() {
+        let (h, mut rx) = spawn_terminal(cfg(80, 24));
+        h.key(key(Key::Enter, None));
+        assert_eq!(recv_within(&mut rx).await, b"\r");
+        h.feed(b"\x1b[6n".to_vec()).await;
+        assert_eq!(recv_within(&mut rx).await, b"\x1b[1;1R");
+    }
+
+    async fn fill_scrollback(h: &TerminalHandle) {
+        let mut out = Vec::new();
+        for i in 0..50 {
+            out.extend_from_slice(format!("row{i}\r\n").as_bytes());
+        }
+        h.feed(out).await;
+        settle(h).await;
+    }
+
+    #[tokio::test]
+    async fn typing_returns_to_the_bottom() {
+        let (h, _rx) = spawn_terminal(cfg(20, 5));
+        fill_scrollback(&h).await;
+        h.scroll(Scroll::Lines(-10));
+        settle(&h).await;
+        assert!(!h.frame().at_bottom);
+        h.key(key(Key::Char('a'), Some("a")));
+        settle(&h).await;
+        assert!(h.frame().at_bottom);
+    }
+
+    #[tokio::test]
+    async fn wheel_scrolls_scrollback_on_the_main_screen_and_sends_arrows_on_the_alt_screen() {
+        let (h, mut rx) = spawn_terminal(cfg(20, 5));
+        let at = GridPoint { col: 1, row: 1 };
+        fill_scrollback(&h).await;
+
+        h.wheel(-3, at, Mods::default());
+        settle(&h).await;
+        assert!(!h.frame().at_bottom);
+        assert!(rx.try_recv().is_err(), "main screen wheel must not send bytes");
+
+        h.feed(b"\x1b[?1049h".to_vec()).await;
+        settle(&h).await;
+        h.wheel(-3, at, Mods::default());
+        let mut got = Vec::new();
+        while got.len() < 9 {
+            got.extend(recv_within(&mut rx).await);
+        }
+        assert_eq!(got, b"\x1b[A\x1b[A\x1b[A");
+
+        h.feed(b"\x1b[?1000h\x1b[?1006h".to_vec()).await;
+        settle(&h).await;
+        h.wheel(-1, at, Mods::default());
+        let report = recv_within(&mut rx).await;
+        assert!(report.starts_with(b"\x1b[<64;"), "got {:?}", String::from_utf8_lossy(&report));
+    }
+
+    #[tokio::test]
+    async fn a_flood_is_bounded_and_input_still_gets_through() {
+        let (h, mut rx) = spawn_terminal(cfg(120, 40));
+        let feeder = {
+            let h = h.clone();
+            tokio::spawn(async move {
+                let chunk = vec![b'x'; 64 * 1024];
+                for _ in 0..512 {
+                    h.feed(chunk.clone()).await;
+                }
+            })
+        };
+        let mut peak = 0;
+        let mut key_seen = false;
+        h.key(key(Key::Char('q'), Some("q")));
+        while !feeder.is_finished() {
+            peak = peak.max(h.pending_bytes());
+            if let Ok(b) = rx.try_recv() {
+                key_seen |= b == b"q";
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(peak <= HIGH_WATER_BYTES + 64 * 1024, "peak {peak}");
+        assert!(key_seen || rx.try_recv().map(|b| b == b"q").unwrap_or(false));
+    }
+
+    #[tokio::test]
+    async fn text_is_answered_during_a_sustained_flood() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        h.feed(b"marker-before-flood
+".to_vec()).await;
+        let feeder = {
+            let h = h.clone();
+            tokio::spawn(async move {
+                let chunk = vec![b'z'; 64 * 1024];
+                loop {
+                    h.feed(chunk.clone()).await;
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let answered = tokio::time::timeout(Duration::from_secs(5), h.text(TextScope::Screen)).await;
+        feeder.abort();
+        assert!(answered.is_ok(), "text() starved by the flood");
+    }
+
+    #[tokio::test]
+    async fn wake_fires_once_until_the_frame_is_read_and_never_while_hidden() {
+        let (h, _rx) = spawn_terminal(cfg(40, 5));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        {
+            let wakes = wakes.clone();
+            h.on_frame(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        for chunk in [&b"one "[..], b"two ", b"three "] {
+            h.feed(chunk.to_vec()).await;
+            settle(&h).await;
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+        let _ = h.frame();
+        h.feed(b"four ".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+        let _ = h.frame();
+        h.set_visible(false);
+        h.feed(b"hidden-output".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert!(h.text(TextScope::Screen).await.contains("hidden-output"));
+
+        h.set_visible(true);
+        settle(&h).await;
+        assert_eq!(wakes.load(Ordering::SeqCst), 3, "showing a changed terminal publishes it");
+        assert!(h.frame().lines[0].runs.iter().any(|r| r.text.contains("hidden-output")));
+    }
+
+    #[tokio::test]
+    async fn resize_reaches_the_engine() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        h.resize(100, 30, 8, 16);
+        settle(&h).await;
+        assert_eq!(h.size(), (100, 30));
+        assert_eq!(h.frame().cols, 100);
+        h.resize(0, 0, 0, 0);
+        settle(&h).await;
+        assert_eq!(h.size(), (1, 1));
+    }
+
+    #[test]
+    fn feed_blocking_works_from_a_plain_thread() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        let h2 = h.clone();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                h2.feed_blocking(vec![b'y'; 64 * 1024]);
+            }
+            h2.feed_blocking(b"\r\nblocking-done".to_vec());
+        })
+        .join()
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            settle(&h).await;
+            assert!(h.text(TextScope::Screen).await.contains("blocking-done"));
+        });
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_the_thread_and_later_calls_do_not_panic() {
+        let (h, mut rx) = spawn_terminal(cfg(80, 24));
+        h.feed(b"before".to_vec()).await;
+        settle(&h).await;
+        h.shutdown();
+        // The reply channel closes once the thread has exited.
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            while rx.recv().await.is_some() {}
+        })
+        .await;
+        assert!(closed.is_ok(), "thread did not exit");
+        h.feed(b"after".to_vec()).await;
+        h.feed_blocking(b"after".to_vec());
+        h.key(key(Key::Enter, None));
+        h.resize(10, 10, 8, 16);
+        assert_eq!(h.text(TextScope::Screen).await, "");
+        assert_eq!(h.selection_text().await, None);
+        assert!(h.frame().lines[0].runs[0].text.starts_with("before"));
+        h.shutdown();
+    }
+}

@@ -50,6 +50,10 @@ pub trait TerminalEngine {
     /// Clears the screen and the scrollback, keeping the cursor line.
     fn clear(&mut self);
     fn set_colors(&mut self, colors: &TerminalColors);
+    /// Whether the program asked for mouse reports (cheaper than `frame`).
+    fn mouse_reporting(&self) -> bool;
+    /// Whether the alternate screen is active (cheaper than `frame`).
+    fn alt_screen(&self) -> bool;
 }
 
 /// Creates a terminal. Call it on the thread that will use the engine: the

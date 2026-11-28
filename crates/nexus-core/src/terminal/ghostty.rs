@@ -468,4 +468,12 @@ impl TerminalEngine for GhosttyEngine {
         let _ = self.term.set_default_bg_color(Some(ghostty_rgb(colors.background)));
         let _ = self.term.set_default_cursor_color(Some(ghostty_rgb(colors.cursor)));
     }
+
+    fn mouse_reporting(&self) -> bool {
+        self.term.is_mouse_tracking().unwrap_or(false)
+    }
+
+    fn alt_screen(&self) -> bool {
+        matches!(self.term.active_screen(), Ok(Screen::Alternate))
+    }
 }
