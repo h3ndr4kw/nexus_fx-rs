@@ -1,0 +1,1141 @@
+//! The session tree: folders and profiles stored in `sessions.json`, with the
+//! clipboard, delete, move and jump-route rules of the Dart
+//! `SessionManagerService`.
+
+use std::path::{Path, PathBuf};
+
+use chrono::Local;
+use regex::Regex;
+
+use super::model::{
+    new_folder_id, new_session_id, parse_sessions, render_sessions, AuthMethod, JumpHostMode,
+    SessionFolder, SessionProfile, SessionProtocol, SessionsFile,
+};
+use super::SessionsError;
+use crate::fsio::write_atomic;
+
+const LOCAL_ID: &str = "sess_local_default";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemRef {
+    Session(String),
+    Folder(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrivateKeyRef {
+    pub path: String,
+    pub passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedRoute {
+    pub target: SessionProfile,
+    pub jump_host: Option<String>,
+    pub jump_port: u16,
+    pub jump_fallback_host: Option<String>,
+    pub jump_username: Option<String>,
+    pub jump_password: Option<String>,
+    pub jump_private_key: Option<PrivateKeyRef>,
+}
+
+impl ResolvedRoute {
+    fn direct(target: SessionProfile) -> ResolvedRoute {
+        ResolvedRoute {
+            target,
+            jump_host: None,
+            jump_port: 22,
+            jump_fallback_host: None,
+            jump_username: None,
+            jump_password: None,
+            jump_private_key: None,
+        }
+    }
+
+    pub fn has_jump_host(&self) -> bool {
+        self.jump_host.as_deref().is_some_and(|h| !h.is_empty())
+    }
+}
+
+struct Clipboard {
+    cut: bool,
+    item: ItemRef,
+}
+
+pub struct SessionManager {
+    path: PathBuf,
+    folders: Vec<SessionFolder>,
+    sessions: Vec<SessionProfile>,
+    clipboard: Option<Clipboard>,
+    load_error: Option<String>,
+}
+
+fn now_micros() -> i64 {
+    Local::now().timestamp_micros()
+}
+
+fn local_session() -> SessionProfile {
+    let mut s = SessionProfile::new(LOCAL_ID.into(), "LOCAL".into(), Local::now().naive_local());
+    s.protocol = SessionProtocol::Local;
+    s.description = "Local system shell".into();
+    s
+}
+
+fn by_name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+impl SessionManager {
+    /// Reads `path`. A missing file is seeded with the LOCAL session and
+    /// saved. A file that cannot be read or parsed is left untouched and the
+    /// manager turns read-only (`load_error`).
+    pub fn load(path: PathBuf) -> SessionManager {
+        let mut m = SessionManager {
+            path,
+            folders: Vec::new(),
+            sessions: Vec::new(),
+            clipboard: None,
+            load_error: None,
+        };
+        match std::fs::read_to_string(&m.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                m.sessions.push(local_session());
+                m.seed_save();
+            }
+            Err(e) => m.load_error = Some(e.to_string()),
+            Ok(text) => match parse_sessions(&text) {
+                Err(e) => m.load_error = Some(e.to_string()),
+                Ok(file) => {
+                    m.folders = file.folders;
+                    m.sessions = file.sessions;
+                    if m.sessions.is_empty() {
+                        m.sessions.push(local_session());
+                        m.seed_save();
+                    }
+                }
+            },
+        }
+        m
+    }
+
+    /// A failed seed save leaves the file as it was, so stay read-only.
+    fn seed_save(&mut self) {
+        if let Err(e) = self.save() {
+            self.load_error = Some(e.to_string());
+        }
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    fn writable(&self) -> Result<(), SessionsError> {
+        if self.load_error.is_some() {
+            Err(SessionsError::ReadOnly)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn snapshot(&self) -> SessionsFile {
+        SessionsFile {
+            version: 1,
+            folders: self.folders.clone(),
+            sessions: self.sessions.clone(),
+        }
+    }
+
+    fn save(&self) -> Result<(), SessionsError> {
+        write_atomic(&self.path, render_sessions(&self.snapshot()).as_bytes())?;
+        Ok(())
+    }
+
+    pub fn folders(&self) -> &[SessionFolder] {
+        &self.folders
+    }
+
+    pub fn sessions(&self) -> &[SessionProfile] {
+        &self.sessions
+    }
+
+    pub fn session(&self, id: &str) -> Option<&SessionProfile> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn child_folders(&self, parent: Option<&str>) -> Vec<&SessionFolder> {
+        let mut v: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|f| f.parent_id.as_deref() == parent)
+            .collect();
+        v.sort_by_key(|f| by_name_key(&f.name));
+        v
+    }
+
+    pub fn child_sessions(&self, parent: Option<&str>) -> Vec<&SessionProfile> {
+        let mut v: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| s.parent_id.as_deref() == parent)
+            .collect();
+        v.sort_by_key(|s| by_name_key(&s.name));
+        v
+    }
+
+    pub fn breadcrumb(&self, folder: Option<&str>) -> Vec<&SessionFolder> {
+        let mut path = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = folder;
+        while let Some(id) = current {
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(f) = self.folders.iter().find(|f| f.id == id) else {
+                break;
+            };
+            path.insert(0, f);
+            current = f.parent_id.as_deref();
+        }
+        path
+    }
+
+    pub fn full_path_label(&self, session: &SessionProfile) -> String {
+        let crumbs = self.breadcrumb(session.parent_id.as_deref());
+        if crumbs.is_empty() {
+            return session.name.clone();
+        }
+        let names: Vec<&str> = crumbs.iter().map(|c| c.name.as_str()).collect();
+        format!("{} / {}", names.join(" / "), session.name)
+    }
+
+    /// The sessions screen search: folders by name; sessions by name, host,
+    /// username or description; every folder level, case-insensitive, in
+    /// stored order (the Dart screen does not sort search results). An empty
+    /// query matches nothing (the screen shows the normal listing instead).
+    pub fn search(&self, query: &str) -> (Vec<&SessionFolder>, Vec<&SessionProfile>) {
+        let q = query.to_lowercase();
+        if q.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let folders = self
+            .folders
+            .iter()
+            .filter(|f| f.name.to_lowercase().contains(&q))
+            .collect();
+        let sessions = self
+            .sessions
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&q)
+                    || s.host.to_lowercase().contains(&q)
+                    || s.username.to_lowercase().contains(&q)
+                    || s.description.to_lowercase().contains(&q)
+            })
+            .collect();
+        (folders, sessions)
+    }
+
+    fn free_session_id(&self) -> String {
+        let mut micros = now_micros();
+        while self.sessions.iter().any(|s| s.id == new_session_id(micros)) {
+            micros += 1;
+        }
+        new_session_id(micros)
+    }
+
+    fn free_folder_id(&self) -> String {
+        let mut micros = now_micros();
+        while self.folders.iter().any(|f| f.id == new_folder_id(micros)) {
+            micros += 1;
+        }
+        new_folder_id(micros)
+    }
+
+    pub fn create_folder(
+        &mut self,
+        parent: Option<&str>,
+        name: &str,
+        description: &str,
+    ) -> Result<SessionFolder, SessionsError> {
+        self.writable()?;
+        let folder = SessionFolder {
+            id: self.free_folder_id(),
+            parent_id: parent.map(str::to_string),
+            name: name.to_string(),
+            description: description.to_string(),
+            modified_at: Local::now().naive_local(),
+        };
+        self.folders.push(folder.clone());
+        self.save()?;
+        Ok(folder)
+    }
+
+    pub fn create_session(&mut self, profile: SessionProfile) -> Result<SessionProfile, SessionsError> {
+        self.writable()?;
+        self.sessions.push(profile.clone());
+        self.save()?;
+        Ok(profile)
+    }
+
+    /// Replaces the session with the same id and stamps `modified_at`; an
+    /// unknown id is ignored, as in Dart.
+    pub fn update_session(&mut self, mut profile: SessionProfile) -> Result<(), SessionsError> {
+        self.writable()?;
+        if let Some(slot) = self.sessions.iter_mut().find(|s| s.id == profile.id) {
+            profile.modified_at = Local::now().naive_local();
+            *slot = profile;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn update_folder(&mut self, mut folder: SessionFolder) -> Result<(), SessionsError> {
+        self.writable()?;
+        if let Some(slot) = self.folders.iter_mut().find(|f| f.id == folder.id) {
+            folder.modified_at = Local::now().naive_local();
+            *slot = folder;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn dependent_sessions(&self, jump_session_id: &str) -> Vec<&SessionProfile> {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                s.jump_host_mode == JumpHostMode::ExistingSession
+                    && s.jump_session_id.as_deref() == Some(jump_session_id)
+            })
+            .collect()
+    }
+
+    /// In memory: dependants of `id` go back to a direct connection, then the
+    /// session is removed.
+    fn remove_session_in_memory(&mut self, id: &str) {
+        let stamp = Local::now().naive_local();
+        for s in &mut self.sessions {
+            if s.jump_host_mode == JumpHostMode::ExistingSession
+                && s.jump_session_id.as_deref() == Some(id)
+            {
+                s.jump_host_mode = JumpHostMode::Direct;
+                s.jump_session_id = None;
+                s.modified_at = stamp;
+            }
+        }
+        self.sessions.retain(|s| s.id != id);
+    }
+
+    pub fn delete_session(&mut self, id: &str) -> Result<(), SessionsError> {
+        self.writable()?;
+        self.remove_session_in_memory(id);
+        self.save()
+    }
+
+    pub fn delete_folder(&mut self, id: &str) -> Result<(), SessionsError> {
+        self.writable()?;
+        let mut doomed = vec![id.to_string()];
+        let mut i = 0;
+        while i < doomed.len() {
+            let current = doomed[i].clone();
+            for f in &self.folders {
+                if f.parent_id.as_deref() == Some(current.as_str()) && !doomed.contains(&f.id) {
+                    doomed.push(f.id.clone());
+                }
+            }
+            i += 1;
+        }
+        let victims: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.parent_id.as_ref().is_some_and(|p| doomed.contains(p)))
+            .map(|s| s.id.clone())
+            .collect();
+        for sid in victims {
+            self.remove_session_in_memory(&sid);
+        }
+        self.folders.retain(|f| !doomed.contains(&f.id));
+        self.save()
+    }
+
+    pub fn copy_item(&mut self, item: ItemRef) {
+        self.clipboard = Some(Clipboard { cut: false, item });
+    }
+
+    pub fn cut_item(&mut self, item: ItemRef) {
+        self.clipboard = Some(Clipboard { cut: true, item });
+    }
+
+    pub fn has_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// True when `candidate` is `ancestor` or sits below it.
+    fn is_folder_descendant_of(&self, candidate: &str, ancestor: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        let mut current = Some(candidate);
+        while let Some(id) = current {
+            if !visited.insert(id) {
+                break;
+            }
+            if id == ancestor {
+                return true;
+            }
+            current = self
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.parent_id.as_deref());
+        }
+        false
+    }
+
+    fn set_session_parent(&mut self, id: &str, target: Option<&str>) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.parent_id = target.map(str::to_string);
+            s.modified_at = Local::now().naive_local();
+        }
+    }
+
+    fn set_folder_parent(&mut self, id: &str, target: Option<&str>) {
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id) {
+            f.parent_id = target.map(str::to_string);
+            f.modified_at = Local::now().naive_local();
+        }
+    }
+
+    fn check_folder_move(&self, id: &str, target: Option<&str>) -> Result<(), SessionsError> {
+        match target {
+            Some(t) if self.is_folder_descendant_of(t, id) => Err(SessionsError::InvalidMove(
+                "cannot move a folder into its own descendant".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn paste_into(&mut self, target: Option<&str>) -> Result<(), SessionsError> {
+        self.writable()?;
+        let Some(clip) = self.clipboard.as_ref() else {
+            return Ok(());
+        };
+        let (cut, item) = (clip.cut, clip.item.clone());
+        if cut {
+            match &item {
+                ItemRef::Session(id) => self.set_session_parent(id, target),
+                ItemRef::Folder(id) => {
+                    self.check_folder_move(id, target)?;
+                    self.set_folder_parent(id, target);
+                }
+            }
+            self.clipboard = None;
+        } else {
+            match &item {
+                ItemRef::Session(id) => {
+                    if let Some(orig) = self.session(id).cloned() {
+                        let mut clone = orig.clone();
+                        clone.id = self.free_session_id();
+                        clone.parent_id = target.map(str::to_string);
+                        clone.name = self.unique_copy_name(&orig.name, target, false);
+                        clone.modified_at = Local::now().naive_local();
+                        self.sessions.push(clone);
+                    }
+                }
+                ItemRef::Folder(id) => {
+                    if let Some(orig) = self.folders.iter().find(|f| f.id == *id).cloned() {
+                        let name = self.unique_copy_name(&orig.name, target, true);
+                        self.deep_clone_folder(&orig.id, target, name);
+                    }
+                }
+            }
+        }
+        self.save()
+    }
+
+    fn deep_clone_folder(&mut self, source: &str, target_parent: Option<&str>, name: String) {
+        let Some(orig) = self.folders.iter().find(|f| f.id == source).cloned() else {
+            return;
+        };
+        let new_folder = SessionFolder {
+            id: self.free_folder_id(),
+            parent_id: target_parent.map(str::to_string),
+            name,
+            description: orig.description,
+            modified_at: Local::now().naive_local(),
+        };
+        let new_id = new_folder.id.clone();
+        self.folders.push(new_folder);
+
+        let child_sessions: Vec<SessionProfile> = self
+            .sessions
+            .iter()
+            .filter(|s| s.parent_id.as_deref() == Some(source))
+            .cloned()
+            .collect();
+        for mut s in child_sessions {
+            s.id = self.free_session_id();
+            s.parent_id = Some(new_id.clone());
+            s.modified_at = Local::now().naive_local();
+            self.sessions.push(s);
+        }
+
+        let child_folders: Vec<(String, String)> = self
+            .folders
+            .iter()
+            .filter(|f| f.parent_id.as_deref() == Some(source))
+            .map(|f| (f.id.clone(), f.name.clone()))
+            .collect();
+        for (cid, cname) in child_folders {
+            self.deep_clone_folder(&cid, Some(&new_id), cname);
+        }
+    }
+
+    /// Dart `_generateUniqueSessionName` / `_generateUniqueFolderName`.
+    fn unique_copy_name(&self, base: &str, parent: Option<&str>, folder: bool) -> String {
+        let siblings: std::collections::HashSet<&str> = if folder {
+            self.folders
+                .iter()
+                .filter(|f| f.parent_id.as_deref() == parent)
+                .map(|f| f.name.as_str())
+                .collect()
+        } else {
+            self.sessions
+                .iter()
+                .filter(|s| s.parent_id.as_deref() == parent)
+                .map(|s| s.name.as_str())
+                .collect()
+        };
+        let is_copy = base.contains(" - Copy");
+        let name = if is_copy { base.to_string() } else { format!("{base} - Copy") };
+        if !siblings.contains(name.as_str()) {
+            return name;
+        }
+        let prefix = if is_copy {
+            let re = Regex::new(r" - Copy( \(\d+\))?$").expect("static regex");
+            re.replace_all(base, " - Copy").into_owned()
+        } else {
+            format!("{base} - Copy")
+        };
+        let mut counter = 2;
+        while siblings.contains(format!("{prefix} ({counter})").as_str()) {
+            counter += 1;
+        }
+        format!("{prefix} ({counter})")
+    }
+
+    pub fn move_session(&mut self, id: &str, target: Option<&str>) -> Result<(), SessionsError> {
+        self.writable()?;
+        let Some(s) = self.session(id) else {
+            return Ok(());
+        };
+        if s.parent_id.as_deref() == target {
+            return Ok(());
+        }
+        self.set_session_parent(id, target);
+        self.save()
+    }
+
+    pub fn move_folder(&mut self, id: &str, target: Option<&str>) -> Result<(), SessionsError> {
+        self.writable()?;
+        if Some(id) == target {
+            return Ok(());
+        }
+        self.check_folder_move(id, target)?;
+        let Some(f) = self.folders.iter().find(|f| f.id == id) else {
+            return Ok(());
+        };
+        if f.parent_id.as_deref() == target {
+            return Ok(());
+        }
+        self.set_folder_parent(id, target);
+        self.save()
+    }
+
+    pub fn duplicate_session(&mut self, id: &str) -> Result<SessionProfile, SessionsError> {
+        self.writable()?;
+        let orig = self
+            .session(id)
+            .cloned()
+            .ok_or_else(|| SessionsError::NotFound(id.to_string()))?;
+        let mut clone = orig.clone();
+        clone.id = self.free_session_id();
+        clone.name = self.unique_copy_name(&orig.name, orig.parent_id.as_deref(), false);
+        clone.modified_at = Local::now().naive_local();
+        self.sessions.push(clone.clone());
+        self.save()?;
+        Ok(clone)
+    }
+
+    /// Dart `resolveSshRoute`: the jump host is the last session in an
+    /// existing-session chain.
+    pub fn resolve_route(&self, session: &SessionProfile) -> Result<ResolvedRoute, SessionsError> {
+        if session.jump_host_mode == JumpHostMode::Direct
+            || session.protocol == SessionProtocol::Local
+        {
+            return Ok(ResolvedRoute::direct(session.clone()));
+        }
+        if session.jump_host_mode == JumpHostMode::CustomJumpHost {
+            return Ok(ResolvedRoute {
+                target: session.clone(),
+                jump_host: session.custom_jump_host.clone(),
+                jump_port: session.custom_jump_port,
+                jump_fallback_host: session.custom_jump_fallback_host.clone(),
+                jump_username: session.custom_jump_username.clone(),
+                jump_password: session.custom_jump_password.clone(),
+                jump_private_key: None,
+            });
+        }
+
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(session.id.clone());
+        let mut current = session.jump_session_id.clone();
+        let mut jump: Option<&SessionProfile> = None;
+        while let Some(id) = current {
+            if !visited.insert(id.clone()) {
+                return Err(SessionsError::CircularJumpHost(format!(
+                    "Circular jump host dependency detected on session {id}"
+                )));
+            }
+            jump = self.session(&id);
+            let Some(j) = jump else { break };
+            if j.jump_host_mode == JumpHostMode::ExistingSession {
+                current = j.jump_session_id.clone();
+            } else {
+                break;
+            }
+        }
+
+        let Some(j) = jump else {
+            return Ok(ResolvedRoute::direct(session.clone()));
+        };
+        let key_path = j.private_key_path.as_deref().map(str::trim).unwrap_or("");
+        let jump_private_key = (j.auth_method == AuthMethod::PrivateKey && !key_path.is_empty())
+            .then(|| PrivateKeyRef {
+                path: key_path.to_string(),
+                passphrase: j.private_key_passphrase.clone(),
+            });
+        Ok(ResolvedRoute {
+            target: session.clone(),
+            jump_host: Some(j.host.clone()),
+            jump_port: j.port,
+            jump_fallback_host: j.fallback_host.clone(),
+            jump_username: Some(j.username.clone()),
+            jump_password: Some(j.password.clone()),
+            jump_private_key,
+        })
+    }
+
+    pub fn export_to_file(&self, path: &Path) -> Result<(), SessionsError> {
+        write_atomic(path, render_sessions(&self.snapshot()).as_bytes())?;
+        Ok(())
+    }
+
+    /// Dart `importFromFile`: `merge` appends entries whose id is new (an
+    /// existing id keeps the local copy); otherwise everything is replaced.
+    pub fn import_from_file(&mut self, path: &Path, merge: bool) -> Result<(), SessionsError> {
+        self.writable()?;
+        let text = std::fs::read_to_string(path)?;
+        let file = parse_sessions(&text)?;
+        if !merge {
+            self.folders.clear();
+            self.sessions.clear();
+        }
+        for f in file.folders {
+            if !self.folders.iter().any(|x| x.id == f.id) {
+                self.folders.push(f);
+            }
+        }
+        for s in file.sessions {
+            if !self.sessions.iter().any(|x| x.id == s.id) {
+                self.sessions.push(s);
+            }
+        }
+        self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::model::*;
+    use crate::sessions::SessionsError;
+    use tempfile::TempDir;
+
+    fn now() -> chrono::NaiveDateTime {
+        chrono::Local::now().naive_local()
+    }
+
+    fn setup() -> (TempDir, std::path::PathBuf, SessionManager) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let mgr = SessionManager::load(path.clone());
+        (dir, path, mgr)
+    }
+
+    fn ssh(id: &str, name: &str, host: &str) -> SessionProfile {
+        let mut p = SessionProfile::new(id.into(), name.into(), now());
+        p.host = host.into();
+        p
+    }
+
+    fn names<T>(items: &[&T], f: impl Fn(&T) -> &str) -> Vec<String> {
+        items.iter().map(|i| f(i).to_string()).collect()
+    }
+
+    fn folder<'a>(mgr: &'a SessionManager, id: &str) -> &'a SessionFolder {
+        mgr.folders().iter().find(|f| f.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_missing_file_seeds_the_local_session_and_saves_it() {
+        let (_d, path, mgr) = setup();
+        assert!(mgr.load_error().is_none());
+        assert_eq!(mgr.sessions().len(), 1);
+        let s = &mgr.sessions()[0];
+        assert_eq!(s.id, "sess_local_default");
+        assert_eq!(s.name, "LOCAL");
+        assert_eq!(s.protocol, SessionProtocol::Local);
+        assert_eq!(s.description, "Local system shell");
+        assert_eq!(s.parent_id, None);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_corrupt_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let bytes: &[u8] = b"{\"version\":1,\"sessions\":[{\"id\":\"s1\",\"na";
+        std::fs::write(&path, bytes).unwrap();
+        let mut mgr = SessionManager::load(path.clone());
+        assert!(mgr.load_error().is_some());
+        assert!(mgr.sessions().is_empty());
+        assert!(matches!(
+            mgr.create_session(ssh("x", "X", "h")),
+            Err(SessionsError::ReadOnly)
+        ));
+        assert!(matches!(mgr.create_folder(None, "F", ""), Err(SessionsError::ReadOnly)));
+        assert!(matches!(mgr.delete_session("s1"), Err(SessionsError::ReadOnly)));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn an_empty_session_list_gets_the_local_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        std::fs::write(&path, "{\"version\":1,\"folders\":[],\"sessions\":[]}").unwrap();
+        let mgr = SessionManager::load(path);
+        assert!(mgr.load_error().is_none());
+        assert_eq!(mgr.sessions().len(), 1);
+        assert_eq!(mgr.sessions()[0].id, "sess_local_default");
+    }
+
+    #[test]
+    fn saved_changes_survive_a_reload() {
+        let (_d, path, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "d").unwrap();
+        let mut s = ssh("s1", "S", "h");
+        s.parent_id = Some(f.id.clone());
+        mgr.create_session(s).unwrap();
+        let again = SessionManager::load(path);
+        assert_eq!(again.folders().len(), 1);
+        assert!(again.session("s1").is_some());
+    }
+
+    #[test]
+    fn creates_folders_sessions_and_resolves_breadcrumb_path() {
+        let (_d, _p, mut mgr) = setup();
+        let f1 = mgr.create_folder(None, "TSEL_PS", "").unwrap();
+        let sub = mgr.create_folder(Some(&f1.id), "CLUSTER_A", "").unwrap();
+        let mut s = ssh("sess_sub", "NODE_1", "10.0.0.1");
+        s.parent_id = Some(sub.id.clone());
+        let s = mgr.create_session(s).unwrap();
+        assert!(names(&mgr.child_folders(None), |f| &f.name).contains(&"TSEL_PS".to_string()));
+        assert_eq!(names(&mgr.child_folders(Some(&f1.id)), |f| &f.name), ["CLUSTER_A"]);
+        assert_eq!(names(&mgr.child_sessions(Some(&sub.id)), |s| &s.name), ["NODE_1"]);
+        assert_eq!(names(&mgr.breadcrumb(Some(&sub.id)), |f| &f.name), ["TSEL_PS", "CLUSTER_A"]);
+        assert!(mgr.breadcrumb(None).is_empty());
+        assert_eq!(mgr.full_path_label(&s), "TSEL_PS / CLUSTER_A / NODE_1");
+        let root = ssh("r", "ROOT", "h");
+        assert_eq!(mgr.full_path_label(&root), "ROOT");
+    }
+
+    #[test]
+    fn copy_names_follow_dart() {
+        let (_d, _p, mut mgr) = setup();
+        mgr.create_session(ssh("web", "web", "h")).unwrap();
+        let d1 = mgr.duplicate_session("web").unwrap();
+        assert_eq!(d1.name, "web - Copy");
+        assert_ne!(d1.id, "web");
+        let d2 = mgr.duplicate_session("web").unwrap();
+        assert_eq!(d2.name, "web - Copy (2)");
+        // Copying "web - Copy" skips the taken "(2)".
+        let d3 = mgr.duplicate_session(&d1.id).unwrap();
+        assert_eq!(d3.name, "web - Copy (3)");
+        // With only "web" and "web - Copy": copying the copy gives "(2)".
+        let (_d, _p, mut m2) = setup();
+        m2.create_session(ssh("a", "web", "h")).unwrap();
+        let c1 = m2.duplicate_session("a").unwrap();
+        assert_eq!(m2.duplicate_session(&c1.id).unwrap().name, "web - Copy (2)");
+    }
+
+    #[test]
+    fn duplicating_a_missing_session_is_not_found() {
+        let (_d, _p, mut mgr) = setup();
+        assert!(matches!(mgr.duplicate_session("nope"), Err(SessionsError::NotFound(_))));
+    }
+
+    #[test]
+    fn copying_a_folder_clones_its_whole_subtree_with_new_ids() {
+        let (_d, _p, mut mgr) = setup();
+        let parent = mgr.create_folder(None, "REGION_1", "desc").unwrap();
+        let sub = mgr.create_folder(Some(&parent.id), "SITE_A", "").unwrap();
+        let mut s = ssh("sess_site_a", "SERVER_A", "192.168.1.20");
+        s.parent_id = Some(sub.id.clone());
+        mgr.create_session(s).unwrap();
+
+        mgr.copy_item(ItemRef::Folder(parent.id.clone()));
+        assert!(mgr.has_clipboard());
+        mgr.paste_into(None).unwrap();
+        assert!(mgr.has_clipboard(), "copy leaves the clipboard for another paste");
+
+        let roots = mgr.child_folders(None);
+        let copied = roots.iter().find(|f| f.name == "REGION_1 - Copy").unwrap();
+        assert_eq!(copied.description, "desc");
+        assert_ne!(copied.id, parent.id);
+        let subs = mgr.child_folders(Some(&copied.id));
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].name, "SITE_A");
+        assert_ne!(subs[0].id, sub.id);
+        let sessions = mgr.child_sessions(Some(&subs[0].id));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].name, "SERVER_A");
+        assert_ne!(sessions[0].id, "sess_site_a");
+        assert_eq!(mgr.child_sessions(Some(&sub.id)).len(), 1);
+    }
+
+    #[test]
+    fn copying_a_session_pastes_a_renamed_clone_into_the_target() {
+        let (_d, _p, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "").unwrap();
+        mgr.create_session(ssh("s", "S", "h")).unwrap();
+        mgr.copy_item(ItemRef::Session("s".into()));
+        mgr.paste_into(Some(&f.id)).unwrap();
+        let kids = mgr.child_sessions(Some(&f.id));
+        assert_eq!(kids.len(), 1);
+        assert_eq!(kids[0].name, "S - Copy");
+        assert!(mgr.session("s").is_some());
+    }
+
+    #[test]
+    fn cut_then_paste_moves_and_clears_the_clipboard() {
+        let (_d, _p, mut mgr) = setup();
+        let f1 = mgr.create_folder(None, "F1", "").unwrap();
+        let f2 = mgr.create_folder(None, "F2", "").unwrap();
+        mgr.cut_item(ItemRef::Folder(f2.id.clone()));
+        mgr.paste_into(Some(&f1.id)).unwrap();
+        assert!(!mgr.has_clipboard());
+        assert_eq!(names(&mgr.child_folders(None), |f| &f.name), ["F1"]);
+        assert_eq!(names(&mgr.child_folders(Some(&f1.id)), |f| &f.name), ["F2"]);
+
+        mgr.create_session(ssh("s", "S", "h")).unwrap();
+        mgr.cut_item(ItemRef::Session("s".into()));
+        mgr.paste_into(Some(&f1.id)).unwrap();
+        assert_eq!(mgr.session("s").unwrap().parent_id.as_deref(), Some(f1.id.as_str()));
+        assert!(!mgr.has_clipboard());
+    }
+
+    #[test]
+    fn a_folder_cannot_be_moved_into_its_own_descendant() {
+        let (_d, _p, mut mgr) = setup();
+        let f1 = mgr.create_folder(None, "F1", "").unwrap();
+        let f2 = mgr.create_folder(Some(&f1.id), "F2", "").unwrap();
+        mgr.cut_item(ItemRef::Folder(f1.id.clone()));
+        assert!(matches!(mgr.paste_into(Some(&f2.id)), Err(SessionsError::InvalidMove(_))));
+        assert!(mgr.has_clipboard(), "a rejected paste keeps the clipboard");
+        assert!(matches!(
+            mgr.move_folder(&f1.id, Some(&f2.id)),
+            Err(SessionsError::InvalidMove(_))
+        ));
+        // Moving a folder onto itself is a silent no-op in Dart.
+        assert!(mgr.move_folder(&f1.id, Some(&f1.id)).is_ok());
+        assert_eq!(folder(&mgr, &f1.id).parent_id, None);
+    }
+
+    #[test]
+    fn move_session_and_move_folder_change_the_parent() {
+        let (_d, _p, mut mgr) = setup();
+        let a = mgr.create_folder(None, "A", "").unwrap();
+        let b = mgr.create_folder(None, "B", "").unwrap();
+        mgr.create_session(ssh("s", "S", "h")).unwrap();
+        mgr.move_session("s", Some(&a.id)).unwrap();
+        assert_eq!(mgr.session("s").unwrap().parent_id.as_deref(), Some(a.id.as_str()));
+        mgr.move_session("s", Some(&b.id)).unwrap();
+        assert_eq!(mgr.session("s").unwrap().parent_id.as_deref(), Some(b.id.as_str()));
+        mgr.move_session("s", None).unwrap();
+        assert_eq!(mgr.session("s").unwrap().parent_id, None);
+
+        let c = mgr.create_folder(Some(&b.id), "C", "").unwrap();
+        mgr.move_folder(&a.id, Some(&b.id)).unwrap();
+        assert_eq!(folder(&mgr, &a.id).parent_id.as_deref(), Some(b.id.as_str()));
+        assert!(matches!(
+            mgr.move_folder(&b.id, Some(&c.id)),
+            Err(SessionsError::InvalidMove(_))
+        ));
+        mgr.move_folder(&a.id, None).unwrap();
+        assert_eq!(folder(&mgr, &a.id).parent_id, None);
+    }
+
+    #[test]
+    fn deleting_a_jump_session_resets_its_dependants_to_direct() {
+        let (_d, _p, mut mgr) = setup();
+        mgr.create_session(ssh("jump_node", "JUMP", "192.168.1.1")).unwrap();
+        let mut dep = ssh("dep_node", "DEP", "10.0.0.5");
+        dep.jump_host_mode = JumpHostMode::ExistingSession;
+        dep.jump_session_id = Some("jump_node".into());
+        mgr.create_session(dep).unwrap();
+        assert_eq!(mgr.dependent_sessions("jump_node").len(), 1);
+        mgr.delete_session("jump_node").unwrap();
+        let dep = mgr.session("dep_node").unwrap();
+        assert_eq!(dep.jump_host_mode, JumpHostMode::Direct);
+        assert_eq!(dep.jump_session_id, None);
+        assert!(mgr.session("jump_node").is_none());
+    }
+
+    #[test]
+    fn deleting_a_folder_deletes_everything_inside_it() {
+        let (_d, _p, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "").unwrap();
+        let sub = mgr.create_folder(Some(&f.id), "SUB", "").unwrap();
+        let keep = mgr.create_folder(None, "KEEP", "").unwrap();
+        for (id, parent) in [("s1", &f.id), ("s2", &sub.id)] {
+            let mut s = ssh(id, id, "h");
+            s.parent_id = Some(parent.clone());
+            mgr.create_session(s).unwrap();
+        }
+        let mut out = ssh("out", "OUT", "h");
+        out.jump_host_mode = JumpHostMode::ExistingSession;
+        out.jump_session_id = Some("s1".into());
+        mgr.create_session(out).unwrap();
+
+        mgr.delete_folder(&f.id).unwrap();
+        assert!(mgr.session("s1").is_none() && mgr.session("s2").is_none());
+        assert_eq!(mgr.folders().len(), 1);
+        assert_eq!(mgr.folders()[0].id, keep.id);
+        let out = mgr.session("out").unwrap();
+        assert_eq!(out.jump_host_mode, JumpHostMode::Direct);
+        assert_eq!(out.jump_session_id, None);
+    }
+
+    #[test]
+    fn route_through_a_chain_uses_the_last_session_in_the_chain() {
+        let (_d, _p, mut mgr) = setup();
+        let mut c = ssh("c", "C", "203.0.113.5");
+        c.port = 2222;
+        c.username = "bastion-user".into();
+        c.password = "bastion-pass".into();
+        let mut b = ssh("b", "B", "10.0.0.2");
+        b.jump_host_mode = JumpHostMode::ExistingSession;
+        b.jump_session_id = Some("c".into());
+        let mut a = ssh("a", "A", "10.0.0.1");
+        a.jump_host_mode = JumpHostMode::ExistingSession;
+        a.jump_session_id = Some("b".into());
+        mgr.create_session(c).unwrap();
+        mgr.create_session(b).unwrap();
+        let a = mgr.create_session(a).unwrap();
+        let r = mgr.resolve_route(&a).unwrap();
+        assert_eq!(r.target.id, "a");
+        assert_eq!(r.jump_host.as_deref(), Some("203.0.113.5"));
+        assert_eq!(r.jump_port, 2222);
+        assert_eq!(r.jump_username.as_deref(), Some("bastion-user"));
+        assert_eq!(r.jump_password.as_deref(), Some("bastion-pass"));
+        assert!(r.has_jump_host());
+        assert!(r.jump_private_key.is_none());
+    }
+
+    #[test]
+    fn route_carries_the_jump_sessions_private_key() {
+        let (_d, _p, mut mgr) = setup();
+        let mut j = ssh("j", "J", "jump.example");
+        j.auth_method = AuthMethod::PrivateKey;
+        j.private_key_path = Some("  C:/keys/id_ed25519 ".into());
+        j.private_key_passphrase = Some("pp".into());
+        let mut t = ssh("t", "T", "h");
+        t.jump_host_mode = JumpHostMode::ExistingSession;
+        t.jump_session_id = Some("j".into());
+        mgr.create_session(j).unwrap();
+        let t = mgr.create_session(t).unwrap();
+        let key = mgr.resolve_route(&t).unwrap().jump_private_key.unwrap();
+        assert_eq!(key.path, "C:/keys/id_ed25519");
+        assert_eq!(key.passphrase.as_deref(), Some("pp"));
+
+        let mut j2 = mgr.session("j").unwrap().clone();
+        j2.auth_method = AuthMethod::Password;
+        mgr.update_session(j2).unwrap();
+        assert!(mgr.resolve_route(&t).unwrap().jump_private_key.is_none());
+        let mut j3 = mgr.session("j").unwrap().clone();
+        j3.auth_method = AuthMethod::PrivateKey;
+        j3.private_key_path = Some("   ".into());
+        mgr.update_session(j3).unwrap();
+        assert!(mgr.resolve_route(&t).unwrap().jump_private_key.is_none());
+    }
+
+    #[test]
+    fn route_with_a_custom_jump_host_uses_the_custom_fields() {
+        let (_d, _p, mgr) = setup();
+        let mut t = ssh("t", "T", "h");
+        t.jump_host_mode = JumpHostMode::CustomJumpHost;
+        t.custom_jump_host = Some("cj".into());
+        t.custom_jump_port = 2200;
+        t.custom_jump_fallback_host = Some("cjf".into());
+        t.custom_jump_username = Some("cu".into());
+        t.custom_jump_password = Some("cp".into());
+        let r = mgr.resolve_route(&t).unwrap();
+        assert_eq!(r.jump_host.as_deref(), Some("cj"));
+        assert_eq!(r.jump_port, 2200);
+        assert_eq!(r.jump_fallback_host.as_deref(), Some("cjf"));
+        assert_eq!(r.jump_username.as_deref(), Some("cu"));
+        assert_eq!(r.jump_password.as_deref(), Some("cp"));
+        assert!(r.jump_private_key.is_none());
+    }
+
+    #[test]
+    fn a_direct_or_local_session_has_no_jump_host() {
+        let (_d, _p, mgr) = setup();
+        let r = mgr.resolve_route(&ssh("t", "T", "h")).unwrap();
+        assert!(!r.has_jump_host());
+        assert_eq!(r.jump_port, 22);
+        let mut l = ssh("l", "L", "");
+        l.protocol = SessionProtocol::Local;
+        l.jump_host_mode = JumpHostMode::ExistingSession;
+        l.jump_session_id = Some("x".into());
+        assert!(!mgr.resolve_route(&l).unwrap().has_jump_host());
+    }
+
+    #[test]
+    fn a_circular_jump_chain_is_an_error() {
+        let (_d, _p, mut mgr) = setup();
+        let mut a = ssh("a", "A", "h");
+        a.jump_host_mode = JumpHostMode::ExistingSession;
+        a.jump_session_id = Some("b".into());
+        let mut b = ssh("b", "B", "h");
+        b.jump_host_mode = JumpHostMode::ExistingSession;
+        b.jump_session_id = Some("a".into());
+        let a = mgr.create_session(a).unwrap();
+        mgr.create_session(b).unwrap();
+        assert!(matches!(mgr.resolve_route(&a), Err(SessionsError::CircularJumpHost(_))));
+    }
+
+    #[test]
+    fn a_missing_jump_session_resolves_to_a_direct_route() {
+        let (_d, _p, mgr) = setup();
+        let mut t = ssh("t", "T", "h");
+        t.jump_host_mode = JumpHostMode::ExistingSession;
+        t.jump_session_id = Some("gone".into());
+        let r = mgr.resolve_route(&t).unwrap();
+        assert!(!r.has_jump_host());
+        assert!(r.jump_private_key.is_none());
+    }
+
+    #[test]
+    fn import_with_merge_keeps_existing_ids_and_appends_new_ones() {
+        let (dir, _p, mut mgr) = setup();
+        mgr.create_session(ssh("s1", "Mine", "mine.host")).unwrap();
+
+        let (_d2, _p2, mut other) = setup();
+        other.create_session(ssh("s1", "Theirs", "theirs.host")).unwrap();
+        other.create_session(ssh("s2", "New", "new.host")).unwrap();
+        other.create_folder(None, "OF", "").unwrap();
+        let export = dir.path().join("export.json");
+        other.export_to_file(&export).unwrap();
+
+        mgr.import_from_file(&export, true).unwrap();
+        // Dart skips ids that already exist: the local copy wins.
+        assert_eq!(mgr.session("s1").unwrap().name, "Mine");
+        assert!(mgr.session("s2").is_some());
+        assert!(mgr.session("sess_local_default").is_some());
+        assert_eq!(mgr.folders().len(), 1);
+    }
+
+    #[test]
+    fn import_without_merge_replaces_everything_and_saves() {
+        let (dir, path, mut mgr) = setup();
+        mgr.create_folder(None, "Old", "").unwrap();
+        let (_d2, _p2, mut other) = setup();
+        other.create_session(ssh("s2", "New", "h")).unwrap();
+        let export = dir.path().join("export.json");
+        other.export_to_file(&export).unwrap();
+        mgr.import_from_file(&export, false).unwrap();
+        assert!(mgr.folders().is_empty());
+        assert_eq!(mgr.sessions().len(), 2);
+        let again = SessionManager::load(path);
+        assert!(again.session("s2").is_some());
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, "{nope").unwrap();
+        assert!(mgr.import_from_file(&bad, false).is_err());
+        assert_eq!(mgr.sessions().len(), 2);
+    }
+
+    #[test]
+    fn search_matches_name_host_username_description_across_folders_ignoring_case() {
+        let (_d, _p, mut mgr) = setup();
+        let f = mgr.create_folder(None, "Alpha Folder", "").unwrap();
+        let sub = mgr.create_folder(Some(&f.id), "deep", "").unwrap();
+        let mut by_name = ssh("1", "Needle One", "h");
+        by_name.parent_id = Some(sub.id.clone());
+        let by_host = ssh("2", "x2", "NEEDLE.example");
+        let mut by_user = ssh("3", "x3", "h");
+        by_user.username = "needleuser".into();
+        let mut by_desc = ssh("4", "x4", "h");
+        by_desc.description = "has a Needle inside".into();
+        let miss = ssh("5", "other", "h");
+        for s in [by_name, by_host, by_user, by_desc, miss] {
+            mgr.create_session(s).unwrap();
+        }
+        let (folders, sessions) = mgr.search("NeEdLe");
+        assert!(folders.is_empty());
+        let mut ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["1", "2", "3", "4"]);
+        let (folders, sessions) = mgr.search("folder");
+        assert_eq!(names(&folders, |f| &f.name), ["Alpha Folder"]);
+        assert!(sessions.is_empty());
+        let (folders, sessions) = mgr.search("");
+        assert!(folders.is_empty() && sessions.is_empty());
+    }
+
+    #[test]
+    fn children_are_sorted_by_name() {
+        let (_d, _p, mut mgr) = setup();
+        for n in ["b", "C", "a"] {
+            mgr.create_folder(None, n, "").unwrap();
+        }
+        for (i, n) in ["zed", "Alpha", "beta"].iter().enumerate() {
+            mgr.create_session(ssh(&format!("x{i}"), n, "h")).unwrap();
+        }
+        assert_eq!(names(&mgr.child_folders(None), |f| &f.name), ["a", "b", "C"]);
+        let got = names(&mgr.child_sessions(None), |s| &s.name);
+        assert_eq!(got, ["Alpha", "beta", "LOCAL", "zed"]);
+    }
+
+    #[test]
+    fn creating_in_the_same_microsecond_never_reuses_an_id() {
+        let (_d, _p, mut mgr) = setup();
+        let ids: std::collections::HashSet<_> =
+            (0..50).map(|_| mgr.create_folder(None, "F", "").unwrap().id).collect();
+        assert_eq!(ids.len(), 50);
+    }
+
+    #[test]
+    fn updating_stamps_modified_at_and_ignores_unknown_ids() {
+        let (_d, _p, mut mgr) = setup();
+        let mut s = ssh("s", "S", "h");
+        let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        s.modified_at = old;
+        mgr.create_session(s.clone()).unwrap();
+        s.name = "S2".into();
+        mgr.update_session(s).unwrap();
+        let got = mgr.session("s").unwrap();
+        assert_eq!(got.name, "S2");
+        assert!(got.modified_at > old);
+        mgr.update_session(ssh("ghost", "G", "h")).unwrap();
+        assert!(mgr.session("ghost").is_none());
+    }
+}
