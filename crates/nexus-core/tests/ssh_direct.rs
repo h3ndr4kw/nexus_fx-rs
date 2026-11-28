@@ -10,7 +10,7 @@ use nexus_core::connection::algorithms::build_algorithms;
 use nexus_core::connection::ssh::{SshAuth, SshEndpoint, SshSpec, spawn_ssh};
 use nexus_core::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use nexus_core::known_hosts::{
-    HostKeyDecision, HostKeyPrompt, HostKeyStatus, HostKeyVerifier, KnownHosts, Prompter, RejectAll,
+    HostKeyDecision, HostKeyPrompt, HostKeyStatus, HostKeyVerifier, KnownHosts, Prompter,
 };
 use nexus_core::settings::TerminalThemeMode;
 use nexus_core::terminal::actor::{TerminalConfig, TerminalHandle, spawn_terminal};
@@ -39,6 +39,35 @@ impl Prompter for Scripted {
         self.prompts.lock().unwrap().push(prompt);
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(self.decision);
+        rx
+    }
+}
+
+/// Remembers the questions and answers them only when told to.
+struct Holding {
+    prompts: Mutex<Vec<HostKeyPrompt>>,
+    waiting: Mutex<Vec<oneshot::Sender<HostKeyDecision>>>,
+}
+
+impl Holding {
+    fn new() -> Arc<Holding> {
+        Arc::new(Holding { prompts: Mutex::new(Vec::new()), waiting: Mutex::new(Vec::new()) })
+    }
+    fn asked(&self) -> usize {
+        self.prompts.lock().unwrap().len()
+    }
+    fn release(&self, decision: HostKeyDecision) {
+        for tx in self.waiting.lock().unwrap().drain(..) {
+            let _ = tx.send(decision);
+        }
+    }
+}
+
+impl Prompter for Holding {
+    fn host_key(&self, prompt: HostKeyPrompt) -> oneshot::Receiver<HostKeyDecision> {
+        self.prompts.lock().unwrap().push(prompt);
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().push(tx);
         rx
     }
 }
@@ -124,12 +153,25 @@ async fn outcome(s: &mut Session) -> ConnectionStatus {
     next_status(s).await
 }
 
+/// The status channel closes without another status (the task ended).
+async fn assert_ended(s: &mut Session, after: &str) {
+    match tokio::time::timeout(Duration::from_secs(5), s.status.recv()).await {
+        Ok(None) => {}
+        Ok(Some(extra)) => panic!("unexpected status after {after}: {extra:?}"),
+        Err(_) => panic!("the connection task did not end after {after}"),
+    }
+}
+
 fn connected() -> ConnectionStatus {
     ConnectionStatus::Connected { used_fallback: false, via: None }
 }
 
 async fn wait_for_text(s: &Session, needle: &str) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    wait_for_text_within(s, needle, 15).await
+}
+
+async fn wait_for_text_within(s: &Session, needle: &str, secs: u64) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
     loop {
         let text = s.term.text(TextScope::ScreenAndScrollback).await;
         if text.contains(needle) {
@@ -194,7 +236,7 @@ async fn a_wrong_password_reports_failed_with_a_readable_message() {
         }
         other => panic!("expected Failed, got {other:?}"),
     }
-    assert!(s.status.recv().await.is_none(), "nothing after Failed");
+    assert_ended(&mut s, "Failed").await;
 }
 
 fn write_client_key(env: &Env) -> String {
@@ -294,11 +336,18 @@ async fn keyboard_interactive_answers_every_prompt_with_the_password() {
 async fn an_unknown_host_key_is_checked_before_any_credential_is_sent() {
     let server = TestServer::start(ServerOptions::password("pw")).await;
     let env = Env::new();
+    let prompter = Holding::new();
     let mut s = start(
         spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
-        env.verifier(Arc::new(RejectAll)),
+        env.verifier(prompter.clone()),
     );
-    match outcome(&mut s).await {
+    assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+    eventually("the host-key question", || prompter.asked() == 1).await;
+    // The question is open: no credential may have been sent yet.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(server.auth_attempts().is_empty(), "{:?}", server.auth_attempts());
+    prompter.release(HostKeyDecision::Reject);
+    match next_status(&mut s).await {
         ConnectionStatus::Failed { message } => {
             assert!(message.to_lowercase().contains("host key"), "{message}")
         }
@@ -407,7 +456,7 @@ async fn the_server_closing_reports_stopped_not_failed() {
     wait_for_text(&s, "READY").await;
     server.close_channel().await;
     assert!(matches!(next_status(&mut s).await, ConnectionStatus::Stopped { .. }));
-    assert!(s.status.recv().await.is_none(), "nothing after Stopped");
+    assert_ended(&mut s, "Stopped").await;
 }
 
 #[tokio::test]
@@ -421,7 +470,7 @@ async fn close_ends_the_connection() {
     assert_eq!(outcome(&mut s).await, connected());
     s.conn.close();
     assert!(matches!(next_status(&mut s).await, ConnectionStatus::Stopped { .. }));
-    assert!(s.status.recv().await.is_none(), "nothing after Stopped");
+    assert_ended(&mut s, "Stopped").await;
     eventually("the server seeing the channel close", || server.channel_closed()).await;
 }
 
@@ -453,4 +502,105 @@ async fn a_restricted_kex_that_the_server_lacks_fails_cleanly() {
     let mut s = start(sp, env.verifier(trust_always()));
     assert!(matches!(outcome(&mut s).await, ConnectionStatus::Failed { .. }));
     assert!(server.auth_attempts().is_empty());
+}
+
+/// Lines of text ending in a marker, `bytes` long in all.
+fn paste_of(bytes: usize, marker: &str) -> Vec<u8> {
+    let line = format!("{}\r\n", "x".repeat(78));
+    let tail = format!("{marker}\r\n");
+    let mut out = Vec::with_capacity(bytes);
+    while out.len() + line.len() + tail.len() <= bytes {
+        out.extend_from_slice(line.as_bytes());
+    }
+    out.extend_from_slice(tail.as_bytes());
+    out
+}
+
+async fn paste_and_check(chunks: Vec<Vec<u8>>, marker: &str) {
+    let total: usize = chunks.iter().map(Vec::len).sum();
+    let server = TestServer::start(ServerOptions {
+        window_size: Some(64 * 1024),
+        packet_size: Some(1024),
+        ..ServerOptions::password("pw")
+    })
+    .await;
+    let env = Env::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
+        env.verifier(trust_always()),
+    );
+    assert_eq!(outcome(&mut s).await, connected());
+    for chunk in chunks {
+        s.conn.send(chunk);
+    }
+    // The server receives everything, and its echo reaches the terminal.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while server.recorded.received.lock().unwrap().len() < total {
+        assert!(tokio::time::Instant::now() < deadline, "the paste never arrived: {} of {total}", server.recorded.received.lock().unwrap().len());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    wait_for_text_within(&s, marker, 30).await;
+    s.conn.close();
+}
+
+#[tokio::test]
+async fn a_one_mebibyte_paste_into_an_echoing_shell_completes() {
+    paste_and_check(vec![paste_of(1 << 20, "END-OF-ONE-PASTE")], "END-OF-ONE-PASTE").await;
+}
+
+#[tokio::test]
+async fn several_large_pastes_into_an_echoing_shell_complete() {
+    let mut chunks: Vec<Vec<u8>> = (0..7).map(|_| paste_of(128 * 1024, "mid")).collect();
+    chunks.push(paste_of(128 * 1024, "END-OF-MANY-PASTES"));
+    paste_and_check(chunks, "END-OF-MANY-PASTES").await;
+}
+
+#[tokio::test]
+async fn close_while_the_host_key_question_is_open_cancels_the_connection() {
+    let server = TestServer::start(ServerOptions::password("pw")).await;
+    let env = Env::new();
+    let prompter = Holding::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
+        env.verifier(prompter.clone()),
+    );
+    assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+    eventually("the host-key question", || prompter.asked() == 1).await;
+    s.conn.close();
+    match next_status(&mut s).await {
+        ConnectionStatus::Failed { message } => assert_eq!(message, "Connection cancelled"),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_ended(&mut s, "Failed").await;
+    // Answering late changes nothing.
+    prompter.release(HostKeyDecision::TrustAlways);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(server.auth_attempts().is_empty(), "{:?}", server.auth_attempts());
+}
+
+#[tokio::test]
+async fn close_while_a_server_never_sends_its_banner_ends_the_connection() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _accepting = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let env = Env::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", port, "alice", password("pw")), &env.home()),
+        env.verifier(trust_always()),
+    );
+    assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.conn.close();
+    let status = tokio::time::timeout(Duration::from_secs(2), s.status.recv())
+        .await
+        .expect("the connection did not end within 2 s of close");
+    assert!(
+        matches!(status, Some(ConnectionStatus::Failed { ref message }) if message == "Connection cancelled"),
+        "{status:?}"
+    );
 }

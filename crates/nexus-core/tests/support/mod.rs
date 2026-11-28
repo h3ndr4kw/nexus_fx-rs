@@ -32,6 +32,14 @@ pub struct ServerOptions {
     pub keyboard_interactive: Option<(String, usize)>,
     pub host_key: &'static str,
     pub kex: Option<Vec<russh::kex::Name>>,
+    /// The server's receive window. A small one keeps the client's writes in
+    /// flight bounded; russh peers that both block in a socket write while
+    /// neither reads can otherwise stall each other at the TCP level (real
+    /// servers do not, they use non-blocking I/O).
+    pub window_size: Option<u32>,
+    /// The largest packet the client may send; small packets make the server
+    /// echo many small messages.
+    pub packet_size: Option<u32>,
 }
 
 impl Default for ServerOptions {
@@ -42,6 +50,8 @@ impl Default for ServerOptions {
             keyboard_interactive: None,
             host_key: HOST_KEY_1,
             kex: None,
+            window_size: None,
+            packet_size: None,
         }
     }
 }
@@ -113,6 +123,10 @@ impl TestServer {
             auth_rejection_time_initial: Some(Duration::ZERO),
             inactivity_timeout: Some(Duration::from_secs(60)),
             preferred,
+            window_size: options.window_size.unwrap_or(server::Config::default().window_size),
+            maximum_packet_size: options
+                .packet_size
+                .unwrap_or(server::Config::default().maximum_packet_size),
             ..Default::default()
         });
         let recorded = Arc::new(Recorded::default());

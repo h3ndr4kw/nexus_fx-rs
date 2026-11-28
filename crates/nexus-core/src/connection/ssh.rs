@@ -185,6 +185,11 @@ fn candidate_hosts(ep: &SshEndpoint) -> Vec<String> {
     hosts
 }
 
+/// Shown when the user closes the connection before it was established.
+const CANCELLED: &str = "Connection cancelled";
+
+type SharedSize = Arc<std::sync::Mutex<(u16, u16)>>;
+
 async fn run(
     spec: SshSpec,
     size: (u16, u16),
@@ -206,28 +211,67 @@ async fn run(
         ..Default::default()
     });
 
+    // While connecting, Close (or every handle dropped) cancels the attempt,
+    // the latest Resize is what the PTY request will use, and Send is dropped
+    // because there is nothing to send to yet.
+    let size: SharedSize = Arc::new(std::sync::Mutex::new(size));
+    let connect = connect_any(&spec, &config, key.as_ref(), &size, &verifier, &io);
+    tokio::pin!(connect);
+    let outcome = loop {
+        tokio::select! {
+            outcome = &mut connect => break outcome,
+            command = commands.recv() => match command {
+                Some(ConnCommand::Resize(cols, rows)) => {
+                    *size.lock().unwrap_or_else(|e| e.into_inner()) = (cols, rows);
+                }
+                Some(ConnCommand::Send(_)) | Some(ConnCommand::Exited(_)) => {}
+                Some(ConnCommand::Close) | None => break Outcome::Failed(CANCELLED.to_string()),
+            },
+        }
+    };
+    match outcome {
+        Outcome::Connected { session, used_fallback } => {
+            let _ = io.status.send(ConnectionStatus::Connected { used_fallback, via: None });
+            session_loop(session, &io, &mut commands).await;
+        }
+        Outcome::Failed(message) => fail(&io, message).await,
+    }
+}
+
+enum Outcome {
+    Connected { session: Established, used_fallback: bool },
+    Failed(String),
+}
+
+/// Tries the primary host, then the fallback. Dropping this future abandons
+/// the attempt, including a pending host-key question or handshake.
+async fn connect_any(
+    spec: &SshSpec,
+    config: &Arc<client::Config>,
+    key: Option<&Arc<PrivateKey>>,
+    size: &SharedSize,
+    verifier: &Arc<HostKeyVerifier>,
+    io: &ConnectionIo,
+) -> Outcome {
     let hosts = candidate_hosts(&spec.target);
     let mut last_error = String::new();
     for (i, host) in hosts.iter().enumerate() {
         if i > 0 {
-            say(&io, 33, &format!("⏳ Switching to fallback target {host}...")).await;
+            say(io, 33, &format!("⏳ Switching to fallback target {host}...")).await;
         }
-        match connect_host(&config, &spec.target, key.as_ref(), host, size, &verifier).await {
-            Ok(session) => {
-                let _ = io.status.send(ConnectionStatus::Connected { used_fallback: i > 0, via: None });
-                return session_loop(session, &io, &mut commands).await;
-            }
+        match connect_host(config, &spec.target, key, host, size, verifier).await {
+            Ok(session) => return Outcome::Connected { session, used_fallback: i > 0 },
             Err(AttemptError::HostKeyRejected(message)) => {
-                say(&io, 31, &format!("✖ {message}")).await;
-                return fail(&io, message).await;
+                say(io, 31, &format!("✖ {message}")).await;
+                return Outcome::Failed(message);
             }
             Err(AttemptError::Failed(message)) => {
-                say(&io, 31, &format!("✖ Direct connection to {host} failed: {message}")).await;
+                say(io, 31, &format!("✖ Direct connection to {host} failed: {message}")).await;
                 last_error = message;
             }
         }
     }
-    fail(&io, last_error).await
+    Outcome::Failed(last_error)
 }
 
 struct Established {
@@ -242,7 +286,7 @@ async fn connect_host(
     ep: &SshEndpoint,
     key: Option<&Arc<PrivateKey>>,
     host: &str,
-    size: (u16, u16),
+    size: &SharedSize,
     verifier: &Arc<HostKeyVerifier>,
 ) -> Result<Established, AttemptError> {
     let port = ep.port;
@@ -291,7 +335,8 @@ async fn connect_host(
         )));
     }
 
-    let (cols, rows) = (size.0.max(1) as u32, size.1.max(1) as u32);
+    let (w, h) = *size.lock().unwrap_or_else(|e| e.into_inner());
+    let (cols, rows) = (w.max(1) as u32, h.max(1) as u32);
     let mut channel = handle
         .channel_open_session()
         .await
@@ -373,21 +418,33 @@ async fn authenticate(
     Ok(false)
 }
 
+/// Reads and writes run apart: a write waits for the server's window and for
+/// the session task to take it, and the session task only does that while
+/// someone keeps draining incoming data. So the reader is its own task, and
+/// no write is ever awaited while the reader is not running.
+///
+/// What remains: a slow `terminal.feed` stalls the reader, which stalls the
+/// session task once its channel buffer (100 messages) is full, so writes and
+/// keepalive replies wait until the terminal catches up. That is the
+/// intended back-pressure, not a deadlock: the terminal drains on its own.
 async fn session_loop(
     session: Established,
     io: &ConnectionIo,
     commands: &mut UnboundedReceiver<ConnCommand>,
 ) {
-    let Established { handle, mut channel, early } = session;
-    for chunk in early {
-        io.terminal.feed(chunk).await;
-    }
-    let mut exit_status: Option<u32> = None;
-    let message = loop {
-        tokio::select! {
-            msg = channel.wait() => match msg {
+    let Established { handle, channel, early } = session;
+    let (mut reader, writer) = channel.split();
+    let terminal = io.terminal.clone();
+    let (end_tx, mut end_rx) = tokio::sync::oneshot::channel::<String>();
+    let read_task = tokio::spawn(async move {
+        for chunk in early {
+            terminal.feed(chunk).await;
+        }
+        let mut exit_status: Option<u32> = None;
+        let message = loop {
+            match reader.wait().await {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    io.terminal.feed(data.to_vec()).await;
+                    terminal.feed(data.to_vec()).await;
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
                 Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
@@ -398,24 +455,48 @@ async fn session_loop(
                 }
                 None => break "Connection lost".to_string(),
                 Some(_) => {}
-            },
+            }
+        };
+        let _ = end_tx.send(message);
+    });
+
+    let message = loop {
+        tokio::select! {
+            end = &mut end_rx => break end.unwrap_or_else(|_| "Connection lost".to_string()),
             command = commands.recv() => match command {
                 Some(ConnCommand::Send(bytes)) => {
-                    if channel.data_bytes(bytes).await.is_err() {
+                    // The reader may end while a large write waits.
+                    let sent = tokio::select! {
+                        r = writer.data_bytes(bytes) => r.is_ok(),
+                        _ = &mut end_rx => false,
+                    };
+                    if !sent {
                         break "Connection lost".to_string();
                     }
                 }
                 Some(ConnCommand::Resize(cols, rows)) => {
-                    let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await;
+                    tokio::select! {
+                        _ = writer.window_change(cols as u32, rows as u32, 0, 0) => {}
+                        _ = &mut end_rx => break "Connection lost".to_string(),
+                    }
                 }
                 Some(ConnCommand::Exited(_)) => {}
                 Some(ConnCommand::Close) | None => {
-                    let _ = channel.close().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
                     break "Connection closed".to_string();
                 }
             },
         }
     };
-    let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+    // Stop reading and drop the channel first, so the session task never
+    // waits on a receiver nobody drains while it handles the disconnect.
+    read_task.abort();
+    let _ = read_task.await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        handle.disconnect(Disconnect::ByApplication, "", "en"),
+    )
+    .await;
+    drop(writer);
     let _ = io.status.send(ConnectionStatus::Stopped { message });
 }
