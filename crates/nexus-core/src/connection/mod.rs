@@ -4,6 +4,7 @@
 pub mod algorithms;
 pub mod keys;
 pub mod local;
+pub mod ssh;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 

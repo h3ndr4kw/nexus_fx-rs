@@ -362,19 +362,26 @@ impl HostKeyVerifier {
 
         // Several tabs opening the same server at once get one dialog.
         let key = format!("{}:{}:{}", norm_host(host), port, fingerprint);
-        let tx = {
+        // The lock is released before any await, so this future stays Send.
+        let existing = {
             let mut map = lock(&self.in_flight);
-            if let Some(rx) = map.get(&key) {
-                let mut rx = rx.clone();
-                drop(map);
+            match map.get(&key) {
+                Some(rx) => Ok(rx.clone()),
+                None => {
+                    let (tx, rx) = watch::channel(None);
+                    map.insert(key.clone(), rx);
+                    Err(tx)
+                }
+            }
+        };
+        let tx = match existing {
+            Ok(mut rx) => {
                 return match rx.wait_for(|v| v.is_some()).await {
                     Ok(v) => (*v).unwrap_or(false),
                     Err(_) => false,
                 };
             }
-            let (tx, rx) = watch::channel(None);
-            map.insert(key.clone(), rx);
-            tx
+            Err(tx) => tx,
         };
         let _guard = InFlightGuard { map: self.in_flight.clone(), key };
 
