@@ -242,11 +242,134 @@ async fn a_wrong_jump_password_fails_naming_the_jump_host() {
     );
     match outcome(&mut s).await {
         ConnectionStatus::Failed { message } => {
-            assert!(message.to_lowercase().contains("jump host"), "{message}")
+            assert!(
+                message.starts_with(&format!("Jump host 127.0.0.1:{} failed", jump.port)),
+                "{message}"
+            );
+            assert!(message.contains("Authentication"), "{message}");
         }
         other => panic!("expected Failed, got {other:?}"),
     }
+    assert!(jump.auth_attempts().iter().any(|a| a == "password:jumper"), "{:?}", jump.auth_attempts());
+    assert!(jump.forwards().is_empty());
     assert!(target.auth_attempts().is_empty());
+}
+
+#[tokio::test]
+async fn the_jump_hop_uses_default_algorithms_not_the_targets() {
+    use russh::kex;
+    let jump = TestServer::start(ServerOptions {
+        kex: Some(vec![kex::CURVE25519]),
+        ..ServerOptions::password("jpw")
+    })
+    .await;
+    let target = TestServer::start(ServerOptions {
+        host_key: HOST_KEY_2,
+        kex: Some(vec![kex::DH_G14_SHA256]),
+        ..ServerOptions::password("tpw")
+    })
+    .await;
+    let env = Env::new();
+    let mut sp = spec(
+        endpoint("127.0.0.1", target.port, "alice", "tpw"),
+        Some(endpoint("127.0.0.1", jump.port, "jumper", "jpw")),
+        &env.home(),
+    );
+    sp.algorithms = build_algorithms("", "KexAlgorithms=diffie-hellman-group14-sha256");
+    let mut s = start(sp, env.verifier(trust_always()));
+    assert_eq!(outcome(&mut s).await, via("127.0.0.1"));
+    wait_for_text(&s, "READY").await;
+    s.conn.close();
+}
+
+#[tokio::test]
+async fn a_target_credential_refusal_does_not_log_in_again_through_another_jump() {
+    let (jump, target) = jump_and_target().await;
+    let env = Env::new();
+    let mut jep = endpoint("127.0.0.1", jump.port, "jumper", "jpw");
+    jep.fallback_host = Some("localhost".into());
+    let mut tep = endpoint("127.0.0.1", target.port, "alice", "wrong");
+    tep.fallback_host = Some("localhost".into());
+    let mut s = start(spec(tep, Some(jep), &env.home()), env.verifier(trust_always()));
+    match outcome(&mut s).await {
+        ConnectionStatus::Failed { message } => {
+            assert!(message.contains("Authentication"), "{message}")
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    let attempts = |srv: &TestServer| {
+        srv.auth_attempts().iter().filter(|a| a.starts_with("password:")).count()
+    };
+    assert_eq!(attempts(&target), 2, "primary and fallback target, once each");
+    assert_eq!(jump.logins().len(), 1, "the second jump host was never contacted");
+}
+
+#[tokio::test]
+async fn a_large_write_through_a_small_window_jump_comes_back_whole() {
+    let jump = TestServer::start(ServerOptions {
+        window_size: Some(4096),
+        packet_size: Some(1024),
+        ..ServerOptions::password("jpw")
+    })
+    .await;
+    let target =
+        TestServer::start(ServerOptions { host_key: HOST_KEY_2, ..ServerOptions::password("tpw") })
+            .await;
+    let env = Env::new();
+    let mut s = start(
+        spec(
+            endpoint("127.0.0.1", target.port, "alice", "tpw"),
+            Some(endpoint("127.0.0.1", jump.port, "jumper", "jpw")),
+            &env.home(),
+        ),
+        env.verifier(trust_always()),
+    );
+    assert_eq!(outcome(&mut s).await, via("127.0.0.1"));
+    wait_for_text(&s, "READY").await;
+    let payload = 512 * 1024;
+    let mut bytes = vec![b'a'; payload];
+    bytes.extend_from_slice(b"
+ENDMARK");
+    s.conn.send(bytes);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while target.received().len() < payload + 8 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stalled: target received {} of {}",
+            target.received().len(),
+            payload + 8
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    wait_for_text(&s, "ENDMARK").await;
+    s.conn.close();
+}
+
+#[tokio::test]
+async fn after_stopped_the_jump_connection_is_closed_too() {
+    let (jump, target) = jump_and_target().await;
+    let env = Env::new();
+    let mut s = start(
+        spec(
+            endpoint("127.0.0.1", target.port, "alice", "tpw"),
+            Some(endpoint("127.0.0.1", jump.port, "jumper", "jpw")),
+            &env.home(),
+        ),
+        env.verifier(trust_always()),
+    );
+    assert_eq!(outcome(&mut s).await, via("127.0.0.1"));
+    s.conn.close();
+    assert!(matches!(next_status(&mut s).await, ConnectionStatus::Stopped { .. }));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while jump.connections_ended() == 0 || target.connections_ended() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "jump ended {}, target ended {}",
+            jump.connections_ended(),
+            target.connections_ended()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]

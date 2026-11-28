@@ -76,6 +76,8 @@ pub struct Recorded {
     pub logins: Mutex<Vec<String>>,
     pub window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
     pub pty_requests: Arc<Mutex<Vec<(String, u32, u32)>>>,
+    /// Connections that have ended (handler dropped).
+    pub connections_ended: std::sync::atomic::AtomicUsize,
     /// `host:port` of every direct-tcpip request.
     pub forwards: Mutex<Vec<String>>,
     /// Answers to keyboard-interactive prompts.
@@ -160,6 +162,10 @@ impl TestServer {
         self.recorded.logins.lock().unwrap().clone()
     }
 
+    pub fn connections_ended(&self) -> usize {
+        self.recorded.connections_ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn forwards(&self) -> Vec<String> {
         self.recorded.forwards.lock().unwrap().clone()
     }
@@ -203,6 +209,12 @@ struct Conn {
     user: String,
     /// direct-tcpip channels: their bytes belong to the forwarded stream.
     forwarded: std::collections::HashSet<ChannelId>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.recorded.connections_ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Conn {

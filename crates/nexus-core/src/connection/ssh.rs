@@ -133,6 +133,10 @@ enum AttemptError {
     /// The user refused the host key: a deliberate no, so no fallback.
     HostKeyRejected(String),
     Failed(String),
+    /// The server was reached, its key accepted, and the login did not work.
+    /// Trying the same account on another jump host would only repeat the
+    /// refusal (and risk a lockout), so this stops the jump loop.
+    AuthRefused(String),
 }
 
 struct ClientHandler {
@@ -220,13 +224,23 @@ async fn run(
         nodelay: true,
         ..Default::default()
     });
+    // The jump hop always uses the default algorithms (Dart builds it with
+    // `buildAlgorithms()` and no arguments): the target's restrictions are
+    // for the target only.
+    let jump_config = Arc::new(client::Config {
+        preferred: to_russh(&build_algorithms("", "")),
+        keepalive_interval: Some(KEEPALIVE),
+        nodelay: true,
+        ..Default::default()
+    });
 
     // While connecting, Close (or every handle dropped) cancels the attempt,
     // the latest Resize is what the PTY request will use, and Send is dropped
     // because there is nothing to send to yet.
     let size: SharedSize = Arc::new(std::sync::Mutex::new(size));
     let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
-    let connect = connect_any(&spec, &config, keys, &size, &verifier, &io);
+    let configs = Configs { target: &config, jump: &jump_config };
+    let connect = connect_any(&spec, configs, keys, &size, &verifier, &io);
     tokio::pin!(connect);
     let outcome = loop {
         tokio::select! {
@@ -257,6 +271,12 @@ enum Outcome {
 }
 
 #[derive(Clone, Copy)]
+struct Configs<'a> {
+    target: &'a Arc<client::Config>,
+    jump: &'a Arc<client::Config>,
+}
+
+#[derive(Clone, Copy)]
 struct Keys<'a> {
     target: Option<&'a Arc<PrivateKey>>,
     jump: Option<&'a Arc<PrivateKey>>,
@@ -266,15 +286,15 @@ struct Keys<'a> {
 /// the attempt, including a pending host-key question or handshake.
 async fn connect_any(
     spec: &SshSpec,
-    config: &Arc<client::Config>,
+    configs: Configs<'_>,
     keys: Keys<'_>,
     size: &SharedSize,
     verifier: &Arc<HostKeyVerifier>,
     io: &ConnectionIo,
 ) -> Outcome {
     match &spec.jump {
-        None => connect_direct(spec, config, keys.target, size, verifier, io).await,
-        Some(jump) => connect_via_jump(spec, jump, config, keys, size, verifier, io).await,
+        None => connect_direct(spec, configs.target, keys.target, size, verifier, io).await,
+        Some(jump) => connect_via_jump(spec, jump, configs, keys, size, verifier, io).await,
     }
 }
 
@@ -304,7 +324,7 @@ async fn connect_direct(
                 say(io, 31, &format!("✖ {message}")).await;
                 return Outcome::Failed(message);
             }
-            Err(AttemptError::Failed(message)) => {
+            Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
                 say(io, 31, &format!("✖ Direct connection to {host} failed: {message}")).await;
                 last_error = message;
             }
@@ -319,7 +339,7 @@ async fn connect_direct(
 async fn connect_via_jump(
     spec: &SshSpec,
     jump: &SshEndpoint,
-    config: &Arc<client::Config>,
+    configs: Configs<'_>,
     keys: Keys<'_>,
     size: &SharedSize,
     verifier: &Arc<HostKeyVerifier>,
@@ -337,7 +357,7 @@ async fn connect_via_jump(
         }
         let jump_attempt = async {
             let stream = tcp_connect(jump_host, jump.port).await?;
-            open_client(config, stream, jump, keys.jump, jump_host, None, verifier).await
+            open_client(configs.jump, stream, jump, keys.jump, jump_host, None, verifier).await
         };
         let jump_handle = match jump_attempt.await {
             Ok(h) => h,
@@ -345,12 +365,13 @@ async fn connect_via_jump(
                 say(io, 31, &format!("✖ Jump host: {message}")).await;
                 return Outcome::Failed(format!("Jump host: {message}"));
             }
-            Err(AttemptError::Failed(message)) => {
+            Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
                 say(io, 31, &format!("✖ Jump host {jump_host} failed: {message}")).await;
                 last_error = format!("Jump host {jump_host}:{} failed: {message}", jump.port);
                 continue;
             }
         };
+        let mut refused = false;
         for (ti, target_host) in targets.iter().enumerate() {
             if ti > 0 {
                 say(io, 33, &format!("⏳ Switching to fallback target {target_host}...")).await;
@@ -367,9 +388,10 @@ async fn connect_via_jump(
                     })?;
                 say(io, 32, &format!("✔ Tunnel via {jump_host} to {target_host}:{port} open"))
                     .await;
+                let (stream, relay) = relay_tunnel(channel);
                 let handle = open_client(
-                    config,
-                    channel.into_stream(),
+                    configs.target,
+                    stream,
                     &spec.target,
                     keys.target,
                     target_host,
@@ -377,7 +399,9 @@ async fn connect_via_jump(
                     verifier,
                 )
                 .await?;
-                open_shell(handle, target_host, port, size).await
+                let mut session = open_shell(handle, target_host, port, size).await?;
+                session.relay = Some(relay);
+                Ok(session)
             };
             match attempt.await {
                 Ok(mut session) => {
@@ -401,7 +425,22 @@ async fn connect_via_jump(
                     .await;
                     last_error = message;
                 }
+                Err(AttemptError::AuthRefused(message)) => {
+                    say(
+                        io,
+                        31,
+                        &format!("✖ Connection to {target_host} via {jump_host} failed: {message}"),
+                    )
+                    .await;
+                    last_error = message;
+                    refused = true;
+                }
             }
+        }
+        if refused {
+            // The jump host works; the credentials do not. Another jump host
+            // would be the same accounts again.
+            break;
         }
     }
     Outcome::Failed(last_error)
@@ -411,6 +450,9 @@ struct Established {
     handle: Handle<ClientHandler>,
     /// The jump connection carrying `handle`, when there is one.
     jump: Option<Handle<ClientHandler>>,
+    /// The tasks relaying the tunnel; stopped (before the jump disconnects)
+    /// when the session ends.
+    relay: Option<RelayGuard>,
     channel: Channel<client::Msg>,
     /// Output that arrived while the shell was being set up.
     early: Vec<Vec<u8>>,
@@ -467,14 +509,18 @@ where
     let user = username_or_root(&ep.username);
     let authenticated = authenticate(&mut handle, &user, &ep.auth, key)
         .await
-        .map_err(|e| failed(format!("Authentication with {host}:{port} failed: {e}")))?;
+        .map_err(|e| {
+            AttemptError::AuthRefused(format!("Authentication with {host}:{port} failed: {e}"))
+        })?;
     if !authenticated {
         let how = match (&ep.auth, key) {
             (SshAuth::Key { password, .. }, Some(_)) if password.is_empty() => "private key refused",
             (SshAuth::Key { .. }, Some(_)) => "private key and password refused",
             _ => "password refused",
         };
-        return Err(failed(format!("Authentication failed for {user}@{host}:{port} ({how})")));
+        return Err(AttemptError::AuthRefused(format!(
+            "Authentication failed for {user}@{host}:{port} ({how})"
+        )));
     }
     Ok(handle)
 }
@@ -519,7 +565,68 @@ async fn open_shell(
             Some(_) => {}
         }
     }
-    Ok(Established { handle, jump: None, channel, early, opened })
+    Ok(Established { handle, jump: None, relay: None, channel, early, opened })
+}
+
+/// Aborts the relay tasks when dropped.
+struct RelayGuard(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// The target's byte stream over a direct-tcpip channel. The channel is
+/// drained by a task of its own into an unbounded queue, so the jump
+/// connection keeps reading (and sees window adjustments) even while the
+/// target's session is busy writing; otherwise two russh sessions that each
+/// wait for the other to read can stall each other.
+fn relay_tunnel(channel: Channel<client::Msg>) -> (tokio::io::DuplexStream, RelayGuard) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let (mut far_read, mut far_write) = tokio::io::split(far);
+    let (mut reader, writer) = channel.split();
+    let (queue_tx, mut queue_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+
+    let drain = tokio::spawn(async move {
+        loop {
+            match reader.wait().await {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    if queue_tx.send(data.to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+    });
+    let feed = tokio::spawn(async move {
+        while let Some(bytes) = queue_rx.recv().await {
+            if far_write.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
+        let _ = far_write.shutdown().await;
+    });
+    let outbound = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match far_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if writer.data_bytes(buf[..n].to_vec()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = writer.eof().await;
+    });
+    (near, RelayGuard(vec![drain, feed, outbound]))
 }
 
 /// Key, then password, then keyboard-interactive answered with the password.
@@ -584,7 +691,7 @@ async fn session_loop(
     io: &ConnectionIo,
     commands: &mut UnboundedReceiver<ConnCommand>,
 ) {
-    let Established { handle, jump, channel, early, opened } = session;
+    let Established { handle, jump, relay, channel, early, opened } = session;
     let (mut reader, writer) = channel.split();
     let terminal = io.terminal.clone();
     let (end_tx, mut end_rx) = tokio::sync::oneshot::channel::<String>();
@@ -683,6 +790,7 @@ async fn session_loop(
         handle.disconnect(Disconnect::ByApplication, "", "en"),
     )
     .await;
+    drop(relay);
     if let Some(jump) = jump {
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
