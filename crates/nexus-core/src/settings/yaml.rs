@@ -517,4 +517,18 @@ mod tests {
     fn invalid_yaml_is_a_parse_error() {
         assert!(parse_settings(":\n  - [").is_err());
     }
+
+    #[test]
+    fn a_crlf_file_parses_and_rerenders_as_lf_with_unknown_blocks() {
+        let text = format!("{DEFAULT}future_key: 7\nfuture_map:\n  a: 1\n").replace('\n', "\r\n");
+        let mut s = parse_settings(&text).unwrap();
+        s.left_sidebar_width = 200.0;
+        assert_eq!(s.remembered_username, "admin");
+        assert_eq!(s.nodes_page_view_enabled, vec!["cards", "tree", "table", "map"]);
+        assert_eq!(s.unknown_blocks, vec!["future_key: 7\n", "future_map:\n  a: 1\n"]);
+        let out = render_settings(&s);
+        assert!(!out.contains('\r'));
+        assert!(out.ends_with("future_key: 7\nfuture_map:\n  a: 1\n"));
+        assert!(out.contains("left_sidebar_width: 200\n"));
+    }
 }
