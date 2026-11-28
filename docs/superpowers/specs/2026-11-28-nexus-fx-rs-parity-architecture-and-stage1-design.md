@@ -410,9 +410,9 @@ Belum dibahas dengan pemilik proyek dan bisa diubah:
 2. Satu thread per terminal, dengan bingkai yang diterbitkan ke UI.
 3. Ikon Material dibundel sebagai SVG.
 4. Hanya Windows.
-6. Dua perbaikan atas Dart: reflow aktif, dan PTY SSH dibuka dengan ukuran tampilan.
-7. Halaman File Explorer dan Settings pada Tahap 1 berupa keterangan, bukan kontrol.
-8. Kode UI Rust lama dihapus, tidak dipertahankan berdampingan.
-9. Log dan runbook tetap di `<Documents>\NexusFX`.
-10. Tiga MAC yang tidak didukung russh dibuang dari pilihan. Risikonya: server yang hanya
+5. Dua perbaikan atas Dart: reflow aktif, dan PTY SSH dibuka dengan ukuran tampilan.
+6. Halaman File Explorer dan Settings pada Tahap 1 berupa keterangan, bukan kontrol.
+7. Kode UI Rust lama dihapus, tidak dipertahankan berdampingan.
+8. Log dan runbook tetap di `<Documents>\NexusFX`.
+9. Tiga MAC yang tidak didukung russh dibuang dari pilihan. Risikonya: server yang hanya
     menerima salah satu dari ketiganya bisa tersambung dari Dart tapi gagal dari Rust.
