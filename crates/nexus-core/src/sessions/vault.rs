@@ -128,8 +128,10 @@ mod tests {
 
     #[test]
     fn a_corrupted_real_payload_is_an_error() {
-        let e = encrypt("real-password");
-        let corrupted = format!("{}AAAA==", &e[..e.len() - 6]);
-        assert!(decrypt(&corrupted).is_err());
+        // Deterministic: the known-answer ciphertext truncated to 15 bytes is never a whole block.
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let ct = STANDARD.decode("OKDVPRvLUg7r8xCMebGydA==").unwrap();
+        let truncated = format!("enc:v1:AAECAwQFBgcICQoLDA0ODw==:{}", STANDARD.encode(&ct[..15]));
+        assert!(decrypt(&truncated).is_err());
     }
 }
