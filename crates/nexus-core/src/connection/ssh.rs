@@ -2,8 +2,9 @@
 //! password, then keyboard-interactive answered with the password, with the
 //! host key checked against `known_hosts` before any credential is sent.
 //!
-//! Jump hosts, the resize debounce and the close courtesy are added in the
-//! next task; `SshSpec::jump` is already part of the type.
+//! With a jump host, one dedicated SSH connection to the jump host carries a
+//! direct-tcpip channel to the target, and the target's SSH session runs over
+//! that channel. Both hops check their host key before any credential.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -25,9 +27,13 @@ use crate::sessions::model::AuthMethod;
 
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
+/// Delay before a local resize is forwarded to the remote PTY (Dart `ptyResizeDebounce`).
+pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(800);
 pub const TERM: &str = "xterm-256color";
 /// Dart's default when a session has no user name.
 const DEFAULT_USER: &str = "root";
+/// Sent before closing a connected session (Dart `\x03\rexit\r\n`).
+const CLOSE_COURTESY: &[u8] = b"\x03\rexit\r\n";
 /// Keyboard-interactive rounds before giving up.
 const MAX_KBD_ROUNDS: usize = 8;
 
@@ -197,12 +203,16 @@ async fn run(
     verifier: Arc<HostKeyVerifier>,
     mut commands: UnboundedReceiver<ConnCommand>,
 ) {
-    if spec.jump.is_some() {
-        return fail(&io, "Connecting through a jump host is not supported yet.".into()).await;
-    }
     let key = match load_key(&spec.target.auth, &spec.home) {
         Ok(k) => k,
         Err(message) => return fail(&io, message).await,
+    };
+    let jump_key = match &spec.jump {
+        Some(j) => match load_key(&j.auth, &spec.home) {
+            Ok(k) => k,
+            Err(message) => return fail(&io, format!("Jump host: {message}")).await,
+        },
+        None => None,
     };
     let config = Arc::new(client::Config {
         preferred: to_russh(&spec.algorithms),
@@ -215,7 +225,8 @@ async fn run(
     // the latest Resize is what the PTY request will use, and Send is dropped
     // because there is nothing to send to yet.
     let size: SharedSize = Arc::new(std::sync::Mutex::new(size));
-    let connect = connect_any(&spec, &config, key.as_ref(), &size, &verifier, &io);
+    let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
+    let connect = connect_any(&spec, &config, keys, &size, &verifier, &io);
     tokio::pin!(connect);
     let outcome = loop {
         tokio::select! {
@@ -230,22 +241,44 @@ async fn run(
         }
     };
     match outcome {
-        Outcome::Connected { session, used_fallback } => {
-            let _ = io.status.send(ConnectionStatus::Connected { used_fallback, via: None });
-            session_loop(session, &io, &mut commands).await;
+        Outcome::Connected { session, used_fallback, via } => {
+            let _ = io.status.send(ConnectionStatus::Connected { used_fallback, via });
+            // A resize that arrived after the PTY size was read is still owed.
+            let latest = *size.lock().unwrap_or_else(|e| e.into_inner());
+            session_loop(session, latest, &io, &mut commands).await;
         }
         Outcome::Failed(message) => fail(&io, message).await,
     }
 }
 
 enum Outcome {
-    Connected { session: Established, used_fallback: bool },
+    Connected { session: Established, used_fallback: bool, via: Option<String> },
     Failed(String),
+}
+
+#[derive(Clone, Copy)]
+struct Keys<'a> {
+    target: Option<&'a Arc<PrivateKey>>,
+    jump: Option<&'a Arc<PrivateKey>>,
 }
 
 /// Tries the primary host, then the fallback. Dropping this future abandons
 /// the attempt, including a pending host-key question or handshake.
 async fn connect_any(
+    spec: &SshSpec,
+    config: &Arc<client::Config>,
+    keys: Keys<'_>,
+    size: &SharedSize,
+    verifier: &Arc<HostKeyVerifier>,
+    io: &ConnectionIo,
+) -> Outcome {
+    match &spec.jump {
+        None => connect_direct(spec, config, keys.target, size, verifier, io).await,
+        Some(jump) => connect_via_jump(spec, jump, config, keys, size, verifier, io).await,
+    }
+}
+
+async fn connect_direct(
     spec: &SshSpec,
     config: &Arc<client::Config>,
     key: Option<&Arc<PrivateKey>>,
@@ -259,8 +292,14 @@ async fn connect_any(
         if i > 0 {
             say(io, 33, &format!("⏳ Switching to fallback target {host}...")).await;
         }
-        match connect_host(config, &spec.target, key, host, size, verifier).await {
-            Ok(session) => return Outcome::Connected { session, used_fallback: i > 0 },
+        let attempt = async {
+            let stream = tcp_connect(host, spec.target.port).await?;
+            let handle =
+                open_client(config, stream, &spec.target, key, host, None, verifier).await?;
+            open_shell(handle, host, spec.target.port, size).await
+        };
+        match attempt.await {
+            Ok(session) => return Outcome::Connected { session, used_fallback: i > 0, via: None },
             Err(AttemptError::HostKeyRejected(message)) => {
                 say(io, 31, &format!("✖ {message}")).await;
                 return Outcome::Failed(message);
@@ -274,39 +313,144 @@ async fn connect_any(
     Outcome::Failed(last_error)
 }
 
+/// Primary jump host, then its fallback; through each reachable jump host the
+/// target's primary, then its fallback. The jump connection is dedicated to
+/// this tab and lives as long as the session.
+async fn connect_via_jump(
+    spec: &SshSpec,
+    jump: &SshEndpoint,
+    config: &Arc<client::Config>,
+    keys: Keys<'_>,
+    size: &SharedSize,
+    verifier: &Arc<HostKeyVerifier>,
+    io: &ConnectionIo,
+) -> Outcome {
+    let targets = candidate_hosts(&spec.target);
+    let mut last_error = String::new();
+    for (ji, jump_host) in candidate_hosts(jump).iter().enumerate() {
+        if ji > 0 {
+            say(io, 33, &format!("⏳ Switching to fallback jump host {jump_host}...")).await;
+        }
+        say(io, 33, &format!("⏳ Connecting to jump host {jump_host}:{}...", jump.port)).await;
+        if let SshAuth::Key { path, .. } = &jump.auth {
+            say(io, 36, &format!("Using private key {path} for the jump host")).await;
+        }
+        let jump_attempt = async {
+            let stream = tcp_connect(jump_host, jump.port).await?;
+            open_client(config, stream, jump, keys.jump, jump_host, None, verifier).await
+        };
+        let jump_handle = match jump_attempt.await {
+            Ok(h) => h,
+            Err(AttemptError::HostKeyRejected(message)) => {
+                say(io, 31, &format!("✖ Jump host: {message}")).await;
+                return Outcome::Failed(format!("Jump host: {message}"));
+            }
+            Err(AttemptError::Failed(message)) => {
+                say(io, 31, &format!("✖ Jump host {jump_host} failed: {message}")).await;
+                last_error = format!("Jump host {jump_host}:{} failed: {message}", jump.port);
+                continue;
+            }
+        };
+        for (ti, target_host) in targets.iter().enumerate() {
+            if ti > 0 {
+                say(io, 33, &format!("⏳ Switching to fallback target {target_host}...")).await;
+            }
+            let port = spec.target.port;
+            let attempt = async {
+                let channel = jump_handle
+                    .channel_open_direct_tcpip(target_host.clone(), port as u32, "127.0.0.1", 0)
+                    .await
+                    .map_err(|e| {
+                        AttemptError::Failed(format!(
+                            "Jump host {jump_host} cannot forward to {target_host}:{port}: {e}"
+                        ))
+                    })?;
+                say(io, 32, &format!("✔ Tunnel via {jump_host} to {target_host}:{port} open"))
+                    .await;
+                let handle = open_client(
+                    config,
+                    channel.into_stream(),
+                    &spec.target,
+                    keys.target,
+                    target_host,
+                    Some(jump_host.clone()),
+                    verifier,
+                )
+                .await?;
+                open_shell(handle, target_host, port, size).await
+            };
+            match attempt.await {
+                Ok(mut session) => {
+                    session.jump = Some(jump_handle);
+                    return Outcome::Connected {
+                        session,
+                        used_fallback: ji > 0 || ti > 0,
+                        via: Some(jump_host.clone()),
+                    };
+                }
+                Err(AttemptError::HostKeyRejected(message)) => {
+                    say(io, 31, &format!("✖ {message}")).await;
+                    return Outcome::Failed(message);
+                }
+                Err(AttemptError::Failed(message)) => {
+                    say(
+                        io,
+                        31,
+                        &format!("✖ Connection to {target_host} via {jump_host} failed: {message}"),
+                    )
+                    .await;
+                    last_error = message;
+                }
+            }
+        }
+    }
+    Outcome::Failed(last_error)
+}
+
 struct Established {
     handle: Handle<ClientHandler>,
+    /// The jump connection carrying `handle`, when there is one.
+    jump: Option<Handle<ClientHandler>>,
     channel: Channel<client::Msg>,
     /// Output that arrived while the shell was being set up.
     early: Vec<Vec<u8>>,
+    /// The size the PTY was opened with.
+    opened: (u16, u16),
 }
 
-async fn connect_host(
+async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, AttemptError> {
+    match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((host, port))).await {
+        Err(_) => Err(AttemptError::Failed(format!(
+            "Connection to {host}:{port} timed out after {} s",
+            TCP_TIMEOUT.as_secs()
+        ))),
+        Ok(Err(e)) => Err(AttemptError::Failed(format!("Cannot connect to {host}:{port}: {e}"))),
+        Ok(Ok(s)) => Ok(s),
+    }
+}
+
+/// Handshake (host key checked here, before anything else is sent) and login
+/// over any byte stream: a socket or a jump host's forwarded channel.
+async fn open_client<S>(
     config: &Arc<client::Config>,
+    stream: S,
     ep: &SshEndpoint,
     key: Option<&Arc<PrivateKey>>,
     host: &str,
-    size: &SharedSize,
+    via: Option<String>,
     verifier: &Arc<HostKeyVerifier>,
-) -> Result<Established, AttemptError> {
+) -> Result<Handle<ClientHandler>, AttemptError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let port = ep.port;
     let failed = |m: String| AttemptError::Failed(m);
-    let stream = match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((host, port))).await {
-        Err(_) => {
-            return Err(failed(format!(
-                "Connection to {host}:{port} timed out after {} s",
-                TCP_TIMEOUT.as_secs()
-            )));
-        }
-        Ok(Err(e)) => return Err(failed(format!("Cannot connect to {host}:{port}: {e}"))),
-        Ok(Ok(s)) => s,
-    };
     let rejected = Arc::new(AtomicBool::new(false));
     let handler = ClientHandler {
         verifier: verifier.clone(),
         host: host.to_string(),
         port,
-        via: None,
+        via,
         rejected: rejected.clone(),
     };
     let mut handle = match client::connect_stream(config.clone(), stream, handler).await {
@@ -330,19 +474,26 @@ async fn connect_host(
             (SshAuth::Key { .. }, Some(_)) => "private key and password refused",
             _ => "password refused",
         };
-        return Err(failed(format!(
-            "Authentication failed for {user}@{host}:{port} ({how})"
-        )));
+        return Err(failed(format!("Authentication failed for {user}@{host}:{port} ({how})")));
     }
+    Ok(handle)
+}
 
+async fn open_shell(
+    handle: Handle<ClientHandler>,
+    host: &str,
+    port: u16,
+    size: &SharedSize,
+) -> Result<Established, AttemptError> {
+    let failed = |m: String| AttemptError::Failed(m);
     let (w, h) = *size.lock().unwrap_or_else(|e| e.into_inner());
-    let (cols, rows) = (w.max(1) as u32, h.max(1) as u32);
+    let opened = (w.max(1), h.max(1));
     let mut channel = handle
         .channel_open_session()
         .await
         .map_err(|e| failed(format!("Cannot open a session channel on {host}:{port}: {e}")))?;
     channel
-        .request_pty(true, TERM, cols, rows, 0, 0, &[])
+        .request_pty(true, TERM, opened.0 as u32, opened.1 as u32, 0, 0, &[])
         .await
         .map_err(|e| failed(format!("PTY request failed: {e}")))?;
     channel
@@ -368,7 +519,7 @@ async fn connect_host(
             Some(_) => {}
         }
     }
-    Ok(Established { handle, channel, early })
+    Ok(Established { handle, jump: None, channel, early, opened })
 }
 
 /// Key, then password, then keyboard-interactive answered with the password.
@@ -429,10 +580,11 @@ async fn authenticate(
 /// intended back-pressure, not a deadlock: the terminal drains on its own.
 async fn session_loop(
     session: Established,
+    latest: (u16, u16),
     io: &ConnectionIo,
     commands: &mut UnboundedReceiver<ConnCommand>,
 ) {
-    let Established { handle, channel, early } = session;
+    let Established { handle, jump, channel, early, opened } = session;
     let (mut reader, writer) = channel.split();
     let terminal = io.terminal.clone();
     let (end_tx, mut end_rx) = tokio::sync::oneshot::channel::<String>();
@@ -460,8 +612,33 @@ async fn session_loop(
         let _ = end_tx.send(message);
     });
 
+    // Resizes wait RESIZE_DEBOUNCE for a quiet moment and are dropped when the
+    // remote PTY already has that size.
+    let mut last_sent = opened;
+    let mut pending: Option<((u16, u16), tokio::time::Instant)> = None;
+    if latest != opened && latest.0 > 0 && latest.1 > 0 {
+        pending = Some((latest, tokio::time::Instant::now() + RESIZE_DEBOUNCE));
+    }
+
     let message = loop {
+        let deadline = pending.map(|(_, at)| at);
         tokio::select! {
+            _ = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                if let Some((size, _)) = pending.take() {
+                    if size != last_sent {
+                        last_sent = size;
+                        tokio::select! {
+                            _ = writer.window_change(size.0 as u32, size.1 as u32, 0, 0) => {}
+                            _ = &mut end_rx => break "Connection lost".to_string(),
+                        }
+                    }
+                }
+            }
             end = &mut end_rx => break end.unwrap_or_else(|_| "Connection lost".to_string()),
             command = commands.recv() => match command {
                 Some(ConnCommand::Send(bytes)) => {
@@ -475,14 +652,23 @@ async fn session_loop(
                     }
                 }
                 Some(ConnCommand::Resize(cols, rows)) => {
-                    tokio::select! {
-                        _ = writer.window_change(cols as u32, rows as u32, 0, 0) => {}
-                        _ = &mut end_rx => break "Connection lost".to_string(),
+                    if cols > 0 && rows > 0 {
+                        pending = Some(((cols, rows), tokio::time::Instant::now() + RESIZE_DEBOUNCE));
                     }
                 }
                 Some(ConnCommand::Exited(_)) => {}
                 Some(ConnCommand::Close) | None => {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
+                    // Courtesy as in Dart: Ctrl+C, then `exit`. Best effort and
+                    // bounded; the reader is still running, so a write cannot
+                    // deadlock against it, and a closed channel just fails.
+                    // Then wait (bounded) for the server's own close, so the
+                    // bytes are flushed before the transport goes away.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                        let _ = writer.data_bytes(CLOSE_COURTESY.to_vec()).await;
+                        let _ = writer.close().await;
+                        let _ = (&mut end_rx).await;
+                    })
+                    .await;
                     break "Connection closed".to_string();
                 }
             },
@@ -497,6 +683,13 @@ async fn session_loop(
         handle.disconnect(Disconnect::ByApplication, "", "en"),
     )
     .await;
+    if let Some(jump) = jump {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            jump.disconnect(Disconnect::ByApplication, "", "en"),
+        )
+        .await;
+    }
     drop(writer);
     let _ = io.status.send(ConnectionStatus::Stopped { message });
 }

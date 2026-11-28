@@ -40,6 +40,9 @@ pub struct ServerOptions {
     /// The largest packet the client may send; small packets make the server
     /// echo many small messages.
     pub packet_size: Option<u32>,
+    /// Delay before the PTY request is answered (to open a window in which
+    /// the client has read its size but is not yet connected).
+    pub pty_delay: Option<Duration>,
 }
 
 impl Default for ServerOptions {
@@ -52,6 +55,7 @@ impl Default for ServerOptions {
             kex: None,
             window_size: None,
             packet_size: None,
+            pty_delay: None,
         }
     }
 }
@@ -72,6 +76,8 @@ pub struct Recorded {
     pub logins: Mutex<Vec<String>>,
     pub window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
     pub pty_requests: Arc<Mutex<Vec<(String, u32, u32)>>>,
+    /// `host:port` of every direct-tcpip request.
+    pub forwards: Mutex<Vec<String>>,
     /// Answers to keyboard-interactive prompts.
     pub kbd_answers: Mutex<Vec<Vec<String>>>,
     /// Bytes the client sent to the shell.
@@ -154,6 +160,14 @@ impl TestServer {
         self.recorded.logins.lock().unwrap().clone()
     }
 
+    pub fn forwards(&self) -> Vec<String> {
+        self.recorded.forwards.lock().unwrap().clone()
+    }
+
+    pub fn received(&self) -> Vec<u8> {
+        self.recorded.received.lock().unwrap().clone()
+    }
+
     pub fn channel_closed(&self) -> bool {
         *self.recorded.channel_closed.lock().unwrap()
     }
@@ -176,7 +190,10 @@ struct Factory {
 impl server::Server for Factory {
     type Handler = Conn;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Conn {
-        Conn { options: self.options.clone(), recorded: self.recorded.clone(), user: String::new() }
+        Conn { options: self.options.clone(), recorded: self.recorded.clone(),
+            user: String::new(),
+            forwarded: Default::default(),
+        }
     }
 }
 
@@ -184,6 +201,8 @@ struct Conn {
     options: ServerOptions,
     recorded: Arc<Recorded>,
     user: String,
+    /// direct-tcpip channels: their bytes belong to the forwarded stream.
+    forwarded: std::collections::HashSet<ChannelId>,
 }
 
 impl Conn {
@@ -263,6 +282,32 @@ impl server::Handler for Conn {
         Ok(())
     }
 
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.recorded.forwards.lock().unwrap().push(format!("{host}:{port}"));
+        let upstream = tokio::net::TcpStream::connect((host, port as u16)).await;
+        match upstream {
+            Ok(mut upstream) => {
+                self.forwarded.insert(channel.id());
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+
     async fn pty_request(
         &mut self,
         channel: ChannelId,
@@ -275,6 +320,9 @@ impl server::Handler for Conn {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.recorded.pty_requests.lock().unwrap().push((term.to_string(), col_width, row_height));
+        if let Some(delay) = self.options.pty_delay {
+            tokio::time::sleep(delay).await;
+        }
         session.channel_success(channel)
     }
 
@@ -306,6 +354,9 @@ impl server::Handler for Conn {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.forwarded.contains(&channel) {
+            return Ok(());
+        }
         self.recorded.received.lock().unwrap().extend_from_slice(data);
         session.data(channel, data.to_vec())
     }
