@@ -1,0 +1,528 @@
+//! The headless action surface: opens sessions and ties settings, profiles,
+//! known hosts, terminals, connections and session logs together. The UI
+//! (and the tests) only talk to a `Workspace` and listen to its events.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::connection::local::spawn_local;
+use crate::connection::ssh::{SshSpec, spawn_ssh};
+use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
+use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
+use crate::paths::{AppPaths, FirstRunImport};
+use crate::session_log::{LogFailure, SessionLogger, saved_output_path, session_log_path};
+use crate::sessions::SessionsError;
+use crate::sessions::manager::{ResolvedRoute, SessionManager};
+use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
+use crate::settings::{SettingsStore, TerminalThemeMode};
+use crate::terminal::actor::{TerminalConfig, TerminalHandle, spawn_terminal};
+use crate::terminal::{TerminalColors, TextScope, builtin_colors};
+
+/// What the Dart app writes into a tab whose session ended
+/// (`ssh_tab_view.dart`, `_showSessionStoppedPrompt`).
+const STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SessionId(pub u64);
+
+pub struct WorkspaceConfig {
+    pub paths: AppPaths,
+    pub prompter: Arc<dyn Prompter>,
+    /// `None`: the workspace creates and owns a multi-thread runtime (the UI
+    /// app). `Some`: it uses that runtime (tests).
+    pub runtime: Option<tokio::runtime::Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkspaceEvent {
+    StateChanged { id: SessionId, status: ConnectionStatus },
+    FrameReady { id: SessionId },
+    LogFailed { id: SessionId, message: String },
+    Closed { id: SessionId },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error("unknown session profile: {0}")]
+    UnknownProfile(String),
+    #[error("unknown session: {0:?}")]
+    UnknownSession(SessionId),
+    #[error("{0}")]
+    Route(#[from] SessionsError),
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub profile_id: String,
+    pub label: String,
+    pub is_local: bool,
+    pub status: ConnectionStatus,
+}
+
+/// The Dart bounds for a tab's scrollback.
+pub fn clamp_scrollback(lines: u32) -> u32 {
+    lines.clamp(MIN_SCROLLBACK_LINES, MAX_SCROLLBACK_LINES)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Session {
+    id: SessionId,
+    profile_id: String,
+    label: String,
+    is_local: bool,
+    terminal: TerminalHandle,
+    /// The current connection. The terminal's reply pump reads it per
+    /// message, so a restart only swaps the handle.
+    connection: Arc<Mutex<Option<ConnectionHandle>>>,
+    status: Mutex<ConnectionStatus>,
+    logger: Option<Arc<SessionLogger>>,
+    /// Counts connections; status from an older one is ignored.
+    generation: AtomicU64,
+}
+
+struct Inner {
+    paths: AppPaths,
+    settings: Arc<Mutex<SettingsStore>>,
+    sessions: Arc<Mutex<SessionManager>>,
+    known_hosts: Arc<Mutex<KnownHosts>>,
+    import: FirstRunImport,
+    verifier: Arc<HostKeyVerifier>,
+    runtime: tokio::runtime::Handle,
+    owned_runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    subscribers: Mutex<Vec<UnboundedSender<WorkspaceEvent>>>,
+    open: Mutex<BTreeMap<SessionId, Arc<Session>>>,
+    next_id: AtomicU64,
+}
+
+impl Inner {
+    fn emit(&self, event: WorkspaceEvent) {
+        lock(&self.subscribers).retain(|tx| tx.send(event.clone()).is_ok());
+    }
+
+    fn session(&self, id: SessionId) -> Option<Arc<Session>> {
+        lock(&self.open).get(&id).cloned()
+    }
+
+    fn logs_dir(&self) -> PathBuf {
+        let folder = lock(&self.settings).get().logs_folder.clone();
+        if folder.trim().is_empty() { self.paths.default_logs_dir() } else { PathBuf::from(folder) }
+    }
+
+    /// Closes the connection, the terminal and the log, and forgets the
+    /// session. Emits `Closed` once.
+    fn close(&self, id: SessionId) {
+        let Some(session) = lock(&self.open).remove(&id) else { return };
+        session.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(conn) = lock(&session.connection).take() {
+            conn.close();
+        }
+        session.terminal.shutdown();
+        if let Some(logger) = session.logger.clone() {
+            self.runtime.spawn(async move { logger.close().await });
+        }
+        self.emit(WorkspaceEvent::Closed { id });
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let open = std::mem::take(&mut *lock(&self.open));
+        for session in open.into_values() {
+            if let Some(conn) = lock(&session.connection).take() {
+                conn.close();
+            }
+            session.terminal.shutdown();
+            if let Some(logger) = session.logger.clone() {
+                self.runtime.spawn(async move { logger.close().await });
+            }
+        }
+        if let Some(runtime) = lock(&self.owned_runtime).take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Workspace {
+    inner: Arc<Inner>,
+}
+
+impl Workspace {
+    /// Imports the Dart data on the first run, then loads settings, profiles
+    /// and known hosts.
+    pub fn start(config: WorkspaceConfig) -> Workspace {
+        let paths = config.paths;
+        let import = paths
+            .import_from_dart_if_first_run()
+            .unwrap_or(FirstRunImport::NothingToCopy);
+        let (runtime, owned_runtime) = match config.runtime {
+            Some(handle) => (handle, None),
+            None => {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .thread_name("nexus-workspace")
+                    .build()
+                    .expect("could not start the tokio runtime");
+                (rt.handle().clone(), Some(rt))
+            }
+        };
+        let settings = Arc::new(Mutex::new(SettingsStore::load(paths.settings_file())));
+        let sessions = Arc::new(Mutex::new(SessionManager::load(paths.sessions_file())));
+        let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
+        let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
+        Workspace {
+            inner: Arc::new(Inner {
+                paths,
+                settings,
+                sessions,
+                known_hosts,
+                import,
+                verifier,
+                runtime,
+                owned_runtime: Mutex::new(owned_runtime),
+                subscribers: Mutex::new(Vec::new()),
+                open: Mutex::new(BTreeMap::new()),
+                next_id: AtomicU64::new(1),
+            }),
+        }
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.inner.paths
+    }
+
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.inner.runtime.clone()
+    }
+
+    pub fn settings(&self) -> Arc<Mutex<SettingsStore>> {
+        self.inner.settings.clone()
+    }
+
+    pub fn sessions(&self) -> Arc<Mutex<SessionManager>> {
+        self.inner.sessions.clone()
+    }
+
+    pub fn known_hosts(&self) -> Arc<Mutex<KnownHosts>> {
+        self.inner.known_hosts.clone()
+    }
+
+    pub fn first_run_import(&self) -> &FirstRunImport {
+        &self.inner.import
+    }
+
+    /// Every receiver gets every event emitted after it was created.
+    pub fn subscribe(&self) -> UnboundedReceiver<WorkspaceEvent> {
+        let (tx, rx) = unbounded_channel();
+        lock(&self.inner.subscribers).push(tx);
+        rx
+    }
+
+    pub fn open_session(&self, profile_id: &str, size: (u16, u16)) -> Result<SessionId, WorkspaceError> {
+        let inner = &self.inner;
+        let (profile, route) = {
+            let sessions = lock(&inner.sessions);
+            let profile = sessions
+                .session(profile_id)
+                .cloned()
+                .ok_or_else(|| WorkspaceError::UnknownProfile(profile_id.to_string()))?;
+            let route = sessions.resolve_route(&profile)?;
+            (profile, route)
+        };
+        let (mode, auto_log, local_shell) = {
+            let settings = lock(&inner.settings);
+            let s = settings.get();
+            (s.nexus_terminal_theme_mode, s.nexus_auto_session_logging, s.local_shell.clone())
+        };
+        let colors = builtin_colors(mode)
+            .or_else(|| builtin_colors(TerminalThemeMode::AntigravityDark))
+            .expect("the built-in dark theme exists");
+        let (cols, rows) = (size.0.max(1), size.1.max(1));
+        let (terminal, replies) = spawn_terminal(TerminalConfig {
+            cols,
+            rows,
+            scrollback_lines: clamp_scrollback(profile.scrollback_lines),
+            colors,
+        });
+        let id = SessionId(inner.next_id.fetch_add(1, Ordering::AcqRel));
+
+        let weak = Arc::downgrade(inner);
+        terminal.on_frame({
+            let weak = weak.clone();
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.emit(WorkspaceEvent::FrameReady { id });
+                }
+            }
+        });
+
+        let logger = (profile.enable_session_logging && auto_log).then(|| {
+            let path = session_log_path(&inner.logs_dir(), &profile.name, chrono::Local::now().naive_local());
+            let weak = weak.clone();
+            let logger = Arc::new(SessionLogger::open(
+                path,
+                move |failure: LogFailure| {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.emit(WorkspaceEvent::LogFailed { id, message: failure.message });
+                    }
+                },
+                &inner.runtime,
+            ));
+            let tap_logger = logger.clone();
+            let carry: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+            terminal.on_output(move |bytes| {
+                let text = decode_chunk(&mut lock(&carry), bytes);
+                tap_logger.write_output(&text);
+            });
+            logger
+        });
+
+        let session = Arc::new(Session {
+            id,
+            profile_id: profile.id.clone(),
+            label: profile.name.clone(),
+            is_local: profile.is_local(),
+            terminal: terminal.clone(),
+            connection: Arc::new(Mutex::new(None)),
+            status: Mutex::new(ConnectionStatus::Connecting),
+            logger,
+            generation: AtomicU64::new(0),
+        });
+
+        // The terminal's replies (ConPTY waits for the cursor position
+        // before it prints anything) and encoded input go to whichever
+        // connection is current.
+        let cell = session.connection.clone();
+        inner.runtime.spawn(async move {
+            let mut replies = replies;
+            while let Some(bytes) = replies.recv().await {
+                let conn = lock(&cell).clone();
+                if let Some(conn) = conn {
+                    conn.send(bytes);
+                }
+            }
+        });
+
+        // Held while the connection starts so the pump cannot see an empty
+        // cell for a reply the new connection asked for.
+        {
+            let mut current = lock(&session.connection);
+            *current = Some(launch(inner, &session, &route, &local_shell, (cols, rows)));
+        }
+        lock(&inner.open).insert(id, session);
+        Ok(id)
+    }
+
+    /// Starts a new connection on the same terminal, keeping its buffer.
+    pub fn restart_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
+        let inner = &self.inner;
+        let session = inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
+        let route = {
+            let sessions = lock(&inner.sessions);
+            let profile = sessions
+                .session(&session.profile_id)
+                .cloned()
+                .ok_or_else(|| WorkspaceError::UnknownProfile(session.profile_id.clone()))?;
+            sessions.resolve_route(&profile)?
+        };
+        let local_shell = lock(&inner.settings).get().local_shell.clone();
+        let size = session.terminal.size();
+        let mut current = lock(&session.connection);
+        if let Some(old) = current.take() {
+            old.close();
+        }
+        *current = Some(launch(inner, &session, &route, &local_shell, size));
+        Ok(())
+    }
+
+    pub fn close_session(&self, id: SessionId) {
+        self.inner.close(id);
+    }
+
+    pub fn open_sessions(&self) -> Vec<SessionInfo> {
+        lock(&self.inner.open)
+            .values()
+            .map(|s| SessionInfo {
+                id: s.id,
+                profile_id: s.profile_id.clone(),
+                label: s.label.clone(),
+                is_local: s.is_local,
+                status: lock(&s.status).clone(),
+            })
+            .collect()
+    }
+
+    pub fn terminal(&self, id: SessionId) -> Option<TerminalHandle> {
+        self.inner.session(id).map(|s| s.terminal.clone())
+    }
+
+    pub fn status(&self, id: SessionId) -> Option<ConnectionStatus> {
+        self.inner.session(id).map(|s| lock(&s.status).clone())
+    }
+
+    /// Sends the bytes to each listed session's connection; unknown ids are
+    /// skipped.
+    pub fn send_bytes(&self, ids: &[SessionId], bytes: &[u8]) {
+        for id in ids {
+            if let Some(session) = self.inner.session(*id) {
+                if let Some(conn) = lock(&session.connection).clone() {
+                    conn.send(bytes.to_vec());
+                }
+            }
+        }
+    }
+
+    pub async fn read_text(&self, id: SessionId, scope: TextScope) -> Option<String> {
+        let terminal = self.terminal(id)?;
+        Some(terminal.text(scope).await)
+    }
+
+    pub fn resize(&self, id: SessionId, cols: u16, rows: u16, cell_width_px: u32, cell_height_px: u32) {
+        let Some(session) = self.inner.session(id) else { return };
+        session.terminal.resize(cols, rows, cell_width_px, cell_height_px);
+        if let Some(conn) = lock(&session.connection).clone() {
+            conn.resize(cols, rows);
+        }
+    }
+
+    pub fn log_path(&self, id: SessionId) -> Option<PathBuf> {
+        let session = self.inner.session(id)?;
+        session.logger.as_ref().map(|l| l.path().to_path_buf())
+    }
+
+    /// Writes the whole buffer (screen and scrollback) to a file under the
+    /// logs folder and returns its path.
+    pub async fn save_output(&self, id: SessionId) -> Result<PathBuf, WorkspaceError> {
+        let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
+        let text = session.terminal.text(TextScope::ScreenAndScrollback).await;
+        let path = saved_output_path(&self.inner.logs_dir(), &session.label, chrono::Local::now().naive_local());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, text)?;
+        Ok(path)
+    }
+
+    /// The terminal palette for the settings' theme mode; `None` while the
+    /// mode follows the app theme.
+    pub fn terminal_colors(&self) -> Option<TerminalColors> {
+        builtin_colors(lock(&self.inner.settings).get().nexus_terminal_theme_mode)
+    }
+}
+
+/// Starts a connection for `session` and a task that turns its status into
+/// events. Bumps the session's generation so an older connection's status is
+/// ignored.
+fn launch(
+    inner: &Arc<Inner>,
+    session: &Arc<Session>,
+    route: &ResolvedRoute,
+    local_shell: &str,
+    size: (u16, u16),
+) -> ConnectionHandle {
+    let generation = session.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let (tx, mut rx) = unbounded_channel();
+    let weak: Weak<Inner> = Arc::downgrade(inner);
+    let id = session.id;
+    inner.runtime.spawn(async move {
+        while let Some(status) = rx.recv().await {
+            let Some(inner) = weak.upgrade() else { break };
+            if !on_status(&inner, id, generation, status).await {
+                break;
+            }
+        }
+    });
+    let io = ConnectionIo { terminal: session.terminal.clone(), status: tx };
+    if session.is_local {
+        spawn_local(local_shell, size, io)
+    } else {
+        let spec = SshSpec::from_route(route, inner.paths.home());
+        spawn_ssh(spec, size, io, inner.verifier.clone(), &inner.runtime)
+    }
+}
+
+/// Returns false when the session is gone or this connection is outdated.
+async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: ConnectionStatus) -> bool {
+    let Some(session) = inner.session(id) else { return false };
+    if session.generation.load(Ordering::Acquire) != generation {
+        return false;
+    }
+    *lock(&session.status) = status.clone();
+    inner.emit(WorkspaceEvent::StateChanged { id, status: status.clone() });
+    if matches!(status, ConnectionStatus::Stopped { .. }) {
+        // Dart shows the block and then, with auto-close on, closes the tab.
+        session.terminal.feed(STOPPED_BLOCK.as_bytes().to_vec()).await;
+        if lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect {
+            inner.close(id);
+            return false;
+        }
+    }
+    true
+}
+
+/// Decodes `chunk` after the bytes left in `carry`, keeping an incomplete
+/// trailing character for the next call. Invalid bytes become U+FFFD.
+fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+    carry.extend_from_slice(chunk);
+    let mut out = String::new();
+    let mut start = 0;
+    loop {
+        match std::str::from_utf8(&carry[start..]) {
+            Ok(rest) => {
+                out.push_str(rest);
+                start = carry.len();
+                break;
+            }
+            Err(e) => {
+                let valid = start + e.valid_up_to();
+                out.push_str(std::str::from_utf8(&carry[start..valid]).expect("validated"));
+                match e.error_len() {
+                    None => {
+                        start = valid;
+                        break;
+                    }
+                    Some(bad) => {
+                        out.push('\u{FFFD}');
+                        start = valid + bad;
+                    }
+                }
+            }
+        }
+    }
+    carry.drain(..start);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_split_across_chunks_is_decoded_whole() {
+        let bytes = "a\u{e9}\u{4e2d}z".as_bytes();
+        let mut carry = Vec::new();
+        let mut out = String::new();
+        for b in bytes {
+            out.push_str(&decode_chunk(&mut carry, &[*b]));
+        }
+        assert_eq!(out, "a\u{e9}\u{4e2d}z");
+        assert!(carry.is_empty());
+    }
+
+    #[test]
+    fn invalid_bytes_become_a_replacement_character() {
+        let mut carry = Vec::new();
+        assert_eq!(decode_chunk(&mut carry, b"a\xffb"), "a\u{FFFD}b");
+        assert!(carry.is_empty());
+    }
+}

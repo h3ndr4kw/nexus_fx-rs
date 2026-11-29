@@ -36,6 +36,7 @@ pub struct TerminalConfig {
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 enum Msg {
     Output(Vec<u8>),
@@ -63,6 +64,7 @@ struct Shared {
     unread: AtomicBool,
     frame: Mutex<Arc<Frame>>,
     wake: Mutex<Option<Wake>>,
+    tap: Mutex<Option<Tap>>,
     /// `cols << 16 | rows`.
     size: AtomicU32,
     drained: Notify,
@@ -109,6 +111,7 @@ pub fn spawn_terminal(
         unread: AtomicBool::new(false),
         frame: Mutex::new(Arc::new(Frame::default())),
         wake: Mutex::new(None),
+        tap: Mutex::new(None),
         size: AtomicU32::new(pack(cols, rows)),
         drained: Notify::new(),
         drained_blocking: (Mutex::new(()), Condvar::new()),
@@ -233,6 +236,13 @@ impl TerminalHandle {
         *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(wake));
     }
 
+    /// Called on the terminal thread with each chunk of output right after it
+    /// was written to the engine (output from `feed`, not replies). Keep it
+    /// cheap.
+    pub fn on_output(&self, tap: impl Fn(&[u8]) + Send + Sync + 'static) {
+        *self.shared.tap.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tap));
+    }
+
     /// The latest published frame.
     pub fn frame(&self) -> Arc<Frame> {
         self.shared.unread.store(false, Ordering::Release);
@@ -314,10 +324,14 @@ impl Worker {
                 self.apply(msg);
             }
 
+            let tap = self.shared.tap.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut processed = 0usize;
             while processed < BATCH_BYTES {
                 let Some(bytes) = output.pop_front() else { break };
                 self.engine.write(&bytes);
+                if let Some(tap) = &tap {
+                    tap(&bytes);
+                }
                 processed += bytes.len();
                 self.dirty = true;
             }
@@ -491,6 +505,19 @@ mod tests {
         settle(&h).await;
         assert!(h.text(TextScope::Screen).await.contains("hello"));
         assert_eq!(h.frame().lines[0].runs[0].text.trim_end(), "hello");
+    }
+
+    #[tokio::test]
+    async fn the_output_tap_sees_fed_bytes_but_not_replies() {
+        let (h, mut rx) = spawn_terminal(cfg(80, 24));
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        h.on_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+        h.feed(b"ab[6n".to_vec()).await;
+        h.feed(b"cd".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(recv_within(&mut rx).await, b"[1;3R");
+        assert_eq!(seen.lock().unwrap().as_slice(), b"ab[6ncd");
     }
 
     #[tokio::test]

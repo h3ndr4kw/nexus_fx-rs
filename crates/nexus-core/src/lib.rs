@@ -10,4 +10,5 @@ pub mod session_log;
 pub mod sessions;
 pub mod settings;
 pub mod terminal;
+pub mod workspace;
 pub mod files;

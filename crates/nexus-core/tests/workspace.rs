@@ -1,0 +1,481 @@
+//! The headless Workspace: sessions, events, logging and the stopped block.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use nexus_core::connection::ConnectionStatus;
+use nexus_core::known_hosts::{HostKeyDecision, HostKeyPrompt, Prompter};
+use nexus_core::paths::{AppPaths, FirstRunImport};
+use nexus_core::sessions::manager::SessionManager;
+use nexus_core::sessions::model::{JumpHostMode, SessionProfile};
+use nexus_core::terminal::TextScope;
+use nexus_core::workspace::{SessionId, Workspace, WorkspaceConfig, WorkspaceError, WorkspaceEvent};
+use support::{ServerOptions, TestServer};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::oneshot;
+
+struct TrustAlways;
+
+impl Prompter for TrustAlways {
+    fn host_key(&self, _prompt: HostKeyPrompt) -> oneshot::Receiver<HostKeyDecision> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(HostKeyDecision::TrustAlways);
+        rx
+    }
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    paths: AppPaths,
+}
+
+impl Env {
+    fn new() -> Env {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_roots(dir.path(), &dir.path().join("Documents"));
+        Env { dir, paths }
+    }
+
+    fn start(&self) -> Workspace {
+        Workspace::start(WorkspaceConfig {
+            paths: self.paths.clone(),
+            prompter: Arc::new(TrustAlways),
+            runtime: Some(tokio::runtime::Handle::current()),
+        })
+    }
+
+    fn logs(&self) -> PathBuf {
+        self.dir.path().join("my-logs")
+    }
+}
+
+fn now() -> chrono::NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
+
+fn ssh_profile(ws: &Workspace, name: &str, port: u16) -> SessionProfile {
+    let mut p = SessionProfile::new(format!("sess_{name}"), name.to_string(), now());
+    p.host = "127.0.0.1".into();
+    p.port = port;
+    p.username = "root".into();
+    p.password = "pw".into();
+    ws.sessions().lock().unwrap().create_session(p).unwrap()
+}
+
+async fn server() -> TestServer {
+    TestServer::start(ServerOptions::password("pw")).await
+}
+
+async fn event(rx: &mut UnboundedReceiver<WorkspaceEvent>) -> WorkspaceEvent {
+    tokio::time::timeout(Duration::from_secs(15), rx.recv())
+        .await
+        .expect("no event within 15 s")
+        .expect("event channel closed")
+}
+
+/// Events until one matches; returns everything seen, the match last.
+async fn until(
+    rx: &mut UnboundedReceiver<WorkspaceEvent>,
+    mut pred: impl FnMut(&WorkspaceEvent) -> bool,
+) -> Vec<WorkspaceEvent> {
+    let mut seen = Vec::new();
+    loop {
+        let e = event(rx).await;
+        let hit = pred(&e);
+        seen.push(e);
+        if hit {
+            return seen;
+        }
+    }
+}
+
+fn is_connected(e: &WorkspaceEvent) -> bool {
+    matches!(e, WorkspaceEvent::StateChanged { status: ConnectionStatus::Connected { .. }, .. })
+}
+
+fn is_stopped(e: &WorkspaceEvent) -> bool {
+    matches!(e, WorkspaceEvent::StateChanged { status: ConnectionStatus::Stopped { .. }, .. })
+}
+
+async fn wait_text(ws: &Workspace, id: SessionId, needle: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap_or_default();
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{needle:?} never appeared:\n{text}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(tokio::time::Instant::now() < deadline, "{what} never happened");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Opens an SSH session on `server` and waits until it is connected.
+async fn open_connected(
+    ws: &Workspace,
+    rx: &mut UnboundedReceiver<WorkspaceEvent>,
+    profile: &SessionProfile,
+) -> SessionId {
+    let id = ws.open_session(&profile.id, (100, 30)).unwrap();
+    until(rx, is_connected).await;
+    id
+}
+
+fn tree(dir: &Path) -> Vec<(PathBuf, u64)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                walk(&entry.path(), out);
+            } else {
+                out.push((entry.path(), meta.len()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folder() {
+    let env = Env::new();
+    let dart = env.paths.dart_data_root();
+    std::fs::create_dir_all(&dart).unwrap();
+    {
+        let mut m = SessionManager::load(dart.join("sessions.json"));
+        let p = SessionProfile::new("sess_imported".into(), "Imported".into(), now());
+        m.create_session(p).unwrap();
+    }
+    let before = tree(&dart);
+    let before_bytes = std::fs::read(dart.join("sessions.json")).unwrap();
+
+    let ws = env.start();
+    assert!(matches!(ws.first_run_import(), FirstRunImport::CopiedFromDart(_)));
+    assert!(ws.sessions().lock().unwrap().session("sess_imported").is_some());
+    assert!(env.paths.sessions_file().is_file());
+
+    // Use the workspace a bit, then check the Dart side is untouched.
+    ws.settings().lock().unwrap().update(|s| s.nexus_auto_session_logging = false).unwrap();
+    assert_eq!(tree(&dart), before);
+    assert_eq!(std::fs::read(dart.join("sessions.json")).unwrap(), before_bytes);
+
+    // A second start finds the new root and does not import again.
+    let ws2 = env.start();
+    assert!(matches!(ws2.first_run_import(), FirstRunImport::AlreadyInitialised));
+}
+
+#[tokio::test]
+async fn opening_the_seeded_local_session_runs_a_command() {
+    let env = Env::new();
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+    let (mut connected, mut framed) = (false, false);
+    let all = until(&mut rx, |e| {
+        connected |= is_connected(e);
+        framed |= matches!(e, WorkspaceEvent::FrameReady { .. });
+        connected && framed
+    })
+    .await;
+    let states: Vec<_> = all
+        .iter()
+        .filter_map(|e| match e {
+            WorkspaceEvent::StateChanged { status, .. } => Some(status.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states[0], ConnectionStatus::Connecting);
+    assert!(matches!(states.last(), Some(ConnectionStatus::Connected { .. })));
+    assert!(all.iter().any(|e| matches!(e, WorkspaceEvent::FrameReady { id: i } if *i == id)));
+
+    // The shell only prints after the terminal's cursor-position reply
+    // reaches it, which the workspace pumps.
+    ws.send_bytes(&[id], b"echo ws-ok\r");
+    wait_text(&ws, id, "ws-ok").await;
+    let info = ws.open_sessions();
+    assert_eq!(info.len(), 1);
+    assert!(info[0].is_local);
+    ws.close_session(id);
+}
+
+#[tokio::test]
+async fn an_ssh_profile_connects_through_the_workspace() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "box", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    wait_text(&ws, id, "READY").await;
+    assert!(matches!(ws.status(id), Some(ConnectionStatus::Connected { .. })));
+    let info = ws.open_sessions();
+    assert_eq!(info[0].profile_id, profile.id);
+    assert_eq!(info[0].label, "box");
+    assert!(!info[0].is_local);
+    assert_eq!(srv.logins(), vec!["root".to_string()]);
+    // Typing reaches the server and its echo comes back.
+    ws.send_bytes(&[id], b"hello-ssh");
+    wait_text(&ws, id, "hello-ssh").await;
+}
+
+#[tokio::test]
+async fn an_unknown_profile_id_is_an_error() {
+    let env = Env::new();
+    let ws = env.start();
+    let err = ws.open_session("nope", (80, 24)).unwrap_err();
+    assert!(matches!(err, WorkspaceError::UnknownProfile(ref id) if id == "nope"));
+    assert!(ws.open_sessions().is_empty());
+}
+
+#[tokio::test]
+async fn a_circular_jump_chain_is_an_error_before_any_connection_starts() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut a = ssh_profile(&ws, "a", srv.port);
+    let mut b = ssh_profile(&ws, "b", srv.port);
+    a.jump_host_mode = JumpHostMode::ExistingSession;
+    a.jump_session_id = Some(b.id.clone());
+    b.jump_host_mode = JumpHostMode::ExistingSession;
+    b.jump_session_id = Some(a.id.clone());
+    {
+        let sessions = ws.sessions();
+        let mut m = sessions.lock().unwrap();
+        m.update_session(a.clone()).unwrap();
+        m.update_session(b).unwrap();
+    }
+    let mut rx = ws.subscribe();
+    let err = ws.open_session(&a.id, (80, 24)).unwrap_err();
+    assert!(matches!(err, WorkspaceError::Route(_)), "{err:?}");
+    assert!(ws.open_sessions().is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rx.try_recv().is_err(), "no event may be emitted");
+    assert!(srv.auth_attempts().is_empty());
+    assert_eq!(srv.connections_ended(), 0);
+}
+
+#[tokio::test]
+async fn send_bytes_reaches_every_listed_session() {
+    let env = Env::new();
+    let srv1 = server().await;
+    let srv2 = server().await;
+    let srv3 = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let p1 = ssh_profile(&ws, "one", srv1.port);
+    let p2 = ssh_profile(&ws, "two", srv2.port);
+    let p3 = ssh_profile(&ws, "three", srv3.port);
+    let a = open_connected(&ws, &mut rx, &p1).await;
+    let b = open_connected(&ws, &mut rx, &p2).await;
+    let c = open_connected(&ws, &mut rx, &p3).await;
+    ws.send_bytes(&[a, b], b"broadcast-1");
+    wait_text(&ws, a, "broadcast-1").await;
+    wait_text(&ws, b, "broadcast-1").await;
+    eventually("server 1 received", || srv1.received().ends_with(b"broadcast-1")).await;
+    eventually("server 2 received", || srv2.received().ends_with(b"broadcast-1")).await;
+    assert!(srv3.received().is_empty(), "the unlisted session must not receive it");
+    let _ = c;
+}
+
+const STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
+
+#[tokio::test]
+async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_its_buffer() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "drop", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    ws.send_bytes(&[id], b"before-the-drop");
+    wait_text(&ws, id, "before-the-drop").await;
+
+    srv.close_channel().await;
+    until(&mut rx, is_stopped).await;
+    let text = wait_text(&ws, id, "Session stopped").await;
+    assert!(text.contains("Press <Return> to exit tab"), "{text}");
+    assert!(text.contains("Press R to restart session"), "{text}");
+    assert!(STOPPED_BLOCK.contains("Session stopped"));
+    assert!(matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
+
+    ws.restart_session(id).unwrap();
+    until(&mut rx, is_connected).await;
+    let text = wait_text(&ws, id, "before-the-drop").await;
+    assert!(text.contains("Session stopped"), "the buffer is kept");
+    // The new connection works with the same terminal.
+    ws.send_bytes(&[id], b"after-restart");
+    wait_text(&ws, id, "after-restart").await;
+}
+
+#[tokio::test]
+async fn auto_close_emits_closed_after_stopped() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "auto", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    srv.close_channel().await;
+    let seen = until(&mut rx, |e| matches!(e, WorkspaceEvent::Closed { .. })).await;
+    assert!(seen.iter().any(is_stopped), "Stopped comes before Closed: {seen:?}");
+    assert_eq!(seen.last(), Some(&WorkspaceEvent::Closed { id }));
+    assert!(ws.open_sessions().is_empty());
+    assert!(ws.terminal(id).is_none());
+}
+
+fn today() -> String {
+    now().format("%Y-%m-%d").to_string()
+}
+
+#[tokio::test]
+async fn session_logging_writes_under_the_logs_folder_setting() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let logs = env.logs();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = logs.to_string_lossy().into_owned())
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "logged", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    let path = ws.log_path(id).expect("logging is on");
+    let prefix = logs.join("nexus").join(today()).join("session_");
+    assert!(path.starts_with(logs.join("nexus").join(today())), "{path:?}");
+    assert!(
+        path.to_string_lossy().starts_with(&*prefix.to_string_lossy()),
+        "{path:?} should start with {prefix:?}"
+    );
+    ws.send_bytes(&[id], b"log-me-please");
+    eventually("the log has the output", || {
+        std::fs::read_to_string(&path).is_ok_and(|t| t.contains("READY") && t.contains("log-me-please"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn logging_is_off_when_either_switch_is_off() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let on = ssh_profile(&ws, "on", srv.port);
+    let mut off = ssh_profile(&ws, "off", srv.port);
+    off.enable_session_logging = false;
+    ws.sessions().lock().unwrap().update_session(off.clone()).unwrap();
+
+    // Profile switch off.
+    let id = open_connected(&ws, &mut rx, &off).await;
+    assert!(ws.log_path(id).is_none());
+
+    // Global switch off.
+    ws.settings().lock().unwrap().update(|s| s.nexus_auto_session_logging = false).unwrap();
+    let id2 = open_connected(&ws, &mut rx, &on).await;
+    assert!(ws.log_path(id2).is_none());
+    assert!(!env.logs().exists(), "no log folder may be created");
+}
+
+#[tokio::test]
+async fn save_output_writes_the_whole_buffer() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "saved", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    let mut lines = String::new();
+    for i in 0..100 {
+        lines.push_str(&format!("scroll-line-{i}\r\n"));
+    }
+    ws.terminal(id).unwrap().feed(lines.into_bytes()).await;
+    wait_text(&ws, id, "scroll-line-99").await;
+    let path = ws.save_output(id).await.unwrap();
+    assert!(path.starts_with(env.logs()), "{path:?}");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("terminal_saved_"), "{name}");
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content.contains("scroll-line-0"), "scrollback is included");
+    assert!(content.contains("scroll-line-99"));
+
+    assert!(matches!(ws.save_output(SessionId(9999)).await, Err(WorkspaceError::UnknownSession(_))));
+}
+
+#[tokio::test]
+async fn close_session_emits_closed_and_forgets_the_session() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let mut rx2 = ws.subscribe();
+    let profile = ssh_profile(&ws, "closing", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    until(&mut rx2, is_connected).await;
+    ws.close_session(id);
+    until(&mut rx, |e| *e == WorkspaceEvent::Closed { id }).await;
+    until(&mut rx2, |e| *e == WorkspaceEvent::Closed { id }).await;
+    assert!(ws.open_sessions().is_empty());
+    assert!(ws.terminal(id).is_none());
+    assert!(ws.status(id).is_none());
+    assert!(ws.log_path(id).is_none());
+    assert!(ws.read_text(id, TextScope::Screen).await.is_none());
+    assert!(matches!(ws.restart_session(id), Err(WorkspaceError::UnknownSession(_))));
+    ws.send_bytes(&[id], b"ignored");
+    ws.resize(id, 10, 10, 8, 16);
+    // A second close is a no-op: no second Closed event.
+    ws.close_session(id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(e) = rx.try_recv() {
+        assert!(!matches!(e, WorkspaceEvent::Closed { .. }), "Closed emitted twice");
+    }
+    eventually("the server saw the connection end", || srv.connections_ended() == 1).await;
+}
+
+#[tokio::test]
+async fn scrollback_is_clamped_to_the_dart_bounds() {
+    assert_eq!(nexus_core::workspace::clamp_scrollback(10), 500);
+    assert_eq!(nexus_core::workspace::clamp_scrollback(1_000), 1_000);
+    assert_eq!(nexus_core::workspace::clamp_scrollback(5_000_000), 200_000);
+
+    // A profile asking for 10 lines still gets the 500-line minimum.
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let mut profile = ssh_profile(&ws, "tiny", srv.port);
+    profile.scrollback_lines = 10;
+    ws.sessions().lock().unwrap().update_session(profile.clone()).unwrap();
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    let mut lines = String::new();
+    for i in 0..300 {
+        lines.push_str(&format!("clamp-row-{i}\r\n"));
+    }
+    ws.terminal(id).unwrap().feed(lines.into_bytes()).await;
+    let text = wait_text(&ws, id, "clamp-row-299").await;
+    assert!(text.contains("clamp-row-0\n") || text.contains("clamp-row-0\r"), "10 lines would have dropped this");
+}

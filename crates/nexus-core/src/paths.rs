@@ -31,6 +31,10 @@ impl AppPaths {
         AppPaths { home: home.to_path_buf(), documents: documents.to_path_buf() }
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     pub fn data_root(&self) -> PathBuf {
         self.home.join(".nexus_fx-rs")
     }
