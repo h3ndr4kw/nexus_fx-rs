@@ -365,13 +365,7 @@ impl Workspace {
         };
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
-        // Outdate the old connection first so its final status is ignored.
-        session.generation.fetch_add(1, Ordering::AcqRel);
-        let mut current = lock(&session.connection);
-        if let Some(old) = current.take() {
-            old.close();
-        }
-        *current = Some(launch(inner, &session, &route, &local_shell, size));
+        replace_connection(&session, || launch(inner, &session, &route, &local_shell, size));
         Ok(())
     }
 
@@ -462,6 +456,18 @@ impl Workspace {
     }
 }
 
+/// Swaps the session's connection for the one `start` makes. The old
+/// connection is outdated (generation bumped) before it is closed, so its
+/// final status is ignored; `start` runs after the close.
+fn replace_connection(session: &Session, start: impl FnOnce() -> ConnectionHandle) {
+    session.generation.fetch_add(1, Ordering::AcqRel);
+    let mut current = lock(&session.connection);
+    if let Some(old) = current.take() {
+        old.close();
+    }
+    *current = Some(start());
+}
+
 /// Starts a connection for `session` and a task that turns its status into
 /// events. Bumps the session's generation so an older connection's status is
 /// ignored.
@@ -550,6 +556,63 @@ fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn local_workspace() -> (tempfile::TempDir, Workspace) {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(dir.path(), &dir.path().join("Documents")),
+            prompter: Arc::new(crate::known_hosts::RejectAll),
+            runtime: Some(tokio::runtime::Handle::current()),
+        });
+        (dir, ws)
+    }
+
+    fn stopped() -> ConnectionStatus {
+        ConnectionStatus::Stopped { message: "gone".into() }
+    }
+
+    #[tokio::test]
+    async fn the_old_connection_is_outdated_before_it_is_closed() {
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        let before = session.generation.load(Ordering::Acquire);
+        replace_connection(&session, || {
+            assert_ne!(
+                session.generation.load(Ordering::Acquire),
+                before,
+                "the old connection must be outdated before the new one starts"
+            );
+            ConnectionHandle::channel().0
+        });
+        ws.close_session(id);
+    }
+
+    #[tokio::test]
+    async fn a_stale_stopped_is_ignored_and_a_current_one_feeds_the_block() {
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        let stale = session.generation.load(Ordering::Acquire);
+        ws.restart_session(id).unwrap();
+        let current = session.generation.load(Ordering::Acquire);
+        assert_ne!(stale, current);
+
+        // Auto-close on: a stale Stopped must neither close nor feed.
+        ws.inner.settings.lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+        assert!(!on_status(&ws.inner, id, stale, stopped()).await);
+        assert_eq!(ws.open_sessions().len(), 1, "the session stays open");
+        assert!(!matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
+        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+        assert!(!text.contains("Session stopped"), "{text}");
+
+        // Auto-close off: the current generation feeds the block.
+        ws.inner.settings.lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = false).unwrap();
+        assert!(on_status(&ws.inner, id, current, stopped()).await);
+        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+        assert!(text.contains("Session stopped"), "{text}");
+        ws.close_session(id);
+    }
 
     #[test]
     fn a_character_split_across_chunks_is_decoded_whole() {
