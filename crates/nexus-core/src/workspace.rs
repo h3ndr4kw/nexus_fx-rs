@@ -365,7 +365,7 @@ impl Workspace {
         };
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
-        replace_connection(&session, || launch(inner, &session, &route, &local_shell, size));
+        replace_connection(&session, |old| old.close(), || launch(inner, &session, &route, &local_shell, size));
         Ok(())
     }
 
@@ -457,13 +457,17 @@ impl Workspace {
 }
 
 /// Swaps the session's connection for the one `start` makes. The old
-/// connection is outdated (generation bumped) before it is closed, so its
+/// connection is outdated (generation bumped) before `close_old` runs, so its
 /// final status is ignored; `start` runs after the close.
-fn replace_connection(session: &Session, start: impl FnOnce() -> ConnectionHandle) {
+fn replace_connection(
+    session: &Session,
+    close_old: impl FnOnce(ConnectionHandle),
+    start: impl FnOnce() -> ConnectionHandle,
+) {
     session.generation.fetch_add(1, Ordering::AcqRel);
     let mut current = lock(&session.connection);
     if let Some(old) = current.take() {
-        old.close();
+        close_old(old);
     }
     *current = Some(start());
 }
@@ -572,24 +576,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_old_connection_is_outdated_before_it_is_closed() {
+    async fn the_generation_is_bumped_before_the_old_connection_is_closed() {
         let (_dir, ws) = local_workspace();
         let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
         let session = ws.inner.session(id).unwrap();
         let before = session.generation.load(Ordering::Acquire);
-        replace_connection(&session, || {
-            assert_ne!(
-                session.generation.load(Ordering::Acquire),
-                before,
-                "the old connection must be outdated before the new one starts"
-            );
-            ConnectionHandle::channel().0
-        });
+        let closed = std::cell::Cell::new(false);
+        replace_connection(
+            &session,
+            |old| {
+                assert_ne!(
+                    session.generation.load(Ordering::Acquire),
+                    before,
+                    "the generation must change before the old connection is closed"
+                );
+                closed.set(true);
+                old.close();
+            },
+            || {
+                assert!(closed.get(), "the old connection was closed before the new one starts");
+                assert_ne!(session.generation.load(Ordering::Acquire), before);
+                ConnectionHandle::channel().0
+            },
+        );
+        assert!(closed.get());
         ws.close_session(id);
     }
 
     #[tokio::test]
-    async fn a_stale_stopped_is_ignored_and_a_current_one_feeds_the_block() {
+    async fn on_status_filters_by_generation_and_only_the_current_one_feeds_the_block() {
         let (_dir, ws) = local_workspace();
         let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
         let session = ws.inner.session(id).unwrap();
