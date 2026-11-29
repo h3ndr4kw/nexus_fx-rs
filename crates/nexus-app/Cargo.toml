@@ -7,3 +7,4 @@ edition.workspace = true
 nexus-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+tokio.workspace = true
