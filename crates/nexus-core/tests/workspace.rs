@@ -149,7 +149,7 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64)> {
     out
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folder() {
     let env = Env::new();
     let dart = env.paths.dart_data_root();
@@ -177,7 +177,7 @@ async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folde
     assert!(matches!(ws2.first_run_import(), FirstRunImport::AlreadyInitialised));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_the_seeded_local_session_runs_a_command() {
     let env = Env::new();
     let ws = env.start();
@@ -211,7 +211,7 @@ async fn opening_the_seeded_local_session_runs_a_command() {
     ws.close_session(id);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ssh_profile_connects_through_the_workspace() {
     let env = Env::new();
     let srv = server().await;
@@ -231,7 +231,7 @@ async fn an_ssh_profile_connects_through_the_workspace() {
     wait_text(&ws, id, "hello-ssh").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_profile_id_is_an_error() {
     let env = Env::new();
     let ws = env.start();
@@ -240,7 +240,7 @@ async fn an_unknown_profile_id_is_an_error() {
     assert!(ws.open_sessions().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_circular_jump_chain_is_an_error_before_any_connection_starts() {
     let env = Env::new();
     let srv = server().await;
@@ -267,7 +267,7 @@ async fn a_circular_jump_chain_is_an_error_before_any_connection_starts() {
     assert_eq!(srv.connections_ended(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn send_bytes_reaches_every_listed_session() {
     let env = Env::new();
     let srv1 = server().await;
@@ -290,16 +290,32 @@ async fn send_bytes_reaches_every_listed_session() {
     let _ = c;
 }
 
-const STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
+/// Dart's bytes, copied from ssh_tab_view.dart `_showSessionStoppedPrompt`.
+const DART_STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
 
-#[tokio::test]
+/// Records every chunk fed to the terminal (replaces the log tap).
+fn capture(ws: &Workspace, id: SessionId) -> Arc<std::sync::Mutex<Vec<u8>>> {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    ws.terminal(id).unwrap().on_output(move |b| sink.lock().unwrap().extend_from_slice(b));
+    seen
+}
+
+fn count(haystack: &[u8], needle: &str) -> usize {
+    String::from_utf8_lossy(haystack).matches(needle).count()
+}
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_its_buffer() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "drop", srv.port);
-    let id = open_connected(&ws, &mut rx, &profile).await;
+    let id = ws.open_session(&profile.id, (100, 30)).unwrap();
+    let fed = capture(&ws, id);
+    until(&mut rx, is_connected).await;
     ws.send_bytes(&[id], b"before-the-drop");
     wait_text(&ws, id, "before-the-drop").await;
 
@@ -308,7 +324,8 @@ async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_it
     let text = wait_text(&ws, id, "Session stopped").await;
     assert!(text.contains("Press <Return> to exit tab"), "{text}");
     assert!(text.contains("Press R to restart session"), "{text}");
-    assert!(STOPPED_BLOCK.contains("Session stopped"));
+    assert_eq!(nexus_core::workspace::SESSION_STOPPED_BLOCK, DART_STOPPED_BLOCK);
+    assert_eq!(count(&fed.lock().unwrap(), DART_STOPPED_BLOCK), 1, "fed to the terminal exactly");
     assert!(matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
 
     ws.restart_session(id).unwrap();
@@ -320,7 +337,7 @@ async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_it
     wait_text(&ws, id, "after-restart").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_close_emits_closed_after_stopped() {
     let env = Env::new();
     let srv = server().await;
@@ -341,7 +358,7 @@ fn today() -> String {
     now().format("%Y-%m-%d").to_string()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_logging_writes_under_the_logs_folder_setting() {
     let env = Env::new();
     let srv = server().await;
@@ -369,7 +386,7 @@ async fn session_logging_writes_under_the_logs_folder_setting() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn logging_is_off_when_either_switch_is_off() {
     let env = Env::new();
     let srv = server().await;
@@ -396,7 +413,7 @@ async fn logging_is_off_when_either_switch_is_off() {
     assert!(!env.logs().exists(), "no log folder may be created");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn save_output_writes_the_whole_buffer() {
     let env = Env::new();
     let srv = server().await;
@@ -426,7 +443,7 @@ async fn save_output_writes_the_whole_buffer() {
     assert!(matches!(ws.save_output(SessionId(9999)).await, Err(WorkspaceError::UnknownSession(_))));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn close_session_emits_closed_and_forgets_the_session() {
     let env = Env::new();
     let srv = server().await;
@@ -456,7 +473,7 @@ async fn close_session_emits_closed_and_forgets_the_session() {
     eventually("the server saw the connection end", || srv.connections_ended() == 1).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scrollback_is_clamped_to_the_dart_bounds() {
     assert_eq!(nexus_core::workspace::clamp_scrollback(10), 500);
     assert_eq!(nexus_core::workspace::clamp_scrollback(1_000), 1_000);
@@ -478,4 +495,112 @@ async fn scrollback_is_clamped_to_the_dart_bounds() {
     ws.terminal(id).unwrap().feed(lines.into_bytes()).await;
     let text = wait_text(&ws, id, "clamp-row-299").await;
     assert!(text.contains("clamp-row-0\n") || text.contains("clamp-row-0\r"), "10 lines would have dropped this");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarting_ignores_the_old_connections_final_status() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "restart", srv.port);
+    let id = ws.open_session(&profile.id, (100, 30)).unwrap();
+    let fed = capture(&ws, id);
+    until(&mut rx, is_connected).await;
+    ws.restart_session(id).unwrap();
+    let seen = until(&mut rx, is_connected).await;
+    assert!(!seen.iter().any(is_stopped), "old status leaked: {seen:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(ws.open_sessions().len(), 1, "the restarted session stays open");
+    assert_eq!(count(&fed.lock().unwrap(), "Session stopped"), 0);
+    while let Ok(e) = rx.try_recv() {
+        assert!(!matches!(e, WorkspaceEvent::Closed { .. }) && !is_stopped(&e), "{e:?}");
+    }
+    wait_text(&ws, id, "READY").await;
+}
+
+async fn logged_workspace(env: &Env, srv: &TestServer) -> (Workspace, UnboundedReceiver<WorkspaceEvent>, SessionId) {
+    let ws = env.start();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "flush", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    (ws, rx, id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_a_session_flushes_the_last_output_to_its_log() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let path = ws.log_path(id).unwrap();
+    ws.terminal(id).unwrap().feed(b"last-bytes-before-close".to_vec()).await;
+    ws.close_session_and_flush(id).await;
+    assert!(std::fs::read_to_string(&path).unwrap().contains("last-bytes-before-close"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_close_logs_the_stopped_block() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| {
+            s.nexus_auto_close_tab_on_disconnect = true;
+            s.logs_folder = env.logs().to_string_lossy().into_owned();
+        })
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "autolog", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    let path = ws.log_path(id).unwrap();
+    srv.close_channel().await;
+    until(&mut rx, |e| matches!(e, WorkspaceEvent::Closed { .. })).await;
+    eventually("the stopped block is logged", || {
+        std::fs::read_to_string(&path).is_ok_and(|t| t.contains("Session stopped") && t.contains("to restart session"))
+    })
+    .await;
+}
+
+#[test]
+fn an_owned_runtime_workspace_opens_a_session_and_flushes_logs_on_drop() {
+    let env = Env::new();
+    let ws = Workspace::start(WorkspaceConfig {
+        paths: env.paths.clone(),
+        prompter: Arc::new(TrustAlways),
+        runtime: None,
+    });
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+        .unwrap();
+    let handle = ws.runtime();
+    let (srv, path) = handle.block_on(async {
+        // The seeded local session: Connecting then Connected.
+        let mut rx = ws.subscribe();
+        let local = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let seen = until(&mut rx, is_connected).await;
+        assert!(matches!(
+            seen.first(),
+            Some(WorkspaceEvent::StateChanged { status: ConnectionStatus::Connecting, .. })
+        ));
+        ws.close_session(local);
+
+        let srv = server().await;
+        let profile = ssh_profile(&ws, "owned", srv.port);
+        let id = open_connected(&ws, &mut rx, &profile).await;
+        ws.terminal(id).unwrap().feed(b"bytes-at-drop".to_vec()).await;
+        (srv, ws.log_path(id).unwrap())
+    });
+    drop(ws);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("bytes-at-drop"));
+    drop(srv);
 }

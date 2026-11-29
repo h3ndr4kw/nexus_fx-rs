@@ -24,7 +24,7 @@ use crate::terminal::{TerminalColors, TextScope, builtin_colors};
 
 /// What the Dart app writes into a tab whose session ended
 /// (`ssh_tab_view.dart`, `_showSessionStoppedPrompt`).
-const STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
+pub const SESSION_STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SessionId(pub u64);
@@ -70,6 +70,8 @@ pub struct SessionInfo {
 pub fn clamp_scrollback(lines: u32) -> u32 {
     lines.clamp(MIN_SCROLLBACK_LINES, MAX_SCROLLBACK_LINES)
 }
+
+const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -118,36 +120,61 @@ impl Inner {
         if folder.trim().is_empty() { self.paths.default_logs_dir() } else { PathBuf::from(folder) }
     }
 
-    /// Closes the connection, the terminal and the log, and forgets the
-    /// session. Emits `Closed` once.
-    fn close(&self, id: SessionId) {
-        let Some(session) = lock(&self.open).remove(&id) else { return };
+    /// Forgets the session, closes its connection and emits `Closed` once.
+    /// The terminal and the log are finished by `finish`.
+    fn detach(&self, id: SessionId) -> Option<Arc<Session>> {
+        let session = lock(&self.open).remove(&id)?;
         session.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(conn) = lock(&session.connection).take() {
             conn.close();
         }
-        session.terminal.shutdown();
-        if let Some(logger) = session.logger.clone() {
-            self.runtime.spawn(async move { logger.close().await });
-        }
         self.emit(WorkspaceEvent::Closed { id });
+        Some(session)
+    }
+}
+
+/// Lets the terminal drain its queued output to the log tap (bounded), shuts
+/// it down and flushes and closes the log (bounded).
+async fn finish(session: Arc<Session>) {
+    let _ = tokio::time::timeout(FINISH_WAIT, session.terminal.text(TextScope::Screen)).await;
+    session.terminal.shutdown();
+    if let Some(logger) = &session.logger {
+        let _ = tokio::time::timeout(FINISH_WAIT, logger.close()).await;
     }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let open = std::mem::take(&mut *lock(&self.open));
-        for session in open.into_values() {
+        let open: Vec<Arc<Session>> = std::mem::take(&mut *lock(&self.open)).into_values().collect();
+        for session in &open {
             if let Some(conn) = lock(&session.connection).take() {
                 conn.close();
             }
-            session.terminal.shutdown();
-            if let Some(logger) = session.logger.clone() {
-                self.runtime.spawn(async move { logger.close().await });
-            }
         }
-        if let Some(runtime) = lock(&self.owned_runtime).take() {
+        let owned = lock(&self.owned_runtime).take();
+        let Some(runtime) = owned else {
+            for session in open {
+                self.runtime.spawn(finish(session));
+            }
+            return;
+        };
+        // The workspace owns its runtime: flush the logs on it, bounded,
+        // from a helper thread (this one may be inside the runtime), then
+        // stop it.
+        let worker = std::thread::Builder::new().name("nexus-workspace-drop".into()).spawn(move || {
+            runtime.block_on(async {
+                let tasks: Vec<_> = open.into_iter().map(|s| tokio::spawn(finish(s))).collect();
+                let _ = tokio::time::timeout(FINISH_WAIT * 2, async {
+                    for task in tasks {
+                        let _ = task.await;
+                    }
+                })
+                .await;
+            });
             runtime.shutdown_background();
+        });
+        if let Ok(worker) = worker {
+            let _ = worker.join();
         }
     }
 }
@@ -313,13 +340,14 @@ impl Workspace {
             }
         });
 
-        // Held while the connection starts so the pump cannot see an empty
-        // cell for a reply the new connection asked for.
+        // Registered before the connection starts, so its first status finds
+        // the session. The cell stays locked while it starts so the reply
+        // pump cannot see it empty for a reply the connection asked for.
+        lock(&inner.open).insert(id, session.clone());
         {
             let mut current = lock(&session.connection);
             *current = Some(launch(inner, &session, &route, &local_shell, (cols, rows)));
         }
-        lock(&inner.open).insert(id, session);
         Ok(id)
     }
 
@@ -337,6 +365,8 @@ impl Workspace {
         };
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
+        // Outdate the old connection first so its final status is ignored.
+        session.generation.fetch_add(1, Ordering::AcqRel);
         let mut current = lock(&session.connection);
         if let Some(old) = current.take() {
             old.close();
@@ -345,8 +375,20 @@ impl Workspace {
         Ok(())
     }
 
+    /// Closes the session and returns at once; the log is flushed in the
+    /// background (use `close_session_and_flush` to wait for it).
     pub fn close_session(&self, id: SessionId) {
-        self.inner.close(id);
+        if let Some(session) = self.inner.detach(id) {
+            self.inner.runtime.spawn(finish(session));
+        }
+    }
+
+    /// Closes the session and waits (bounded) until its queued output is in
+    /// the log and the log file is closed.
+    pub async fn close_session_and_flush(&self, id: SessionId) {
+        if let Some(session) = self.inner.detach(id) {
+            finish(session).await;
+        }
     }
 
     pub fn open_sessions(&self) -> Vec<SessionInfo> {
@@ -461,9 +503,11 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     inner.emit(WorkspaceEvent::StateChanged { id, status: status.clone() });
     if matches!(status, ConnectionStatus::Stopped { .. }) {
         // Dart shows the block and then, with auto-close on, closes the tab.
-        session.terminal.feed(STOPPED_BLOCK.as_bytes().to_vec()).await;
+        session.terminal.feed(SESSION_STOPPED_BLOCK.as_bytes().to_vec()).await;
         if lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect {
-            inner.close(id);
+            if let Some(session) = inner.detach(id) {
+                finish(session).await;
+            }
             return false;
         }
     }
