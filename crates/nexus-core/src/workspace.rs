@@ -189,9 +189,7 @@ impl Workspace {
     /// and known hosts.
     pub fn start(config: WorkspaceConfig) -> Workspace {
         let paths = config.paths;
-        let import = paths
-            .import_from_dart_if_first_run()
-            .unwrap_or(FirstRunImport::NothingToCopy);
+        let import = paths.import_from_dart_if_first_run();
         let (runtime, owned_runtime) = match config.runtime {
             Some(handle) => (handle, None),
             None => {
@@ -204,7 +202,14 @@ impl Workspace {
             }
         };
         let settings = Arc::new(Mutex::new(SettingsStore::load(paths.settings_file())));
-        let sessions = Arc::new(Mutex::new(SessionManager::load(paths.sessions_file())));
+        // While a failed import waits for its retry, loading must not
+        // create the data root (it would end the retry).
+        let sessions_path = paths.sessions_file();
+        let sessions = Arc::new(Mutex::new(if matches!(import, FirstRunImport::Failed(_)) {
+            SessionManager::load_without_seed_write(sessions_path)
+        } else {
+            SessionManager::load(sessions_path)
+        }));
         let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
         let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
         Workspace {
@@ -271,9 +276,7 @@ impl Workspace {
             let s = settings.get();
             (s.nexus_terminal_theme_mode, s.nexus_auto_session_logging, s.local_shell.clone())
         };
-        let colors = builtin_colors(mode)
-            .or_else(|| builtin_colors(TerminalThemeMode::AntigravityDark))
-            .expect("the built-in dark theme exists");
+        let colors = colors_for(mode);
         let (cols, rows) = (size.0.max(1), size.1.max(1));
         let (terminal, replies) = spawn_terminal(TerminalConfig {
             cols,
@@ -381,7 +384,9 @@ impl Workspace {
     /// the log and the log file is closed.
     pub async fn close_session_and_flush(&self, id: SessionId) {
         if let Some(session) = self.inner.detach(id) {
-            finish(session).await;
+            // `finish` needs a tokio timer, so it runs on the workspace's runtime;
+            // awaiting the JoinHandle works from any executor (gpui's included).
+            let _ = self.inner.runtime.spawn(finish(session)).await;
         }
     }
 
@@ -449,11 +454,19 @@ impl Workspace {
         Ok(path)
     }
 
-    /// The terminal palette for the settings' theme mode; `None` while the
-    /// mode follows the app theme.
-    pub fn terminal_colors(&self) -> Option<TerminalColors> {
-        builtin_colors(lock(&self.inner.settings).get().nexus_terminal_theme_mode)
+    /// The terminal palette sessions open with for the settings' theme mode.
+    /// While the mode follows the app theme this is the Antigravity Dark
+    /// palette, until the UI layer supplies an app palette.
+    pub fn terminal_colors(&self) -> TerminalColors {
+        colors_for(lock(&self.inner.settings).get().nexus_terminal_theme_mode)
     }
+}
+
+/// The one palette rule shared by `open_session` and `terminal_colors`.
+fn colors_for(mode: TerminalThemeMode) -> TerminalColors {
+    builtin_colors(mode)
+        .or_else(|| builtin_colors(TerminalThemeMode::AntigravityDark))
+        .expect("the built-in dark theme exists")
 }
 
 /// Swaps the session's connection for the one `start` makes. The old

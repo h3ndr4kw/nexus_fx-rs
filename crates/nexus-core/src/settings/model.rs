@@ -150,7 +150,7 @@ pub const ZOOM_MAX: f64 = 2.0;
 
 /// Every key `_saveSettings` writes, in snake_case and in the same order.
 /// Nested YAML keys are flat fields.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
     pub nexus_only_when_active: bool,
     pub nexus_auto_close_tab_on_disconnect: bool,
@@ -209,6 +209,69 @@ pub struct Settings {
     pub pinned_tools: Vec<String>,
     /// Top-level blocks whose key the Dart app does not know, verbatim, written after the known keys.
     pub unknown_blocks: Vec<String>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("nexus_only_when_active", &self.nexus_only_when_active)
+            .field("nexus_auto_close_tab_on_disconnect", &self.nexus_auto_close_tab_on_disconnect)
+            .field("nexus_auto_session_logging", &self.nexus_auto_session_logging)
+            .field("nexus_cascade_exit", &self.nexus_cascade_exit)
+            .field("nexus_runbook_show_send_progress", &self.nexus_runbook_show_send_progress)
+            .field("nexus_runbook_auto_close", &self.nexus_runbook_auto_close)
+            .field("nexus_runbook_auto_close_delay", &self.nexus_runbook_auto_close_delay)
+            .field("show_nodes_tab", &self.show_nodes_tab)
+            .field("nexus_pulse_style", &self.nexus_pulse_style)
+            .field("nexus_pulse_color", &self.nexus_pulse_color)
+            .field("nexus_tab_style", &self.nexus_tab_style)
+            .field("floating_command_width", &self.floating_command_width)
+            .field("right_sidebar_width", &self.right_sidebar_width)
+            .field("left_sidebar_width", &self.left_sidebar_width)
+            .field("app_theme", &self.app_theme)
+            .field("app_font_size", &self.app_font_size)
+            .field("border_animation_duration", &self.border_animation_duration)
+            .field("remember_me", &self.remember_me)
+            .field("remembered_username", &self.remembered_username)
+            .field("tools_page_view", &self.tools_page_view)
+            .field("gilan_dashboard_url", &self.gilan_dashboard_url)
+            .field("gilan_dashboard_username", &self.gilan_dashboard_username)
+            .field("nodes_page_view_current", &self.nodes_page_view_current)
+            .field("nodes_page_view_enabled", &self.nodes_page_view_enabled)
+            .field("auto_check_updates", &self.auto_check_updates)
+            .field("auto_download_updates", &self.auto_download_updates)
+            .field("transfer_notifications", &self.transfer_notifications)
+            .field("reduce_motion", &self.reduce_motion)
+            .field("show_session_dialog_at_startup", &self.show_session_dialog_at_startup)
+            .field("update_remote_path", &self.update_remote_path)
+            .field("runbook_folder", &self.runbook_folder)
+            .field("local_shell", &self.local_shell)
+            .field("logs_folder", &self.logs_folder)
+            .field("file_explorer_density", &self.file_explorer_density)
+            .field("file_explorer_font_family", &self.file_explorer_font_family)
+            .field("file_explorer_icon_theme", &self.file_explorer_icon_theme)
+            .field("file_explorer_status_bar", &self.file_explorer_status_bar)
+            .field("file_explorer_archive_format", &self.file_explorer_archive_format)
+            .field("file_explorer_sort_key", &self.file_explorer_sort_key)
+            .field("file_explorer_sort_descending", &self.file_explorer_sort_descending)
+            .field("nexus_terminal_font_family", &self.nexus_terminal_font_family)
+            .field("nexus_terminal_font_size", &self.nexus_terminal_font_size)
+            .field("nexus_terminal_line_height", &self.nexus_terminal_line_height)
+            .field("nexus_terminal_theme_mode", &self.nexus_terminal_theme_mode)
+            .field("notebook_heading_font", &self.notebook_heading_font)
+            .field("notebook_heading_size", &self.notebook_heading_size)
+            .field("notebook_text_font", &self.notebook_text_font)
+            .field("notebook_text_size", &self.notebook_text_size)
+            .field("notebook_text_line_height", &self.notebook_text_line_height)
+            .field("notebook_code_font", &self.notebook_code_font)
+            .field("notebook_code_size", &self.notebook_code_size)
+            .field("notebook_max_width", &self.notebook_max_width)
+            .field("notebook_zoom", &self.notebook_zoom)
+            .field("notebook_render_markdown", &self.notebook_render_markdown)
+            .field("pinned_tools", &self.pinned_tools)
+            .field("unknown_blocks", &format_args!("<{} block(s) redacted>", self.unknown_blocks.len()))
+            .finish()
+    }
 }
 
 impl Default for Settings {

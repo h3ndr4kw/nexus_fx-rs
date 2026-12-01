@@ -332,6 +332,13 @@ fn unknown_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
+/// True for characters that cannot appear raw in a YAML scalar: C0 and C1
+/// controls (tab excepted, it is legal), DEL, and the Unicode line and
+/// paragraph separators.
+fn needs_escape(c: char) -> bool {
+    c != '\t' && (c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+}
+
 fn dq(v: &str) -> String {
     let mut out = String::from("\"");
     for c in v.chars() {
@@ -341,6 +348,14 @@ fn dq(v: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if needs_escape(c) => {
+                let n = c as u32;
+                if n <= 0xFF {
+                    out.push_str(&format!("\\x{n:02X}"));
+                } else {
+                    out.push_str(&format!("\\u{n:04X}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -348,7 +363,14 @@ fn dq(v: &str) -> String {
     out
 }
 
+/// Dart's single-quoted form for paths. A single-quoted scalar cannot carry
+/// control characters (there is no escape), so a value that has one is
+/// written double-quoted instead, which keeps it exact; normal paths stay
+/// single-quoted like Dart writes them.
 fn sq(v: &str) -> String {
+    if v.chars().any(needs_escape) {
+        return dq(v);
+    }
     format!("'{}'", v.replace('\'', "''"))
 }
 
@@ -479,6 +501,42 @@ mod tests {
         let out = render_settings(&s);
         assert!(out.contains("logs_folder: 'D:\\it''s\\logs'\n"));
         assert_eq!(parse_settings(&out).unwrap().logs_folder, r"D:\it's\logs");
+    }
+
+    #[test]
+    fn control_characters_round_trip_in_double_quoted_values() {
+        let nasty = "a\u{1}b\u{1b}[31mc\u{7f}d\u{0}e\u{85}f\u{2028}g\u{2029}h\u{8}\u{c}\"\\'";
+        let mut s = Settings::default();
+        s.remembered_username = nasty.into();
+        s.gilan_dashboard_url = nasty.into();
+        let out = render_settings(&s);
+        for c in out.chars().filter(|c| *c != '\n') {
+            assert!(!c.is_control() && c != '\u{2028}' && c != '\u{2029}', "raw control char {c:?} in\n{out}");
+        }
+        let back = parse_settings(&out).expect("the rendered file must parse");
+        assert_eq!(back.remembered_username, nasty);
+        assert_eq!(back.gilan_dashboard_url, nasty);
+    }
+
+    #[test]
+    fn control_characters_in_single_quoted_path_fields_fall_back_to_double_quotes() {
+        let nasty = "D:\\it's\u{1}\u{1b}\u{7f}logs";
+        let mut s = Settings::default();
+        s.logs_folder = nasty.into();
+        s.runbook_folder = nasty.into();
+        s.local_shell = nasty.into();
+        let out = render_settings(&s);
+        assert!(!out.contains("logs_folder: '"), "{out}");
+        for c in out.chars().filter(|c| *c != '\n') {
+            assert!(!c.is_control(), "raw control char {c:?} in\n{out}");
+        }
+        let back = parse_settings(&out).expect("the rendered file must parse");
+        assert_eq!((back.logs_folder.as_str(), back.runbook_folder.as_str()), (nasty, nasty));
+        assert_eq!(back.local_shell, nasty);
+        // A normal path keeps Dart's single quotes.
+        let mut s = Settings::default();
+        s.logs_folder = r"D:\logs".into();
+        assert!(render_settings(&s).contains("logs_folder: 'D:\\logs'\n"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod connection;
 pub mod fsio;
 pub mod known_hosts;
 pub mod paths;
+pub mod redact;
 pub mod runbook;
 pub mod session_log;
 pub mod sessions;

@@ -14,7 +14,7 @@ pub enum ExplorerTargetType {
     CustomSsh,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplorerNodeTarget {
     pub is_local: bool,
@@ -29,6 +29,25 @@ pub struct ExplorerNodeTarget {
     pub jump_username: Option<String>,
     pub jump_password: Option<String>,
     pub session_id: Option<String>,
+}
+
+impl std::fmt::Debug for ExplorerNodeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExplorerNodeTarget")
+            .field("is_local", &self.is_local)
+            .field("target_type", &self.target_type)
+            .field("label", &self.label)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &crate::redact::Secret(&self.password))
+            .field("jump_host", &self.jump_host)
+            .field("jump_port", &self.jump_port)
+            .field("jump_username", &self.jump_username)
+            .field("jump_password", &crate::redact::SecretOpt(&self.jump_password))
+            .field("session_id", &self.session_id)
+            .finish()
+    }
 }
 
 impl ExplorerNodeTarget {

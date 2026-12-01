@@ -22,9 +22,11 @@ use super::theme::TerminalColors;
 
 /// Cell size assumed until the first `resize` (the mouse encoder needs one).
 const DEFAULT_CELL_PX: (u32, u32) = (8, 16);
-/// ghostty limits scrollback in bytes as well as lines; give the byte limit
-/// enough room that the line limit is the one that applies.
-const BYTES_PER_SCROLLBACK_LINE: usize = 1024;
+/// `Options::max_scrollback` is a byte limit that applies alongside the line
+/// limit (whichever is hit first wins). It is only the creation value; the
+/// byte limit is removed right after so the configured line count is the
+/// only cap, whatever the window width.
+const INITIAL_SCROLLBACK_BYTES: usize = 1 << 20;
 
 pub(super) struct GhosttyEngine {
     term: Terminal,
@@ -46,10 +48,13 @@ impl GhosttyEngine {
         let mut term = Terminal::new(Options {
             cols: cols.max(1),
             rows: rows.max(1),
-            max_scrollback: lines.saturating_mul(BYTES_PER_SCROLLBACK_LINE).max(1 << 20),
+            max_scrollback: INITIAL_SCROLLBACK_BYTES,
         })
         .expect("libghostty-vt could not create a terminal");
-        let _ = term.set_scrollback_max_lines(Some(lines));
+        // ghostty prunes whole pages, so the retained count can land below the
+        // limit; ask for a margin so at least `lines` rows survive.
+        let _ = term.set_scrollback_max_bytes(None);
+        let _ = term.set_scrollback_max_lines(Some(lines + lines / 4 + 128));
         let _ = term.resize(cols.max(1), rows.max(1), DEFAULT_CELL_PX.0, DEFAULT_CELL_PX.1);
         let base_palette = term
             .default_color_palette()

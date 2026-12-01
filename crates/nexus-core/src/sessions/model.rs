@@ -52,7 +52,7 @@ pub struct SessionFolder {
 
 /// Every field of the Dart `SessionProfile`, in `toJson` order. Passwords are
 /// held in plain text in memory and encrypted only when rendered.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SessionProfile {
     pub id: String,
     pub parent_id: Option<String>,
@@ -88,6 +88,47 @@ pub struct SessionProfile {
     pub scrollback_lines: u32,
     pub enable_session_logging: bool,
     pub modified_at: NaiveDateTime,
+}
+
+impl std::fmt::Debug for SessionProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionProfile")
+            .field("id", &self.id)
+            .field("parent_id", &self.parent_id)
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("fallback_host", &self.fallback_host)
+            .field("ssh_macs", &self.ssh_macs)
+            .field("custom_ssh_options", &self.custom_ssh_options)
+            .field("description", &self.description)
+            .field("web_enabled", &self.web_enabled)
+            .field("web_url", &self.web_url)
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("reconnect_interval_sec", &self.reconnect_interval_sec)
+            .field("reconnect_limit_min", &self.reconnect_limit_min)
+            .field("username", &self.username)
+            .field("auth_method", &self.auth_method)
+            .field("password", &crate::redact::Secret(&self.password))
+            .field("private_key_path", &self.private_key_path)
+            .field("private_key_passphrase", &crate::redact::SecretOpt(&self.private_key_passphrase))
+            .field("login_script", &self.login_script)
+            .field("jump_host_mode", &self.jump_host_mode)
+            .field("jump_session_id", &self.jump_session_id)
+            .field("custom_jump_host", &self.custom_jump_host)
+            .field("custom_jump_port", &self.custom_jump_port)
+            .field("custom_jump_fallback_host", &self.custom_jump_fallback_host)
+            .field("custom_jump_username", &self.custom_jump_username)
+            .field("custom_jump_password", &crate::redact::SecretOpt(&self.custom_jump_password))
+            .field("tunnel_mode", &self.tunnel_mode)
+            .field("custom_theme_name", &self.custom_theme_name)
+            .field("custom_font_size", &self.custom_font_size)
+            .field("scrollback_lines", &self.scrollback_lines)
+            .field("enable_session_logging", &self.enable_session_logging)
+            .field("modified_at", &self.modified_at)
+            .finish()
+    }
 }
 
 impl SessionProfile {

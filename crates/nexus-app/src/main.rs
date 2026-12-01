@@ -69,7 +69,7 @@ fn terminal_font_family(choice: TerminalFontFamily, installed: &[String]) -> Str
 impl TerminalView {
     fn new(workspace: Workspace, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let terminal = workspace.terminal(id).expect("the session was just opened");
-        let colors = workspace.terminal_colors().expect("built-in colours");
+        let colors = workspace.terminal_colors();
         let (family_choice, font_size, line_height) = {
             let settings = workspace.settings();
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -238,7 +238,13 @@ fn main() {
     let id = match workspace.open_session(LOCAL_SESSION, (100, 30)) {
         Ok(id) => id,
         Err(e) => {
-            eprintln!("could not open the local session: {e}");
+            // A corrupt sessions.json leaves no profile to open; the load
+            // error is the real cause.
+            let load_error = workspace.sessions().lock().unwrap_or_else(|p| p.into_inner()).load_error().map(str::to_owned);
+            match load_error {
+                Some(cause) => eprintln!("could not load the session profiles: {cause}"),
+                None => eprintln!("could not open the local session: {e}"),
+            }
             std::process::exit(1);
         }
     };

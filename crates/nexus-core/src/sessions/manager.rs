@@ -22,13 +22,13 @@ pub enum ItemRef {
     Folder(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PrivateKeyRef {
     pub path: String,
     pub passphrase: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ResolvedRoute {
     pub target: SessionProfile,
     pub jump_host: Option<String>,
@@ -37,6 +37,29 @@ pub struct ResolvedRoute {
     pub jump_username: Option<String>,
     pub jump_password: Option<String>,
     pub jump_private_key: Option<PrivateKeyRef>,
+}
+
+impl std::fmt::Debug for PrivateKeyRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateKeyRef")
+            .field("path", &self.path)
+            .field("passphrase", &crate::redact::SecretOpt(&self.passphrase))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ResolvedRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedRoute")
+            .field("target", &self.target)
+            .field("jump_host", &self.jump_host)
+            .field("jump_port", &self.jump_port)
+            .field("jump_fallback_host", &self.jump_fallback_host)
+            .field("jump_username", &self.jump_username)
+            .field("jump_password", &crate::redact::SecretOpt(&self.jump_password))
+            .field("jump_private_key", &self.jump_private_key)
+            .finish()
+    }
 }
 
 impl ResolvedRoute {
@@ -100,6 +123,18 @@ impl SessionManager {
     /// saved. A file that cannot be read or parsed is left untouched and the
     /// manager turns read-only (`load_error`).
     pub fn load(path: PathBuf) -> SessionManager {
+        Self::load_inner(path, true)
+    }
+
+    /// Like `load`, but a missing or empty file is seeded with the local
+    /// session in memory only; nothing is written (and so no data folder is
+    /// created) until the first real change. Used while a failed first-run
+    /// import is waiting to be retried.
+    pub fn load_without_seed_write(path: PathBuf) -> SessionManager {
+        Self::load_inner(path, false)
+    }
+
+    fn load_inner(path: PathBuf, write_seed: bool) -> SessionManager {
         let mut m = SessionManager {
             path,
             folders: Vec::new(),
@@ -111,7 +146,7 @@ impl SessionManager {
         match std::fs::read_to_string(&m.path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 m.sessions.push(local_session());
-                m.seed_save();
+                m.seed(write_seed);
             }
             Err(e) => m.load_error = Some(e.to_string()),
             Ok(text) => match parse_sessions(&text) {
@@ -122,12 +157,20 @@ impl SessionManager {
                     m.sessions = file.sessions;
                     if m.sessions.is_empty() {
                         m.sessions.push(local_session());
-                        m.seed_save();
+                        m.seed(write_seed);
                     }
                 }
             },
         }
         m
+    }
+
+    fn seed(&mut self, write: bool) {
+        if write {
+            self.seed_save();
+        } else {
+            self.saved = self.snapshot();
+        }
     }
 
     /// A failed seed save leaves the file as it was, so stay read-only.

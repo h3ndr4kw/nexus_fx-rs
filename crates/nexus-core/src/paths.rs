@@ -14,6 +14,9 @@ pub enum FirstRunImport {
     AlreadyInitialised,
     CopiedFromDart(Vec<PathBuf>),
     NothingToCopy,
+    /// The import could not finish; no data root was left behind, so the
+    /// next start retries. Holds the reason.
+    Failed(String),
 }
 
 impl AppPaths {
@@ -72,32 +75,54 @@ impl AppPaths {
     }
 
     /// Runs only when the data root does not exist yet. Copies the Dart app's
-    /// data files (read-only on the Dart side) into the new root.
-    pub fn import_from_dart_if_first_run(&self) -> std::io::Result<FirstRunImport> {
+    /// data files (read-only on the Dart side) into a temporary sibling folder
+    /// and renames it to the data root only after every copy succeeded. On
+    /// any failure the temporary folder is removed and no root exists, so the
+    /// next start retries and `AlreadyInitialised` is never a half import.
+    pub fn import_from_dart_if_first_run(&self) -> FirstRunImport {
+        match self.import_inner() {
+            Ok(outcome) => outcome,
+            Err(e) => FirstRunImport::Failed(e.to_string()),
+        }
+    }
+
+    fn import_inner(&self) -> std::io::Result<FirstRunImport> {
         let root = self.data_root();
         if root.exists() {
             return Ok(FirstRunImport::AlreadyInitialised);
         }
-        fs::create_dir_all(&root)?;
-
         let dart = self.dart_data_root();
         if !dart.is_dir() {
+            fs::create_dir_all(&root)?;
             return Ok(FirstRunImport::NothingToCopy);
         }
-        let pairs = [
-            (dart.join("sessions.json"), self.sessions_file()),
-            (dart.join("known_hosts.json"), self.known_hosts_file()),
-            (dart.join("snippets.json"), self.snippets_file()),
-            (dart.join("config").join("settings.yaml"), self.settings_file()),
-        ];
+
+        let staging = self.home.join(format!(".nexus_fx-rs.importing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&staging);
+        let result = self.copy_into(&dart, &staging, &root);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        result
+    }
+
+    fn copy_into(&self, dart: &Path, staging: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
+        let relative: [&[&str]; 4] =
+            [&["sessions.json"], &["known_hosts.json"], &["snippets.json"], &["config", "settings.yaml"]];
+        fs::create_dir_all(staging)?;
         let mut copied = Vec::new();
-        for (from, to) in pairs {
-            if !from.is_file() {
+        for parts in relative {
+            let from: PathBuf = parts.iter().fold(dart.to_path_buf(), |p, part| p.join(part));
+            // A source that exists but is not a readable file is an error,
+            // not something to skip.
+            if !from.exists() {
                 continue;
             }
+            let to: PathBuf = parts.iter().fold(staging.to_path_buf(), |p, part| p.join(part));
             crate::fsio::write_atomic(&to, &fs::read(&from)?)?;
-            copied.push(to);
+            copied.push(parts.iter().fold(root.to_path_buf(), |p, part| p.join(part)));
         }
+        fs::rename(staging, root)?;
         if copied.is_empty() {
             Ok(FirstRunImport::NothingToCopy)
         } else {
@@ -147,7 +172,7 @@ mod tests {
     fn first_run_copies_the_four_dart_files_and_leaves_dart_untouched() {
         let (_dir, p) = temp_paths();
         let sources = seed_dart(&p);
-        let FirstRunImport::CopiedFromDart(copied) = p.import_from_dart_if_first_run().unwrap() else {
+        let FirstRunImport::CopiedFromDart(copied) = p.import_from_dart_if_first_run() else {
             panic!("expected CopiedFromDart");
         };
         assert_eq!(copied.len(), 4);
@@ -163,10 +188,10 @@ mod tests {
     fn second_run_does_not_copy_again() {
         let (_dir, p) = temp_paths();
         seed_dart(&p);
-        p.import_from_dart_if_first_run().unwrap();
+        p.import_from_dart_if_first_run();
         fs::write(p.dart_data_root().join("sessions.json"), b"changed").unwrap();
         assert!(matches!(
-            p.import_from_dart_if_first_run().unwrap(),
+            p.import_from_dart_if_first_run(),
             FirstRunImport::AlreadyInitialised
         ));
         assert_eq!(fs::read(p.sessions_file()).unwrap(), b"[1]");
@@ -175,7 +200,40 @@ mod tests {
     #[test]
     fn first_run_without_a_dart_folder_creates_the_root_only() {
         let (_dir, p) = temp_paths();
-        assert!(matches!(p.import_from_dart_if_first_run().unwrap(), FirstRunImport::NothingToCopy));
+        assert!(matches!(p.import_from_dart_if_first_run(), FirstRunImport::NothingToCopy));
         assert!(p.data_root().is_dir());
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_root_and_the_next_run_retries() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        // The last source cannot be read as a file: copying it fails after
+        // the earlier files were already copied.
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        fs::remove_file(&settings).unwrap();
+        fs::create_dir(&settings).unwrap();
+
+        let outcome = p.import_from_dart_if_first_run();
+        assert!(matches!(outcome, FirstRunImport::Failed(_)), "{outcome:?}");
+        assert!(!p.data_root().exists(), "a failed import must not leave a data root");
+        let leftovers: Vec<_> = fs::read_dir(p.home())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".nexus_fx-rs"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp folder left behind: {leftovers:?}");
+
+        // The cause goes away: the next call imports everything.
+        fs::remove_dir(&settings).unwrap();
+        fs::write(&settings, b"a: 1
+").unwrap();
+        let FirstRunImport::CopiedFromDart(copied) = p.import_from_dart_if_first_run() else {
+            panic!("expected CopiedFromDart on the retry");
+        };
+        assert_eq!(copied.len(), 4);
+        assert_eq!(fs::read(p.settings_file()).unwrap(), b"a: 1
+");
+        assert_eq!(fs::read(p.sessions_file()).unwrap(), b"[1]");
     }
 }

@@ -178,6 +178,86 @@ async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folde
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_import_is_reported_leaves_no_root_and_is_retried_next_start() {
+    let env = Env::new();
+    let dart = env.paths.dart_data_root();
+    std::fs::create_dir_all(dart.join("config")).unwrap();
+    std::fs::write(dart.join("sessions.json"), b"{\"version\":1,\"folders\":[],\"sessions\":[]}").unwrap();
+    // Unreadable as a file: the copy fails.
+    std::fs::create_dir(dart.join("config").join("settings.yaml")).unwrap();
+
+    let ws = env.start();
+    assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)), "{:?}", ws.first_run_import());
+    // The app still starts with the local profile, but must not have created
+    // the data root, or the next start would never retry.
+    assert!(ws.sessions().lock().unwrap().session("sess_local_default").is_some());
+    assert!(!env.paths.data_root().exists(), "a failed import must leave no data root");
+    drop(ws);
+
+    std::fs::remove_dir(dart.join("config").join("settings.yaml")).unwrap();
+    std::fs::write(dart.join("config").join("settings.yaml"), b"a: 1
+").unwrap();
+    let ws = env.start();
+    assert!(matches!(ws.first_run_import(), FirstRunImport::CopiedFromDart(_)), "{:?}", ws.first_run_import());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn follow_app_theme_falls_back_to_antigravity_dark_for_the_terminal_colours() {
+    use nexus_core::settings::TerminalThemeMode;
+    use nexus_core::terminal::builtin_colors;
+    let env = Env::new();
+    let ws = env.start();
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.nexus_terminal_theme_mode = TerminalThemeMode::FollowAppTheme)
+        .unwrap();
+    let dark = builtin_colors(TerminalThemeMode::AntigravityDark).unwrap();
+    assert_eq!(ws.terminal_colors(), dark);
+    // The session opens with the same fallback.
+    let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+    ws.close_session_and_flush(id).await;
+}
+
+/// Polls `future` on the calling thread with no tokio context at all, like a
+/// foreign executor (gpui's) would.
+fn block_on_foreign<F: std::future::Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
+    }
+}
+
+#[test]
+fn async_methods_work_from_a_non_tokio_executor() {
+    let env = Env::new();
+    // runtime: None, so the workspace owns its runtime, as in the app.
+    let ws = Workspace::start(WorkspaceConfig {
+        paths: env.paths.clone(),
+        prompter: Arc::new(TrustAlways),
+        runtime: None,
+    });
+    let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+    block_on_foreign(async {
+        let _ = ws.read_text(id, TextScope::Screen).await;
+        ws.save_output(id).await.unwrap();
+        ws.close_session_and_flush(id).await;
+    });
+    assert!(ws.open_sessions().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_the_seeded_local_session_runs_a_command() {
     let env = Env::new();
     let ws = env.start();

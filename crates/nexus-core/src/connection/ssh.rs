@@ -37,11 +37,25 @@ const CLOSE_COURTESY: &[u8] = b"\x03\rexit\r\n";
 /// Keyboard-interactive rounds before giving up.
 const MAX_KBD_ROUNDS: usize = 8;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SshAuth {
     Password(String),
     /// Key first; `password` (when not empty) is tried if the key is refused.
     Key { path: String, passphrase: Option<String>, password: String },
+}
+
+impl std::fmt::Debug for SshAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SshAuth::Password(p) => f.debug_tuple("Password").field(&crate::redact::Secret(p)).finish(),
+            SshAuth::Key { path, passphrase, password } => f
+                .debug_struct("Key")
+                .field("path", path)
+                .field("passphrase", &crate::redact::SecretOpt(passphrase))
+                .field("password", &crate::redact::Secret(password))
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

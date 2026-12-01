@@ -206,6 +206,17 @@ mod tests {
     }
 
     #[test]
+    fn scrollback_line_limit_holds_in_a_wide_window() {
+        let mut e = new_engine(300, 5, 1000, &builtin_colors(TerminalThemeMode::AntigravityDark).unwrap());
+        let full = "x".repeat(300);
+        for _ in 0..3000 {
+            e.write(format!("{full}\r\n").as_bytes());
+        }
+        let total = e.frame().scrollbar.total_rows;
+        assert!(total >= 1000 && total < 3000, "total rows {total}");
+    }
+
+    #[test]
     fn selection_range_word_and_all() {
         let mut e = engine(40, 5);
         e.write(b"alpha beta gamma\r\nsecond line");
