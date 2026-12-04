@@ -46,7 +46,7 @@ const SSH_ORANGE: Rgba8 = Rgba8::hex(0xFF7043);
 /// What the dialog asks the rest of the app to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionsEvent {
-    /// Open a tab for this session (`onConnectSessions`; handled from Task 18).
+    /// Open a tab for this session (`onConnectSessions`).
     Connect(String),
 }
 
@@ -224,6 +224,17 @@ impl SessionsDialog {
     /// to 1020 x 660; the list has the keyboard.
     pub fn open_for(workspace: &Workspace, window: &mut Window, cx: &mut App) {
         let content = cx.new(|cx| SessionsDialog::new(workspace, window, cx));
+        // `onConnectSessions`: the root opens the tab on the Nexus page.
+        let handle = window.window_handle();
+        cx.subscribe(&content, move |_, event: &SessionsEvent, cx| {
+            let SessionsEvent::Connect(id) = event.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(Some(root)) = window.root::<Root>() {
+                    root.update(cx, |root, cx| root.connect_profile(&id, cx));
+                }
+            });
+        })
+        .detach();
         let focus = content.read(cx).focus.clone();
         let dialog = cx.new(|cx| {
             DraggableDialog::new("Sessions", content, window, cx)
@@ -308,8 +319,7 @@ impl SessionsDialog {
             ListCommand::None => {}
             ListCommand::Select(i) => self.scroll.scroll_to_item(i),
             ListCommand::Open(_) | ListCommand::Up => self.scroll_to_selected(),
-            // TODO(Task 18): emit SessionsEvent::Connect and close the dialog.
-            ListCommand::Connect(_) => {}
+            ListCommand::Connect(id) => self.connect(id, window, cx),
             ListCommand::NewSession => self.new_session(None, window, cx),
             ListCommand::Properties => self.edit_properties(window, cx),
             ListCommand::NewFolder => self.new_folder(None, window, cx),
@@ -392,25 +402,30 @@ impl SessionsDialog {
         cx.notify();
     }
 
+    /// Connect (footer button, Enter, double-click, menu): hand the session
+    /// to the app and close the dialog (`onConnectSessions`, `onCloseDialog`).
+    fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(SessionsEvent::Connect(id));
+        close_modal(window, cx);
+    }
+
     /// After the Properties dialog saved: show and select the session, and
     /// on Connect hand it to the app (`result.connectNow`).
-    fn after_save(&mut self, id: String, connect: bool, cx: &mut Context<Self>) {
+    fn after_save(&mut self, id: String, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.sessions.clone();
         self.list.select_row(&Row::Session(id.clone()), &lock(&sessions));
         self.list.refresh(&lock(&sessions));
         self.scroll_to_selected();
         if connect {
-            // TODO(Task 18): also close this dialog (`onCloseDialog`) once
-            // Connect opens a tab.
-            cx.emit(SessionsEvent::Connect(id));
+            self.connect(id, window, cx);
         }
         cx.notify();
     }
 
     fn properties_saved(&self, cx: &mut Context<Self>) -> impl Fn(SessionProfile, bool, &mut Window, &mut App) + 'static {
         let this = cx.entity().downgrade();
-        move |profile, connect, _, cx| {
-            let _ = this.update(cx, |d, cx| d.after_save(profile.id, connect, cx));
+        move |profile, connect, window, cx| {
+            let _ = this.update(cx, |d, cx| d.after_save(profile.id, connect, window, cx));
         }
     }
 
@@ -549,8 +564,12 @@ impl SessionsDialog {
             match row {
                 Row::Parent => self.list.go_up(&m),
                 Row::Folder(id) => self.list.open_folder(Some(id.clone()), &m),
-                // TODO(Task 18): emit SessionsEvent::Connect and close the dialog.
-                Row::Session(_) => {}
+                Row::Session(id) => {
+                    let id = id.clone();
+                    drop(m);
+                    self.connect(id, window, cx);
+                    return;
+                }
             }
         } else {
             self.list.select_row(row, &m);
@@ -591,6 +610,12 @@ impl SessionsDialog {
                 if let Some(id) = folder {
                     let sessions = self.sessions.clone();
                     self.list.open_folder(Some(id), &lock(&sessions));
+                }
+            }
+            MenuEntryKind::Connect => {
+                if let Some(Row::Session(id)) = row {
+                    self.connect(id.clone(), window, cx);
+                    return;
                 }
             }
             MenuEntryKind::NewSession => self.new_session(None, window, cx),
@@ -1049,7 +1074,7 @@ impl SessionsDialog {
         }
     }
 
-    fn render_footer(&self, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_footer(&self, selected_session: Option<String>, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let checked = self.show_at_startup;
         let check = div()
             .size(px(16.0))
@@ -1087,8 +1112,27 @@ impl SessionsDialog {
                     .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
             )
             .child(div().flex_1())
-            // TODO(Task 18): the Connect button (primary, 24 x 10 padding,
-            // enabled with a session selected) and an 8 px gap go here.
+            // `ElevatedButton` Connect: accent fill, white label, 24 x 10
+            // padding; Material's disabled look without a selected session.
+            .child({
+                let button = div()
+                    .id("sessions-connect")
+                    .mr(px(8.0))
+                    .px(px(24.0))
+                    .py(px(10.0))
+                    .rounded(px(4.0))
+                    .text_size(px(12.0));
+                match selected_session {
+                    Some(id) => button
+                        .bg(p.primary.hsla())
+                        .text_color(gpui::white())
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.connect(id.clone(), window, cx))),
+                    None => button.bg(p.text.with_alpha(0.12).hsla()).text_color(p.text.with_alpha(0.38).hsla()),
+                }
+                .child("Connect")
+            })
             .child(
                 div()
                     .id("sessions-close")
@@ -1123,7 +1167,11 @@ impl Render for SessionsDialog {
         let row_elements: Vec<AnyElement> =
             rows.iter().enumerate().map(|(i, row)| self.render_row(i, row, selected == Some(i), &m, p, cx)).collect();
         drop(m);
-        let footer = self.render_footer(p, cx);
+        let selected_session = match &selected_row {
+            Some(Row::Session(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let footer = self.render_footer(selected_session, p, cx);
 
         div()
             .id("sessions-dialog")

@@ -1,0 +1,899 @@
+//! The Nexus page: the tab strip over one or two panes of session tabs
+//! (`nexus_screen.dart`, `nexus_screen_view.dart`, `nexus_screen_tabs.dart`,
+//! `nexus_screen_tab_strip.dart`, commit 313ba7f).
+//!
+//! Every tab owns a workspace session: closing a tab closes its session.
+//! The terminal view arrives in Task 19; until then a tab's body is one
+//! centred line.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    WeakEntity, div, prelude::FluentBuilder, px, svg,
+};
+use nexus_core::settings::TabStyle;
+use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
+
+use crate::assets::IconName;
+use crate::nexus::tab_strip::{
+    DOT_GAP, DOT_SIZE, STRIP_HEIGHT, close_all_look, list_pad_left, status_dot_color, tab_metrics,
+};
+use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
+use crate::palette::items::{PaletteEntry, palette_entries};
+use crate::palette::view::CommandPalette;
+use crate::shell::title_bar::dart_tooltip;
+use crate::shell::toast::ToastKind;
+use crate::theme::Theme;
+use crate::theme::palette::{AppPalette, Rgba8};
+use crate::widgets::confirm::confirm;
+use crate::widgets::menu::{MenuItem, show_popup_menu};
+
+/// The grid a session opens with; the terminal view (Task 19) resizes it.
+const OPEN_GRID: (u16, u16) = (80, 24);
+
+/// What the page asks the root to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NexusEvent {
+    Toast(SharedString, ToastKind, Duration),
+}
+
+pub struct NexusView {
+    workspace: Workspace,
+    tabs: Tabs,
+    /// Key focus of the page; Alt+H puts it here until the terminal view
+    /// (Task 19) takes it.
+    focus: FocusHandle,
+    /// The tab under the pointer (pill shows its close button).
+    hovered: Option<SessionId>,
+    _events: Task<()>,
+}
+
+impl EventEmitter<NexusEvent> for NexusView {}
+
+impl NexusView {
+    pub fn new(workspace: Workspace, cx: &mut Context<Self>) -> Self {
+        let mut events = workspace.subscribe();
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                let alive = this.update(cx, |view, cx| view.on_workspace_event(event, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        NexusView { workspace, tabs: Tabs::default(), focus: cx.focus_handle(), hovered: None, _events: task }
+    }
+
+    #[cfg(test)]
+    pub fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    fn on_workspace_event(&mut self, event: WorkspaceEvent, cx: &mut Context<Self>) {
+        match event {
+            WorkspaceEvent::StateChanged { id, .. } if self.tabs.position(id).is_some() => cx.notify(),
+            // Closed by the workspace (auto-close on disconnect): drop the tab;
+            // its session is gone already.
+            WorkspaceEvent::Closed { id } => {
+                if let Some((pane, index)) = self.tabs.position(id) {
+                    self.tabs.close(pane, index);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `connectSessionProfile`: a new tab at the end of the left pane.
+    pub fn open_profile(&mut self, profile_id: &str, cx: &mut Context<Self>) -> Option<SessionId> {
+        self.open_profile_in(profile_id, Pane::Left, cx)
+    }
+
+    /// `connectSessionProfile(toRightPane:)`: a new tab at the end of `pane`.
+    pub fn open_profile_in(&mut self, profile_id: &str, pane: Pane, cx: &mut Context<Self>) -> Option<SessionId> {
+        let title = {
+            let sessions = self.workspace.sessions();
+            let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions.session(profile_id).map(|s| s.name.clone())
+        };
+        let Some(title) = title else {
+            self.toast(format!("Session not found: {profile_id}"), cx);
+            return None;
+        };
+        let at = self.tabs.tabs(pane).len();
+        self.open_tab(profile_id, title, pane, at, cx)
+    }
+
+    fn open_tab(&mut self, profile_id: &str, title: String, pane: Pane, at: usize, cx: &mut Context<Self>) -> Option<SessionId> {
+        match self.workspace.open_session(profile_id, OPEN_GRID) {
+            Ok(session) => {
+                self.tabs.open_at(pane, at, Tab { session, profile_id: profile_id.to_string(), title });
+                cx.notify();
+                Some(session)
+            }
+            Err(e) => {
+                self.toast(format!("Could not open {title}: {e}"), cx);
+                None
+            }
+        }
+    }
+
+    fn toast(&self, text: String, cx: &mut Context<Self>) {
+        cx.emit(NexusEvent::Toast(text.into(), ToastKind::Error, Duration::from_secs(4)));
+    }
+
+    /// `_duplicateTab`: same target, titled `<base> #N`, placed after the
+    /// last lower-numbered duplicate in the same pane.
+    pub fn duplicate(&mut self, session: SessionId, cx: &mut Context<Self>) -> Option<SessionId> {
+        let (pane, index) = self.tabs.position(session)?;
+        let source = self.tabs.tabs(pane)[index].clone();
+        let title = self.tabs.duplicate_title(&source.title);
+        let labels: Vec<&str> = self.tabs.tabs(pane).iter().map(|t| t.title.as_str()).collect();
+        let at = duplicate_insert_index(&labels, &title, index + 1);
+        self.open_tab(&source.profile_id, title, pane, at, cx)
+    }
+
+    /// `_closeTab`: the tab and its session.
+    pub fn close_tab(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if let Some((pane, index)) = self.tabs.position(session)
+            && let Some(tab) = self.tabs.close(pane, index)
+        {
+            self.workspace.close_session(tab.session);
+            cx.notify();
+        }
+    }
+
+    /// `_closeActiveTab` (Ctrl+W).
+    pub fn close_active(&mut self, cx: &mut Context<Self>) {
+        let pane = self.tabs.effective_pane();
+        let target = match self.tabs.active(pane) {
+            Some(i) => self.tabs.tabs(pane).get(i),
+            // Dart falls back to the right pane's active tab.
+            None => self.tabs.active(Pane::Right).and_then(|i| self.tabs.right().get(i)),
+        };
+        if let Some(session) = target.map(|t| t.session) {
+            self.close_tab(session, cx);
+        }
+    }
+
+    /// `_closeOtherTabs`.
+    pub fn close_others(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if let Some((pane, index)) = self.tabs.position(session) {
+            for tab in self.tabs.close_others(pane, index) {
+                self.workspace.close_session(tab.session);
+            }
+            cx.notify();
+        }
+    }
+
+    /// `_closeAllTabs`.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        for tab in self.tabs.close_all() {
+            self.workspace.close_session(tab.session);
+        }
+        cx.notify();
+    }
+
+    /// `_confirmAndCloseAll`: the Close All button and the menu entry.
+    pub fn confirm_close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.tabs.left().len() + self.tabs.right().len();
+        if total == 0 {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            confirm(
+                window,
+                cx,
+                "Close All Tabs",
+                format!("Are you sure you want to close all {total} active SSH connections?"),
+                "Close All",
+                true,
+                move |_, cx| {
+                    let _ = this.update(cx, |view, cx| view.close_all(cx));
+                },
+            );
+        });
+    }
+
+    /// `_toggleSplitView`: off merges the right tabs into the left pane.
+    pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        let on = !self.tabs.is_split();
+        self.tabs.set_split(on);
+        cx.notify();
+    }
+
+    pub fn next_tab(&mut self, cx: &mut Context<Self>) {
+        self.tabs.next();
+        cx.notify();
+    }
+
+    pub fn prev_tab(&mut self, cx: &mut Context<Self>) {
+        self.tabs.prev();
+        cx.notify();
+    }
+
+    pub fn select_number(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.tabs.select_number(n);
+        cx.notify();
+    }
+
+    /// Alt+H (`_focusActiveTerminal`).
+    pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn select(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((pane, index)) = self.tabs.position(session) {
+            self.tabs.select(pane, index);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Tab press: select, or on the second press of a double-click duplicate.
+    fn tab_mouse_down(&mut self, session: SessionId, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.click_count >= 2 {
+            self.duplicate(session, cx);
+            self.focus_active(window, cx);
+        } else {
+            self.select(session, window, cx);
+        }
+    }
+
+    /// "+" (`_showNewSessionPalette`): the sessions-only palette; the chosen
+    /// session opens in this pane.
+    fn new_session_palette(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = {
+            let sessions = self.workspace.sessions();
+            let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            palette_entries(&sessions, true)
+        };
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            CommandPalette::open(window, cx, entries, move |entry, _, cx| {
+                if let PaletteEntry::Session { id, .. } = entry {
+                    let _ = this.update(cx, |view, cx| view.open_profile_in(&id, pane, cx));
+                }
+            });
+        });
+    }
+
+    /// `_showTabContextMenu` without the Fullscreen and pulse entries (later
+    /// tasks).
+    fn tab_menu(&mut self, session: SessionId, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, _)) = self.tabs.position(session) else { return };
+        self.tabs.focus_pane(pane);
+        let this = cx.entity().downgrade();
+        let run = |f: fn(&mut NexusView, SessionId, &mut Window, &mut Context<NexusView>)| {
+            let this: WeakEntity<NexusView> = this.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |view, cx| f(view, session, window, cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        };
+        let action = |label: &str, icon: IconName, enabled: bool, on_click| MenuItem::Action {
+            label: SharedString::from(label.to_string()),
+            icon: Some(icon.file_path()),
+            shortcut: None,
+            enabled,
+            on_click,
+        };
+        let mut items = vec![
+            action("Duplicate Tab", IconName::ControlPointDuplicate, true, run(|v, s, _, cx| {
+                v.duplicate(s, cx);
+            })),
+            action("Close Tab", IconName::Close, true, run(|v, s, _, cx| v.close_tab(s, cx))),
+            action(
+                "Close Other Tabs",
+                IconName::TabUnselected,
+                self.tabs.tabs(pane).len() > 1,
+                run(|v, s, _, cx| v.close_others(s, cx)),
+            ),
+            MenuItem::Divider,
+            action("Close All Tabs", IconName::ClearAll, true, run(|v, _, window, cx| v.confirm_close_all(window, cx))),
+        ];
+        if let Some(path) = self.workspace.log_path(session) {
+            let path = path.display().to_string();
+            items.push(MenuItem::Divider);
+            items.push(action(
+                "Copy Session Log Path",
+                IconName::DescriptionOutlined,
+                true,
+                Rc::new(move |_, cx: &mut App| copy_log_path(&path, &this, cx)),
+            ));
+        }
+        let position = e.position;
+        window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
+    }
+
+    fn tab_style(&self) -> TabStyle {
+        let settings = self.workspace.settings();
+        let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+        settings.get().nexus_tab_style
+    }
+}
+
+/// `copy_log_path`: clipboard, then (Windows) Explorer with the file selected.
+fn copy_log_path(path: &str, this: &WeakEntity<NexusView>, cx: &mut App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_string()));
+    if cfg!(windows) && std::path::Path::new(path).exists() {
+        let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
+    }
+    let text: SharedString = format!("Log path copied & opened: {path}").into();
+    let _ = this.update(cx, |_, cx| cx.emit(NexusEvent::Toast(text, ToastKind::Success, Duration::from_secs(4))));
+}
+
+// Rendering.
+impl NexusView {
+    fn render_tab(&self, tab: &Tab, active: bool, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> AnyElement {
+        let session = tab.session;
+        let look = tab_metrics(style, active, self.hovered == Some(session), p, body);
+        let status = self.workspace.status(session);
+        let weight = match look.label_weight {
+            700 => FontWeight::BOLD,
+            600 => FontWeight::SEMIBOLD,
+            _ => FontWeight::NORMAL,
+        };
+        let close = div()
+            .id(("nexus-tab-close", session.0))
+            .ml(px(look.close_gap))
+            .p(px(look.close_pad))
+            .rounded(px(4.0))
+            .when(!look.close_visible, |d| d.invisible())
+            .when_some(look.close_hover, |d, c| d.hover(move |s| s.bg(c.hsla())))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close_tab(session, cx)))
+            .child(svg().path(IconName::Close.path()).size(px(look.close_icon_size)).text_color(look.close_color.hsla()));
+        let [mt, mr, mb, ml] = look.margin;
+        let mut el = div()
+            .id(("nexus-tab", session.0))
+            .flex_shrink_0()
+            .mt(px(mt))
+            .mr(px(mr))
+            .mb(px(mb))
+            .ml(px(ml))
+            .pl(px(look.pad_left))
+            .pr(px(look.pad_right))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded_tl(px(look.radius_top))
+            .rounded_tr(px(look.radius_top))
+            .rounded_bl(px(look.radius_bottom))
+            .rounded_br(px(look.radius_bottom))
+            .when_some(look.background, |d, c| d.bg(c.hsla()));
+        el = apply_border(el, style, &look.border);
+        el.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            let next = if *hovered {
+                Some(session)
+            } else if this.hovered == Some(session) {
+                None
+            } else {
+                this.hovered
+            };
+            if next != this.hovered {
+                this.hovered = next;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.tab_mouse_down(session, e, window, cx)))
+        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.tab_menu(session, e, window, cx);
+        }))
+        .child(
+            div()
+                .size(px(DOT_SIZE))
+                .mr(px(DOT_GAP))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(status_dot_color(status.as_ref(), p).hsla()),
+        )
+        .child(
+            div()
+                .text_size(px(look.label_size))
+                .font_weight(weight)
+                .text_color(look.label_color.hsla())
+                .whitespace_nowrap()
+                .child(tab.title.clone()),
+        )
+        .child(close)
+        .into_any_element()
+    }
+
+    fn new_tab_button(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = if pane == Pane::Right { "nexus-new-tab-right" } else { "nexus-new-tab" };
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .h(px(STRIP_HEIGHT))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
+            .tooltip(dart_tooltip("New SSH session"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.new_session_palette(pane, window, cx)))
+            .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(p.text.with_alpha(0.8).hsla()))
+    }
+
+    /// `_buildTabListContent`: the tabs then "+", or the empty-pane label.
+    fn tab_list(&self, pane: Pane, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tabs = self.tabs.tabs(pane);
+        let row = div()
+            .id(if pane == Pane::Right { "nexus-tab-list-right" } else { "nexus-tab-list" })
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .overflow_x_scroll();
+        if tabs.is_empty() {
+            let label = if pane == Pane::Right { "Split Pane (Empty)" } else { "Left Pane (Empty)" };
+            return row
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .italic()
+                        .text_color(p.dim_text(0.5).hsla())
+                        .child(label),
+                )
+                .child(self.new_tab_button(pane, p, cx));
+        }
+        let active = self.tabs.active(pane);
+        let items: Vec<AnyElement> =
+            tabs.iter().enumerate().map(|(i, t)| self.render_tab(t, active == Some(i), style, p, body, cx)).collect();
+        row.pl(px(list_pad_left(style))).children(items).child(self.new_tab_button(pane, p, cx))
+    }
+
+    fn split_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let split = self.tabs.is_split();
+        div()
+            .id("nexus-split-button")
+            .flex_shrink_0()
+            .h(px(STRIP_HEIGHT))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .when(style == TabStyle::Classic, |d| d.border_l_1().border_color(p.input_border.hsla()))
+            .when(split, |d| d.bg(p.primary.with_alpha(0.15).hsla()))
+            .tooltip(dart_tooltip(if split { "Close split view" } else { "Split view" }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_split(cx)))
+            .child(
+                svg()
+                    .path(IconName::SplitScreen.path())
+                    .w(px(16.0))
+                    .h(px(14.4))
+                    .text_color(if split { p.primary } else { p.dim_text(0.7) }.hsla()),
+            )
+    }
+
+    fn close_all_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = close_all_look(style, p);
+        let error = p.error;
+        div()
+            .flex_shrink_0()
+            .h(px(STRIP_HEIGHT))
+            .pl(px(look.pad.0))
+            .pr(px(look.pad.1))
+            .flex()
+            .items_center()
+            .when(look.divider, |d| d.border_l_1().border_color(p.input_border.hsla()))
+            .child(
+                div()
+                    .id("nexus-close-all")
+                    .px(px(8.0))
+                    .py(px(3.5))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(look.border.hsla())
+                    .bg(look.fill.hsla())
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(error.with_alpha(0.15).hsla()))
+                    .tooltip(dart_tooltip("Close all tabs"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.confirm_close_all(window, cx)))
+                    .when(look.icon, |d| {
+                        d.child(
+                            svg()
+                                .path(IconName::DeleteOutlineRounded.path())
+                                .size(px(14.0))
+                                .mr(px(4.5))
+                                .text_color(look.foreground.hsla()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(if look.weight == 600 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(look.foreground.hsla())
+                            .child("Close All"),
+                    ),
+            )
+    }
+
+    /// `StyledTabBarFrame` around the strip row.
+    fn tab_bar(&self, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> AnyElement {
+        let total = self.tabs.left().len() + self.tabs.right().len();
+        let tools = |this: &Self, cx: &mut Context<Self>| {
+            let mut v: Vec<AnyElement> = vec![this.split_button(style, p, cx).into_any_element()];
+            if total > 1 {
+                v.push(this.close_all_button(style, p, cx).into_any_element());
+            }
+            v
+        };
+        let row = if self.tabs.is_split() {
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(div().flex_1().min_w_0().h_full().flex().child(self.tab_list(Pane::Left, style, p, body, cx)))
+                .child(div().w(px(1.0)).h_full().bg(p.input_border.hsla()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_row()
+                        .child(self.tab_list(Pane::Right, style, p, body, cx))
+                        .children(tools(self, cx)),
+                )
+        } else {
+            div().size_full().flex().flex_row().child(self.tab_list(Pane::Left, style, p, body, cx)).children(tools(self, cx))
+        };
+        let frame = div().flex_shrink_0().h(px(STRIP_HEIGHT)).bg(p.surface.hsla());
+        if style == TabStyle::Attached {
+            // The edge sits behind the tabs so the active one covers it.
+            frame
+                .relative()
+                .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(p.input_border.hsla()))
+                .child(div().absolute().inset_0().child(row))
+                .into_any_element()
+        } else {
+            frame.border_b_1().border_color(p.input_border.hsla()).child(row).into_any_element()
+        }
+    }
+
+    /// `_buildPaneStack`: the active tab's body.
+    fn pane_body(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = self.tabs.tabs(pane);
+        let body = if tabs.is_empty() {
+            let message = if pane == Pane::Right {
+                "Split view active. Open an SSH client to display here."
+            } else {
+                "Primary pane empty"
+            };
+            empty_pane_state(message, p).into_any_element()
+        } else {
+            let tab = &tabs[self.tabs.active(pane).unwrap_or(0).min(tabs.len() - 1)];
+            // TODO(Task 19): the tab's TerminalView.
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(p.muted().hsla())
+                .child(format!("{}: the terminal view is not built yet.", tab.title))
+                .into_any_element()
+        };
+        div()
+            .id(if pane == Pane::Right { "nexus-pane-right" } else { "nexus-pane-left" })
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, _| this.tabs.focus_pane(pane)))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+fn apply_border(mut el: gpui::Stateful<Div>, style: TabStyle, border: &[crate::nexus::tab_strip::Side; 4]) -> gpui::Stateful<Div> {
+    let [top, right, bottom, left] = *border;
+    if style == TabStyle::Pill {
+        // Flutter keeps a transparent 1 px border on inactive pills.
+        let color = top.map_or(gpui::transparent_black(), |(c, _)| c.hsla());
+        return el.border_1().border_color(color);
+    }
+    // Only one colour per element in gpui: every drawn side here shares
+    // one, except classic's active underline (handled with a child bar).
+    let color = [top, right, left, bottom].iter().flatten().next().map(|(c, _)| c.hsla());
+    if let Some(color) = color {
+        el = el.border_color(color);
+    }
+    if top.is_some() {
+        el = el.border_t_1();
+    }
+    if left.is_some() {
+        el = el.border_l_1();
+    }
+    if right.is_some() {
+        el = el.border_r_1();
+    }
+    if let Some((c, w)) = bottom {
+        el = el.relative().pb(px(w)).child(div().absolute().left_0().right_0().bottom_0().h(px(w)).bg(c.hsla()));
+    }
+    el
+}
+
+/// `_buildEmptyPaneState`.
+fn empty_pane_state(message: &'static str, p: &AppPalette) -> Div {
+    div()
+        .size_full()
+        .p(px(24.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .bg(p.background.hsla())
+        .child(svg().path(IconName::SplitscreenOutlined.path()).size(px(40.0)).text_color(p.title.with_alpha(0.35).hsla()))
+        .child(div().mt(px(12.0)).text_size(px(13.0)).text_color(p.dim_text(0.7).hsla()).child(message))
+}
+
+/// `_buildEmptyState`: no tabs at all.
+fn empty_state(p: &AppPalette) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .bg(p.background.hsla())
+        .child(svg().path(IconName::Terminal.path()).size(px(64.0)).text_color(p.title.with_alpha(0.5).hsla()))
+        .child(
+            div()
+                .mt(px(24.0))
+                .text_size(px(24.0))
+                .font_weight(FontWeight::THIN)
+                .text_color(p.title.hsla())
+                .child("NEXUS SSH TERMINAL"),
+        )
+        .child(
+            div().mt(px(12.0)).text_size(px(13.0)).text_color(p.text.hsla()).child("Press Ctrl+Space to quick-connect to a node"),
+        )
+}
+
+impl Render for NexusView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        let p = theme.palette();
+        let t = theme.terminal_colors().background;
+        let body = Rgba8::rgb(t.0, t.1, t.2);
+        let root = div().id("nexus-page").size_full().track_focus(&self.focus);
+        if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
+            return root.child(empty_state(p));
+        }
+        let style = self.tab_style();
+        let panes = if self.tabs.is_split() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_row()
+                .child(self.pane_body(Pane::Left, p, cx))
+                .child(div().w(px(1.0)).h_full().bg(p.input_border.hsla()))
+                .child(self.pane_body(Pane::Right, p, cx))
+        } else {
+            div().flex_1().min_h_0().flex().child(self.pane_body(Pane::Left, p, cx))
+        };
+        root.flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::settings::{AppTheme, TerminalThemeMode};
+    use nexus_core::workspace::WorkspaceConfig;
+
+    use super::*;
+    use crate::shell::root::Root;
+
+    const LOCAL: &str = "sess_local_default";
+
+    fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        // One home per test: tests run in parallel.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("nexus-view-test-{}-{n}", std::process::id()));
+        let workspace = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(&home, &home.join("Documents")),
+            prompter: Arc::new(nexus_core::known_hosts::RejectAll),
+            runtime: None,
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
+        });
+        // Real sessions run on the workspace's own threads.
+        cx.executor().allow_parking();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
+        (root, cx)
+    }
+
+    fn nexus(root: &Entity<Root>, cx: &mut VisualTestContext) -> Entity<NexusView> {
+        root.read_with(cx, |r, _| r.nexus().clone())
+    }
+
+    fn titles(view: &Entity<NexusView>, pane: Pane, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |v, _| v.tabs().tabs(pane).iter().map(|t| t.title.clone()).collect())
+    }
+
+    fn open_count(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+        root.read_with(cx, |r, _| r.workspace().open_sessions().len())
+    }
+
+    fn modals(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+        root.read_with(cx, |r, _| r.modal_count())
+    }
+
+    /// Closes every tab and checks no session is left open.
+    fn cleanup(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        let view = nexus(root, cx);
+        view.update(cx, |v, cx| v.close_all(cx));
+        assert_eq!(open_count(root, cx), 0, "no session leaks");
+    }
+
+    #[gpui::test]
+    fn opening_a_profile_adds_a_tab_and_closing_it_closes_the_session(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).expect("opened");
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        assert_eq!(open_count(&root, cx), 1);
+        view.update(cx, |v, cx| v.close_tab(id, cx));
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+        assert_eq!(open_count(&root, cx), 0);
+    }
+
+    #[gpui::test]
+    fn an_unknown_profile_opens_nothing(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        assert_eq!(view.update(cx, |v, cx| v.open_profile("nope", cx)), None);
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn duplicates_are_numbered_and_placed_after_their_group(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let first = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx));
+        view.update(cx, |v, cx| v.duplicate(first, cx));
+        // `duplicateInsertIndex`: after the last lower-numbered tab of the group.
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL", "LOCAL", "LOCAL #2"]);
+        assert_eq!(view.read_with(cx, |v, _| v.tabs().active(Pane::Left)), Some(2));
+        assert_eq!(open_count(&root, cx), 3);
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn close_others_closes_their_sessions(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.duplicate(a, cx));
+        view.update(cx, |v, cx| v.duplicate(a, cx));
+        view.update(cx, |v, cx| v.close_others(a, cx));
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        assert_eq!(open_count(&root, cx), 1);
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn close_all_asks_first(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.duplicate(a, cx));
+        view.update_in(cx, |v, window, cx| v.confirm_close_all(window, cx));
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 1);
+        assert_eq!(open_count(&root, cx), 2, "nothing closes before the answer");
+        let ok = cx.debug_bounds("confirm-ok").expect("Close All button").center();
+        cx.simulate_click(ok, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(open_count(&root, cx), 0);
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn split_opens_from_the_right_plus_and_merges_back(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx));
+        view.update(cx, |v, cx| v.toggle_split(cx));
+        assert!(view.read_with(cx, |v, _| v.tabs().is_split()));
+        view.update(cx, |v, cx| v.open_profile_in(LOCAL, Pane::Right, cx));
+        // connectSessionProfile without toRightPane: the left pane, split or not.
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx));
+        assert_eq!(titles(&view, Pane::Left, cx).len(), 2);
+        assert_eq!(titles(&view, Pane::Right, cx).len(), 1);
+        view.update(cx, |v, cx| v.toggle_split(cx));
+        assert_eq!(titles(&view, Pane::Left, cx).len(), 3);
+        assert!(!view.read_with(cx, |v, _| v.tabs().is_split()));
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn a_session_closed_by_the_workspace_drops_its_tab(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        root.read_with(cx, |r, _| r.workspace().close_session(id));
+        cx.run_until_parked();
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn tab_keys_drive_the_tabs(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.duplicate(a, cx));
+        let b = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.duplicate(b, cx));
+        // LOCAL, LOCAL #2, LOCAL, LOCAL #3; the last one is active.
+        let active = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.tabs().active(Pane::Left));
+        assert_eq!(active(cx), Some(3));
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), Some(0));
+        cx.simulate_keystrokes("ctrl-pageup");
+        assert_eq!(active(cx), Some(3));
+        cx.simulate_keystrokes("ctrl-shift-t");
+        assert_eq!(active(cx), Some(2));
+        cx.simulate_keystrokes("alt-shift-2");
+        assert_eq!(active(cx), Some(1));
+        cx.simulate_keystrokes("ctrl-w");
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL", "LOCAL", "LOCAL #3"]);
+        assert_eq!(open_count(&root, cx), 3);
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn quick_connect_opens_the_chosen_session_as_a_tab(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        cx.simulate_keystrokes("ctrl-space");
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 1);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 0);
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn enter_in_the_sessions_dialog_connects_and_closes_it(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        root.update_in(cx, |r, window, cx| r.open_sessions_dialog(window, cx));
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 1);
+        // The seeded LOCAL session is the only row; select it, then Enter.
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 0);
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        cleanup(&root, cx);
+    }
+}

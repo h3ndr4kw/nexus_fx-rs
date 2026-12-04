@@ -110,14 +110,14 @@ pub fn new_menu() -> Vec<MenuEntryKind> {
     items
 }
 
-/// Whether the entry's action exists yet. Tabs (Task 18) are not built, and
-/// session import is not part of Stage 1B; their entries are left out rather
-/// than shown doing nothing.
+/// Whether the entry's action exists yet. Open in File Explorer waits for the
+/// File Explorer page, and session import is not part of Stage 1B; their
+/// entries are left out rather than shown doing nothing.
 pub fn is_wired(kind: MenuEntryKind) -> bool {
     use MenuEntryKind::*;
     match kind {
-        // TODO(Task 18): Connect opens a tab; File Explorer follows the file page.
-        Connect | OpenInFileExplorer => false,
+        // File Explorer follows the file page.
+        OpenInFileExplorer => false,
         // Session import (OpenSSH config, PuTTY) is outside Stage 1B.
         ImportOpenSsh | ImportPutty => false,
         _ => true,
@@ -125,7 +125,7 @@ pub fn is_wired(kind: MenuEntryKind) -> bool {
 }
 
 /// `entries` without the unwired ones, and without the dividers that
-/// leaves at either end or doubled. Tasks 15 and 18 only widen `is_wired`.
+/// leaves at either end or doubled. Later tasks only widen `is_wired`.
 pub fn wired_only(entries: Vec<MenuEntryKind>) -> Vec<MenuEntryKind> {
     let mut out: Vec<MenuEntryKind> = Vec::new();
     for kind in entries.into_iter().filter(|k| is_wired(*k)) {
@@ -195,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             wired_only(menu_for(MenuTarget::Session, false)),
-            [Duplicate, Divider, Cut, Copy, Divider, Properties, Delete]
+            [Connect, Duplicate, Divider, Cut, Copy, Divider, Properties, Delete]
         );
         assert_eq!(wired_only(menu_for(MenuTarget::Empty, true)), [NewSession, NewFolder, Divider, Paste]);
         assert_eq!(wired_only(new_menu()), [NewSession, NewFolder]);

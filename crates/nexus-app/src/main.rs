@@ -38,12 +38,12 @@ const SMOKE_MARKER: &str = "nexus-smoke-ok";
 
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
-/// `--smoke`: open the LOCAL session (no tab yet: tabs arrive in Task 18),
-/// type a command, wait for its output, report and quit.
-fn run_smoke(workspace: Workspace, cx: &mut App) {
+/// `--smoke`: the LOCAL session was opened as a tab (`tab`, None when that
+/// failed); type a command, wait for its output, report and quit.
+fn run_smoke(workspace: Workspace, tab: Option<SessionId>, cx: &mut App) {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<bool>();
     std::thread::spawn(move || {
-        let found = smoke_check(&workspace);
+        let found = smoke_check(&workspace, tab);
         let _ = done_tx.send(found);
     });
     cx.spawn(async move |cx| {
@@ -57,21 +57,22 @@ fn run_smoke(workspace: Workspace, cx: &mut App) {
     .detach();
 }
 
-fn smoke_check(workspace: &Workspace) -> bool {
-    let id: SessionId = match workspace.open_session(LOCAL_SESSION, (100, 30)) {
-        Ok(id) => id,
-        Err(e) => {
-            // A corrupt sessions.json leaves no profile to open; the load
-            // error is the real cause.
-            let sessions = workspace.sessions();
-            let load_error = sessions.lock().unwrap_or_else(|p| p.into_inner()).load_error().map(str::to_owned);
-            match load_error {
-                Some(cause) => eprintln!("smoke: could not load the session profiles: {cause}"),
-                None => eprintln!("smoke: could not open the local session: {e}"),
-            }
-            return false;
+fn smoke_check(workspace: &Workspace, tab: Option<SessionId>) -> bool {
+    let Some(id) = tab else {
+        // A corrupt sessions.json leaves no profile to open; the load error
+        // is the real cause.
+        let sessions = workspace.sessions();
+        let load_error = sessions.lock().unwrap_or_else(|p| p.into_inner()).load_error().map(str::to_owned);
+        match load_error {
+            Some(cause) => eprintln!("smoke: could not load the session profiles: {cause}"),
+            None => eprintln!("smoke: could not open the local session as a tab"),
         }
+        return false;
     };
+    if !workspace.open_sessions().iter().any(|s| s.id == id) {
+        eprintln!("smoke: the tab's session is not open");
+        return false;
+    }
     // The echo would match the typed command too; split the marker.
     let (head, tail) = SMOKE_MARKER.split_at(6);
     workspace.send_bytes(&[id], format!("echo {head}\"\"{tail}\r").as_bytes());
@@ -133,6 +134,8 @@ fn main() {
             ..Default::default()
         };
         let root_workspace = app_workspace.clone();
+        let smoke_tab = std::rc::Rc::new(std::cell::Cell::new(None));
+        let smoke_tab_in = smoke_tab.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let root = cx.new(|cx| {
                 let mut root = Root::new(root_workspace, SharedString::from(APP_TITLE), cx);
@@ -144,6 +147,10 @@ fn main() {
             if sessions_at_startup && !smoke {
                 root.update(cx, |root, cx| root.on_startup_sessions_dialog(window, cx));
             }
+            if smoke {
+                // A real tab on the Nexus page, as Connect opens one.
+                smoke_tab_in.set(root.update(cx, |root, cx| root.connect_profile(LOCAL_SESSION, cx)));
+            }
             root
         });
         if let Err(e) = opened {
@@ -153,7 +160,7 @@ fn main() {
             return;
         }
         if smoke {
-            run_smoke(app_workspace.clone(), cx);
+            run_smoke(app_workspace.clone(), smoke_tab.get(), cx);
         }
     });
 

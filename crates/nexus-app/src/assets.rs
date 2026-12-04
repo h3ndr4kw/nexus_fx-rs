@@ -3,7 +3,8 @@
 //! Material Icons SVGs come from github.com/google/material-design-icons
 //! (`src/<category>/<name>/<style>/24px.svg`, Apache-2.0, see
 //! `assets/icons/LICENSE`). `sidebar_left_on/off.svg` are not Material icons:
-//! they redraw the geometry of Dart's `SidebarIconPainter`.
+//! they redraw the geometry of Dart's `SidebarIconPainter`, and `split_screen.svg`
+//! that of `_SplitIconPainter` (`nexus_screen.dart`).
 
 use std::borrow::Cow;
 
@@ -90,6 +91,12 @@ icons! {
     SettingsEthernet => "settings_ethernet.svg",
     Visibility => "visibility.svg",
     VisibilityOff => "visibility_off.svg",
+    ClearAll => "clear_all.svg",
+    ControlPointDuplicate => "control_point_duplicate.svg",
+    DeleteOutlineRounded => "delete_outline_rounded.svg",
+    SplitscreenOutlined => "splitscreen_outlined.svg",
+    SplitScreen => "split_screen.svg",
+    TabUnselected => "tab_unselected.svg",
 }
 
 pub struct Assets;

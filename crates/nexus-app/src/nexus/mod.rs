@@ -1,5 +1,5 @@
-//! The Nexus page: tab bookkeeping, and later the page and tab strip.
+//! The Nexus page: tab bookkeeping, the tab strip and the page view.
 
-// Unused until the Nexus page and tab strip (Task 18) render it.
-#[allow(dead_code)]
+pub mod tab_strip;
 pub mod tabs;
+pub mod view;

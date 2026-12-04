@@ -86,6 +86,8 @@ impl Tabs {
     pub fn is_split(&self) -> bool {
         self.split
     }
+    // Used only by tests until the terminal view's focus (Task 19).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn focused(&self) -> Pane {
         self.focused
     }
@@ -116,6 +118,8 @@ impl Tabs {
     }
 
     /// `activeConnection`: the focused pane's active tab, else the left one.
+    // Used only by tests until the terminal view and command pane (Task 19 on).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_tab(&self) -> Option<&Tab> {
         if self.focused == Pane::Right {
             if let Some(tab) = self.active[1].and_then(|i| self.right.get(i)) {
@@ -127,6 +131,8 @@ impl Tabs {
 
     /// Opens `tab` at the end of the right pane when split, else the left
     /// (`_openSshTab`: `isRightPane ?? _isSplitView`), and activates it.
+    // Used only by tests until `_openSshTab` callers (runbooks, later stages).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open(&mut self, tab: Tab) {
         let pane = if self.split { Pane::Right } else { Pane::Left };
         let at = self.tabs(pane).len();
@@ -260,8 +266,23 @@ impl Tabs {
         format!("{base} #{n}")
     }
 
+    /// Where the tab of `session` is.
+    pub fn position(&self, session: SessionId) -> Option<(Pane, usize)> {
+        [Pane::Left, Pane::Right]
+            .into_iter()
+            .find_map(|pane| self.tabs(pane).iter().position(|t| t.session == session).map(|i| (pane, i)))
+    }
+
+    /// A press in a pane's body (`_lastActivePaneIsRight = isRightPane`),
+    /// also when that pane has no tabs.
+    pub fn focus_pane(&mut self, pane: Pane) {
+        self.focused = pane;
+    }
+
     /// `moveTab`: moves the tab to slot `to_index` of `to_pane` (a gap as the
     /// destination looks before the move) and activates it.
+    // Used only by tests until tab drag and drop (not in Task 18).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn move_tab(&mut self, session: SessionId, to_pane: Pane, to_index: usize) {
         let from = if self.right.iter().any(|t| t.session == session) { Pane::Right } else { Pane::Left };
         let Some(from_index) = self.tabs(from).iter().position(|t| t.session == session) else { return };
@@ -316,6 +337,17 @@ mod tests {
             tabs.open(t(i as u64 + 1, n));
         }
         tabs
+    }
+
+    #[test]
+    fn position_finds_a_tab_in_either_pane() {
+        let mut tabs = four();
+        tabs.open_at(Pane::Right, 0, t(9, "r"));
+        assert_eq!(tabs.position(SessionId(3)), Some((Pane::Left, 2)));
+        assert_eq!(tabs.position(SessionId(9)), Some((Pane::Right, 0)));
+        assert_eq!(tabs.position(SessionId(42)), None);
+        tabs.focus_pane(Pane::Left);
+        assert_eq!(tabs.focused(), Pane::Left);
     }
 
     #[test]

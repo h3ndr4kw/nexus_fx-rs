@@ -231,3 +231,56 @@ To check (open both variants against the test SSH server in
   `src/action/verified_user/materialiconsoutlined`,
   `src/device/gpp_bad/materialiconsoutlined`,
   `src/content/content_copy/materialiconsround` (24px.svg).
+
+## Task 18: Nexus page and tab strip (`styled_tabs.dart`, `nexus_screen_view.dart`, `nexus_screen_tab_strip.dart`, `nexus_screen_tabs.dart` @ 313ba7f)
+
+To check (open LOCAL a few times, then each Tab Style in settings.yaml
+`nexus_tab_style: pill|classic|attached`):
+- No tabs: `terminal` 64 px title colour 0.5, 24 gap, `NEXUS SSH TERMINAL`
+  24 px weight 100 title colour (Dart letterSpacing 4.0 is NOT drawn: gpui has
+  no letter spacing), 12 gap, `Press Ctrl+Space to quick-connect to a node`
+  13 px text colour, on the app background: to check.
+- Strip 36 px on surface with a 1 px input-border bottom edge; attached paints
+  the edge behind the tabs so the active tab covers it: to check.
+- Pill: margin 5/2, padding 10 left 5 right, radius 6, active fill text 0.08
+  with a 0.12 border, hover text 0.04, close (13 px, 2 px pad) hidden on
+  inactive tabs until hovered but its space kept; list padded 4 left: to check.
+- Classic: padding 12, active fill background, 2 px primary underline, 1 px
+  input-border right edge on every tab, close 14 px no pad, active label bold:
+  to check.
+- Attached: margin top 6 left 2, padding 12/8, top radius 6, active tab fill is
+  the terminal background with a 1 px input-border top/left/right: to check.
+- Status dot 8 px, 8 right margin: success when connected, error otherwise
+  (Dart is binary; connecting is red). Dart's `RadarPulseIndicator` on the
+  active connected tab is NOT ported (pulse styles are a later stage).
+- "+" 36 high, 10 padding, `add` 16 px text 0.8, hover text 0.06, tooltip
+  `New SSH session`: to check.
+- Split button: `split_screen.svg` redraws `_SplitIconPainter` (16 x 14.4,
+  1.5 stroke, radius 3, centre line); split on: primary on primary 0.15 fill,
+  off: dim 0.7; classic adds a left input-border edge: to check.
+- Close All (shown with more than one tab): 11 px; pill/classic red label,
+  error 0.08 fill, error 0.45 border, weight 600; classic adds
+  `delete_outline` rounded 14 px and 6 px side padding; attached neutral
+  (dim 0.85, text 0.04 fill, input-border outline, weight 500): to check.
+  Confirm: `Close All Tabs` / `Are you sure you want to close all N active SSH
+  connections?` / destructive `Close All` (the shared confirm card, no
+  warning icon as Dart's AlertDialog has).
+- Split: two strips side by side with a 1 px divider, tools at the right end
+  of the right strip; empty strips say `Left Pane (Empty)` / `Split Pane
+  (Empty)` 12 px italic dim 0.5; empty bodies `splitscreen` outlined 40 px
+  title 0.35 + `Primary pane empty` / `Split view active. Open an SSH client
+  to display here.` 13 px dim 0.7: to check.
+- Many tabs: the strip scrolls horizontally (no scrollbar look checked): to check.
+- Tab menu (palette-style popup): Duplicate Tab, Close Tab, Close Other Tabs
+  (disabled with one tab in the pane), divider, Close All Tabs, divider, Copy
+  Session Log Path (only with a log). Dart's Fullscreen entry and pulse
+  sections are not in Stage 1; Close All Tabs is not red in our menu.
+- Tab body: one centred line `<title>: the terminal view is not built yet.`
+  until Task 19.
+- Command pane toggle button is not in Stage 1.
+- Icons are byte copies of google/material-design-icons
+  `src/image/control_point_duplicate/materialicons`,
+  `src/action/tab_unselected/materialicons`,
+  `src/communication/clear_all/materialicons`,
+  `src/device/splitscreen/materialiconsoutlined`,
+  `src/action/delete_outline/materialiconsround` (24px.svg).

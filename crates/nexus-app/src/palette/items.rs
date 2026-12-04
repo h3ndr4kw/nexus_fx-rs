@@ -80,21 +80,6 @@ impl PaletteEntry {
             _ => None,
         }
     }
-
-    /// Whether choosing this entry does something yet. The Nexus page
-    /// (sessions, split view) arrives in Task 18 and the Sessions dialog in
-    /// Task 13; until then those entries are left out rather than shown as
-    /// controls that do nothing.
-    fn is_wired(&self) -> bool {
-        match self {
-            // TODO(Task 18): connect the session on the Nexus page.
-            PaletteEntry::Session { .. } => false,
-            PaletteEntry::OpenSessionsManager => true,
-            // TODO(Task 18): toggle split view on the Nexus page.
-            PaletteEntry::ToggleSplitView => false,
-            PaletteEntry::SetTheme(_) => true,
-        }
-    }
 }
 
 /// One entry per saved session, in stored order. The label is the session
@@ -128,9 +113,7 @@ fn all_entries(sessions: &[SessionProfile], sessions_only: bool) -> Vec<PaletteE
 
 /// The entries the palette shows (`sessions_only` is quick connect).
 pub fn palette_entries(sessions: &SessionManager, sessions_only: bool) -> Vec<PaletteEntry> {
-    let mut list = all_entries(sessions.sessions(), sessions_only);
-    list.retain(PaletteEntry::is_wired);
-    list
+    all_entries(sessions.sessions(), sessions_only)
 }
 
 /// Indexes into `entries` of those matching `query`: a blank query matches
@@ -241,15 +224,5 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), 13);
-    }
-
-    #[test]
-    fn until_the_nexus_page_exists_sessions_manager_and_themes_are_listed() {
-        let mut list = all_entries(&sessions(), false);
-        list.retain(PaletteEntry::is_wired);
-        assert_eq!(list.len(), 14);
-        assert_eq!(list[0], PaletteEntry::OpenSessionsManager);
-        assert_eq!(list[0].icon(), IconName::FolderSpecialOutlined);
-        assert!(list[1..].iter().all(|e| matches!(e, PaletteEntry::SetTheme(_))));
     }
 }

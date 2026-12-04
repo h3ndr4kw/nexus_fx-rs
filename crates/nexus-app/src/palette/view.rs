@@ -107,8 +107,8 @@ impl CommandPalette {
                 cx.stop_propagation();
             }
             "enter" => {
-                // TODO(Task 18): Ctrl+Enter opens the selected session's web
-                // UI (`_onCtrlEnter`); sessions are not listed yet.
+                // Ctrl+Enter opens the selected session's web UI in Dart
+                // (`_onCtrlEnter`); the web UI is not part of Stage 1B.
                 if !m.control {
                     self.choose_selected(window, cx);
                 }

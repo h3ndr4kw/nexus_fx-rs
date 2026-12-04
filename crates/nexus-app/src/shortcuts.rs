@@ -43,6 +43,16 @@ pub enum GlobalAction {
     SidebarActivate,
     /// Escape while the sidebar has focus.
     SidebarBlur,
+    /// Nexus page: Ctrl+Tab, Ctrl+T, Ctrl+PageDown.
+    NextTab,
+    /// Nexus page: Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+PageUp.
+    PrevTab,
+    /// Nexus page: Ctrl+W.
+    CloseTab,
+    /// Nexus page: Alt+1..9 (Alt+1..4 only with Shift, see `route_global`).
+    SelectTab(usize),
+    /// Nexus page: Alt+H focuses the active terminal.
+    FocusTerminal,
 }
 
 /// What the router needs to know about the window.
@@ -98,6 +108,11 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
             _ => {}
         }
     }
+    if ctx.page == Page::Nexus
+        && let Some(action) = route_nexus(key, ctrl, shift, alt)
+    {
+        return Some(action);
+    }
     // F11 takes any modifiers, as in Dart.
     if key == "f11" {
         return Some(GlobalAction::ToggleFullscreen);
@@ -115,6 +130,29 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
         if key == "escape" {
             return Some(GlobalAction::SidebarBlur);
         }
+    }
+    None
+}
+
+/// `nexus_screen.dart` `_handleGlobalKeyEvent` (tab keys). It runs after
+/// main_screen's handler, so Alt+1..4 without Shift never get here.
+fn route_nexus(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<GlobalAction> {
+    if ctrl && !alt {
+        match (key, shift) {
+            ("tab" | "t" | "pagedown", false) => return Some(GlobalAction::NextTab),
+            ("tab" | "t", true) => return Some(GlobalAction::PrevTab),
+            ("pageup", _) => return Some(GlobalAction::PrevTab),
+            ("w", false) => return Some(GlobalAction::CloseTab),
+            _ => {}
+        }
+    }
+    if alt && !ctrl && !shift && key == "h" {
+        return Some(GlobalAction::FocusTerminal);
+    }
+    if alt && !ctrl
+        && let Ok(n @ 1..=9) = key.parse::<usize>()
+    {
+        return Some(GlobalAction::SelectTab(n));
     }
     None
 }
@@ -202,7 +240,37 @@ mod tests {
             assert_eq!(route_global("3", ALT, c), Some(ShowPage(Page::FileExplorer)));
             assert_eq!(route_global("4", ALT, c), Some(ToggleSettings));
         }
-        assert_eq!(route("5", ALT), None);
+        assert_eq!(route("5", ALT), Some(SelectTab(5)));
+    }
+
+    // nexus_screen.dart `_handleGlobalKeyEvent`: runs after main_screen's
+    // handler, only while the Nexus page is showing.
+    #[test]
+    fn tab_keys_route_on_the_nexus_page_only() {
+        let ctrl_shift = CTRL_SHIFT;
+        for (key, mods, action) in [
+            ("tab", CTRL, NextTab),
+            ("t", CTRL, NextTab),
+            ("pagedown", CTRL, NextTab),
+            ("tab", ctrl_shift, PrevTab),
+            ("t", ctrl_shift, PrevTab),
+            ("pageup", CTRL, PrevTab),
+            ("pageup", ctrl_shift, PrevTab),
+            ("w", CTRL, CloseTab),
+            ("h", ALT, FocusTerminal),
+            ("5", ALT, SelectTab(5)),
+            ("9", ALT, SelectTab(9)),
+            // Main's Alt+1..4 need no Shift; with Shift they reach the tabs.
+            ("1", Mods { shift: true, ..ALT }, SelectTab(1)),
+        ] {
+            assert_eq!(route(key, mods), Some(action), "{key}");
+            assert_eq!(route_global(key, mods, ctx(Page::FileExplorer)), None, "{key} on File Explorer");
+            assert_eq!(route_global(key, mods, ctx(Page::Settings)), None, "{key} on Settings");
+        }
+        assert_eq!(route("pagedown", ctrl_shift), None);
+        assert_eq!(route("w", ctrl_shift), None);
+        assert_eq!(route("0", ALT), None);
+        assert_eq!(route("tab", Mods { alt: true, ..CTRL }), None);
     }
 
     #[test]
@@ -304,7 +372,7 @@ mod tests {
             ("b", CTRL_SHIFT),
             ("space", CTRL_SHIFT),
             ("enter", CTRL_SHIFT),
-            ("h", alt),
+            ("l", alt),
         ] {
             assert_eq!(route(key, mods), None, "{key}");
             assert_eq!(sidebar_none(key, mods), None, "{key}");

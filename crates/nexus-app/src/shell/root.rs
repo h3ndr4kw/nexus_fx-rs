@@ -14,8 +14,9 @@ use nexus_core::known_hosts::HostKeyDecision;
 use nexus_core::paths::FirstRunImport;
 use nexus_core::settings::{AppTheme, SettingsStore};
 use nexus_core::terminal::input::Mods;
-use nexus_core::workspace::Workspace;
+use nexus_core::workspace::{SessionId, Workspace};
 
+use crate::nexus::view::{NexusEvent, NexusView};
 use crate::host_key::{self, HostKeyQueue, PromptEvent, PromptReceiver, QueueStep};
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
@@ -130,7 +131,8 @@ pub struct Root {
     host_keys: HostKeyQueue,
     /// The open host-key dialog, closed by request (never by session).
     host_key_view: Option<AnyView>,
-    nexus_page: Entity<Placeholder>,
+    nexus_page: Entity<NexusView>,
+    _nexus_events: gpui::Subscription,
     file_explorer_page: Entity<Placeholder>,
     settings_page: Entity<Placeholder>,
 }
@@ -143,6 +145,10 @@ impl Root {
             settings.get().left_sidebar_width
         };
         let banners = Self::current_banners(&workspace);
+        let nexus_page = cx.new(|cx| NexusView::new(workspace.clone(), cx));
+        let nexus_events = cx.subscribe(&nexus_page, |root, _, event: &NexusEvent, cx| match event {
+            NexusEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
+        });
         Root {
             title,
             nav: Nav::default(),
@@ -164,7 +170,8 @@ impl Root {
             modals: ModalStack::default(),
             host_keys: HostKeyQueue::default(),
             host_key_view: None,
-            nexus_page: cx.new(|_| Placeholder::new("Nexus")),
+            nexus_page,
+            _nexus_events: nexus_events,
             file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
             settings_page: cx.new(|_| Placeholder::new("Settings")),
             workspace,
@@ -201,6 +208,18 @@ impl Root {
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    #[cfg(test)]
+    pub fn nexus(&self) -> &Entity<NexusView> {
+        &self.nexus_page
+    }
+
+    /// `connectSessionInTerminal`: show the Nexus page and open the session
+    /// as a tab in the left pane.
+    pub fn connect_profile(&mut self, profile_id: &str, cx: &mut Context<Self>) -> Option<SessionId> {
+        self.select_page(Page::Nexus, cx);
+        self.nexus_page.update(cx, |nexus, cx| nexus.open_profile(profile_id, cx))
     }
 
     /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
@@ -302,10 +321,8 @@ impl Root {
                 cx.notify();
             }
             GlobalAction::OpenSessionsManager => self.open_sessions_dialog(window, cx),
-            // TODO(Task 18): quick connect lists the sessions and connects
-            // the chosen one on the Nexus page.
-            GlobalAction::QuickConnect => {}
-            GlobalAction::CommandPalette => self.open_command_palette(window, cx),
+            GlobalAction::QuickConnect => self.open_command_palette(true, window, cx),
+            GlobalAction::CommandPalette => self.open_command_palette(false, window, cx),
             GlobalAction::ShowPage(page) => self.select_page(page, cx),
             GlobalAction::ToggleSettings => self.toggle_settings(cx),
             GlobalAction::FocusSidebar => {
@@ -338,6 +355,11 @@ impl Root {
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
+            GlobalAction::NextTab => self.nexus_page.update(cx, |n, cx| n.next_tab(cx)),
+            GlobalAction::PrevTab => self.nexus_page.update(cx, |n, cx| n.prev_tab(cx)),
+            GlobalAction::CloseTab => self.nexus_page.update(cx, |n, cx| n.close_active(cx)),
+            GlobalAction::SelectTab(i) => self.nexus_page.update(cx, |n, cx| n.select_number(i, cx)),
+            GlobalAction::FocusTerminal => self.nexus_page.update(cx, |n, cx| n.focus_active(window, cx)),
         }
     }
 
@@ -366,12 +388,13 @@ impl Root {
         });
     }
 
-    /// Ctrl+Shift+P: the full command palette.
-    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+Shift+P: the full command palette; Ctrl+Space (`sessions_only`):
+    /// quick connect.
+    fn open_command_palette(&mut self, sessions_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let entries = {
             let sessions = self.workspace.sessions();
             let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-            palette_entries(&sessions, false)
+            palette_entries(&sessions, sessions_only)
         };
         window.defer(cx, move |window, cx| {
             CommandPalette::open(window, cx, entries, |entry, window, cx| {
@@ -385,11 +408,14 @@ impl Root {
     fn run_palette_entry(&mut self, entry: PaletteEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             PaletteEntry::SetTheme(theme) => self.set_app_theme(theme, cx),
-            // TODO(Task 18): connect the session on the Nexus page.
-            PaletteEntry::Session { .. } => {}
+            PaletteEntry::Session { id, .. } => {
+                self.connect_profile(&id, cx);
+            }
             PaletteEntry::OpenSessionsManager => self.open_sessions_dialog(window, cx),
-            // TODO(Task 18): toggle split view on the Nexus page.
-            PaletteEntry::ToggleSplitView => {}
+            PaletteEntry::ToggleSplitView => {
+                self.select_page(Page::Nexus, cx);
+                self.nexus_page.update(cx, |n, cx| n.toggle_split(cx));
+            }
         }
     }
 
@@ -661,9 +687,7 @@ impl Render for Root {
         );
         let border = if self.main_selected { p.primary.with_alpha(0.45) } else { p.input_border.with_alpha(0.6) };
         let page = self.nav.page;
-        let page_layer = |entity: &Entity<Placeholder>, shown: bool| {
-            div().absolute().inset_0().when(!shown, |d| d.hidden()).child(entity.clone())
-        };
+        let page_layer = |view: AnyView, shown: bool| div().absolute().inset_0().when(!shown, |d| d.hidden()).child(view);
         let body = div()
             .id("body")
             .flex_1()
@@ -694,9 +718,9 @@ impl Render for Root {
                 div()
                     .flex_1()
                     .relative()
-                    .child(page_layer(&self.nexus_page, page == Page::Nexus))
-                    .child(page_layer(&self.file_explorer_page, page == Page::FileExplorer))
-                    .child(page_layer(&self.settings_page, page == Page::Settings)),
+                    .child(page_layer(self.nexus_page.clone().into(), page == Page::Nexus))
+                    .child(page_layer(self.file_explorer_page.clone().into(), page == Page::FileExplorer))
+                    .child(page_layer(self.settings_page.clone().into(), page == Page::Settings)),
             );
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
@@ -1015,8 +1039,9 @@ mod shortcut_tests {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("ctrl-shift-p");
         cx.run_until_parked();
-        // Open Sessions Manager, then the themes: the second is Light.
-        cx.simulate_keystrokes("down down enter");
+        // LOCAL, Open Sessions Manager, Toggle Split View, then the themes:
+        // the second is Light.
+        cx.simulate_keystrokes("down down down down enter");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Light);
         cx.simulate_keystrokes("ctrl-shift-p");
@@ -1037,10 +1062,12 @@ mod shortcut_tests {
     }
 
     #[gpui::test]
-    fn quick_connect_does_nothing_until_the_nexus_page_exists(cx: &mut TestAppContext) {
+    fn quick_connect_opens_the_sessions_only_palette(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("ctrl-space");
         cx.run_until_parked();
+        assert!(modal_open(&root, cx));
+        cx.simulate_keystrokes("escape");
         assert!(!modal_open(&root, cx));
     }
 
