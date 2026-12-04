@@ -185,7 +185,12 @@ async fn fail(io: &ConnectionIo, message: String) {
     let _ = io.status.send(ConnectionStatus::Failed { message });
 }
 
+/// Progress on screen, as Dart's `_log`: cyan and green lines (the key and
+/// tunnel notices) are informational and are not shown.
 async fn say(io: &ConnectionIo, colour: u8, text: &str) {
+    if matches!(colour, 32 | 36) {
+        return;
+    }
     io.terminal.feed(format!("\x1b[{colour}m{text}\x1b[0m\r\n").into_bytes()).await;
 }
 

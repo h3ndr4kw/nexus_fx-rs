@@ -51,6 +51,8 @@ pub enum WorkspaceError {
     UnknownProfile(String),
     #[error("unknown session: {0:?}")]
     UnknownSession(SessionId),
+    #[error("session {0:?} is not stopped")]
+    NotStopped(SessionId),
     #[error("{0}")]
     Route(#[from] SessionsError),
     #[error("i/o error: {0}")]
@@ -111,6 +113,15 @@ impl Inner {
         lock(&self.subscribers).retain(|tx| tx.send(event.clone()).is_ok());
     }
 
+    /// Emits an event for a session only while it is open. The check and the
+    /// emit share the `open` lock, so nothing for `id` follows its `Closed`.
+    fn emit_for(&self, id: SessionId, event: WorkspaceEvent) {
+        let open = lock(&self.open);
+        if open.contains_key(&id) {
+            self.emit(event);
+        }
+    }
+
     fn session(&self, id: SessionId) -> Option<Arc<Session>> {
         lock(&self.open).get(&id).cloned()
     }
@@ -125,6 +136,7 @@ impl Inner {
     fn detach(&self, id: SessionId) -> Option<Arc<Session>> {
         let session = lock(&self.open).remove(&id)?;
         session.generation.fetch_add(1, Ordering::AcqRel);
+        session.terminal.clear_on_frame();
         if let Some(conn) = lock(&session.connection).take() {
             conn.close();
         }
@@ -310,7 +322,7 @@ impl Workspace {
             let weak = weak.clone();
             move || {
                 if let Some(inner) = weak.upgrade() {
-                    inner.emit(WorkspaceEvent::FrameReady { id });
+                    inner.emit_for(id, WorkspaceEvent::FrameReady { id });
                 }
             }
         });
@@ -377,18 +389,48 @@ impl Workspace {
     pub fn restart_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
         let inner = &self.inner;
         let session = inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
-        let route = {
+        if !matches!(*lock(&session.status), ConnectionStatus::Stopped { .. } | ConnectionStatus::Failed { .. }) {
+            return Err(WorkspaceError::NotStopped(id));
+        }
+        let (host, route) = {
             let sessions = lock(&inner.sessions);
             let profile = sessions
                 .session(&session.profile_id)
                 .cloned()
                 .ok_or_else(|| WorkspaceError::UnknownProfile(session.profile_id.clone()))?;
-            sessions.resolve_route(&profile)?
+            (profile.host.clone(), sessions.resolve_route(&profile)?)
         };
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
+        // Dart's `_restartSession` (313ba7f) writes this line without a
+        // cursor-show sequence, so neither does this.
+        self.write_local(id, &format!("\r\n\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n"));
+        // A second restart is refused until the new connection reports.
+        *lock(&session.status) = ConnectionStatus::Connecting;
         replace_connection(&session, |old| old.close(), || launch(inner, &session, &route, &local_shell, size));
         Ok(())
+    }
+
+    /// Writes text to the session's screen only: not to the connection and
+    /// not to the log (Dart `writeLocal`). Unknown ids are skipped.
+    pub fn write_local(&self, id: SessionId, text: &str) {
+        if let Some(session) = self.inner.session(id) {
+            session.terminal.feed_local(text.as_bytes().to_vec());
+        }
+    }
+
+    /// Closes every open session and waits (bounded, as
+    /// `close_session_and_flush`) until all their logs are flushed.
+    pub async fn close_all_and_flush(&self) {
+        let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
+        let tasks: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| self.inner.detach(id))
+            .map(|session| self.inner.runtime.spawn(finish(session)))
+            .collect();
+        for task in tasks {
+            let _ = task.await;
+        }
     }
 
     /// Closes the session and returns at once; the log is flushed in the
@@ -542,10 +584,10 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
         return false;
     }
     *lock(&session.status) = status.clone();
-    inner.emit(WorkspaceEvent::StateChanged { id, status: status.clone() });
+    inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
     if matches!(status, ConnectionStatus::Stopped { .. }) {
         // Dart shows the block and then, with auto-close on, closes the tab.
-        session.terminal.feed(SESSION_STOPPED_BLOCK.as_bytes().to_vec()).await;
+        session.terminal.feed_local(SESSION_STOPPED_BLOCK.as_bytes().to_vec());
         if lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect {
             if let Some(session) = inner.detach(id) {
                 finish(session).await;
@@ -641,6 +683,7 @@ mod tests {
         let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
         let session = ws.inner.session(id).unwrap();
         let stale = session.generation.load(Ordering::Acquire);
+        *lock(&session.status) = stopped();
         ws.restart_session(id).unwrap();
         let current = session.generation.load(Ordering::Acquire);
         assert_ne!(stale, current);

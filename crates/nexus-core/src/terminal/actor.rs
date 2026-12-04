@@ -39,7 +39,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 enum Msg {
-    Output(Vec<u8>),
+    /// Bytes for the engine; the flag says whether the output tap sees them.
+    Output(Vec<u8>, bool),
     Key(KeyInput),
     Paste(String),
     Mouse(MouseInput),
@@ -138,10 +139,10 @@ impl TerminalHandle {
         !self.shared.closed.load(Ordering::Acquire) && self.tx.send(msg).is_ok()
     }
 
-    fn enqueue_output(&self, bytes: Vec<u8>) {
+    fn enqueue_output(&self, bytes: Vec<u8>, tapped: bool) {
         let len = bytes.len();
         self.shared.pending.fetch_add(len, Ordering::AcqRel);
-        if !self.send(Msg::Output(bytes)) {
+        if !self.send(Msg::Output(bytes, tapped)) {
             self.shared.pending.fetch_sub(len, Ordering::AcqRel);
         }
     }
@@ -158,7 +159,7 @@ impl TerminalHandle {
                 drained.await;
             }
         }
-        self.enqueue_output(bytes);
+        self.enqueue_output(bytes, true);
     }
 
     /// `feed` for blocking reader threads.
@@ -173,7 +174,14 @@ impl TerminalHandle {
                     .0;
             }
         }
-        self.enqueue_output(bytes);
+        self.enqueue_output(bytes, true);
+    }
+
+    /// Writes text of the app's own to the screen (Dart `writeLocal`). It
+    /// bypasses the output taps, so it is not logged, and does not wait for
+    /// the feeder's back-pressure.
+    pub fn feed_local(&self, bytes: Vec<u8>) {
+        self.enqueue_output(bytes, false);
     }
 
     /// Output bytes queued but not yet in the published frame.
@@ -236,6 +244,12 @@ impl TerminalHandle {
         *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(wake));
     }
 
+    /// Removes the wake callback; no frame callback runs after this returns
+    /// except one already in flight.
+    pub fn clear_on_frame(&self) {
+        *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Called on the terminal thread with each chunk of output right after it
     /// was written to the engine (output from `feed`, not replies). Keep it
     /// cheap.
@@ -291,7 +305,7 @@ enum Query {
 
 impl Worker {
     fn run(mut self) {
-        let mut output: VecDeque<Vec<u8>> = VecDeque::new();
+        let mut output: VecDeque<(Vec<u8>, bool)> = VecDeque::new();
         // Bytes in `output` not yet written to the engine.
         let mut queued: usize = 0;
         // Each query waits for the output that was queued ahead of it.
@@ -309,9 +323,9 @@ impl Worker {
             let mut controls: Vec<Msg> = Vec::new();
             for msg in first.into_iter().chain(std::iter::from_fn(|| self.rx.try_recv().ok())) {
                 match msg {
-                    Msg::Output(bytes) => {
+                    Msg::Output(bytes, tapped) => {
                         queued += bytes.len();
-                        output.push_back(bytes);
+                        output.push_back((bytes, tapped));
                     }
                     Msg::SelectionText(tx) => queries.push((Query::SelectionText(tx), queued)),
                     Msg::Text(scope, tx) => queries.push((Query::Text(scope, tx), queued)),
@@ -327,9 +341,9 @@ impl Worker {
             let tap = self.shared.tap.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut processed = 0usize;
             while processed < BATCH_BYTES {
-                let Some(bytes) = output.pop_front() else { break };
+                let Some((bytes, tapped)) = output.pop_front() else { break };
                 self.engine.write(&bytes);
-                if let Some(tap) = &tap {
+                if let (true, Some(tap)) = (tapped, &tap) {
                     tap(&bytes);
                 }
                 processed += bytes.len();
@@ -430,7 +444,7 @@ impl Worker {
             Msg::Clear => self.engine.clear(),
             Msg::Colors(colors) => self.engine.set_colors(&colors),
             Msg::VisibilityChanged => {}
-            Msg::Output(_) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Shutdown => {
+            Msg::Output(..) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Shutdown => {
                 unreachable!("sorted out before apply")
             }
         }
@@ -518,6 +532,20 @@ mod tests {
         settle(&h).await;
         assert_eq!(recv_within(&mut rx).await, b"[1;3R");
         assert_eq!(seen.lock().unwrap().as_slice(), b"ab[6ncd");
+    }
+
+    #[tokio::test]
+    async fn local_writes_reach_the_screen_but_not_the_output_tap() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        h.on_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+        h.feed(b"ab".to_vec()).await;
+        h.feed_local(b"LOCAL".to_vec());
+        h.feed(b"cd".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(seen.lock().unwrap().as_slice(), b"abcd");
+        assert!(h.text(TextScope::Screen).await.contains("abLOCALcd"));
     }
 
     #[tokio::test]

@@ -435,7 +435,7 @@ async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_it
     assert!(text.contains("Press <Return> to exit tab"), "{text}");
     assert!(text.contains("Press R to restart session"), "{text}");
     assert_eq!(nexus_core::workspace::SESSION_STOPPED_BLOCK, DART_STOPPED_BLOCK);
-    assert_eq!(count(&fed.lock().unwrap(), DART_STOPPED_BLOCK), 1, "fed to the terminal exactly");
+    assert_eq!(count(&fed.lock().unwrap(), DART_STOPPED_BLOCK), 0, "local text bypasses the taps");
     assert!(matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
 
     ws.restart_session(id).unwrap();
@@ -612,18 +612,20 @@ async fn restarting_ignores_the_old_connections_final_status() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
-    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "restart", srv.port);
     let id = ws.open_session(&profile.id, (100, 30)).unwrap();
-    let fed = capture(&ws, id);
     until(&mut rx, is_connected).await;
+    srv.close_channel().await;
+    until(&mut rx, is_stopped).await;
+    // Auto-close on now: a late status from the old connection must not
+    // close the restarted session.
+    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
     ws.restart_session(id).unwrap();
     let seen = until(&mut rx, is_connected).await;
     assert!(!seen.iter().any(is_stopped), "old status leaked: {seen:?}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(ws.open_sessions().len(), 1, "the restarted session stays open");
-    assert_eq!(count(&fed.lock().unwrap(), "Session stopped"), 0);
     while let Ok(e) = rx.try_recv() {
         assert!(!matches!(e, WorkspaceEvent::Closed { .. }) && !is_stopped(&e), "{e:?}");
     }
@@ -655,7 +657,7 @@ async fn closing_a_session_flushes_the_last_output_to_its_log() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn auto_close_logs_the_stopped_block() {
+async fn auto_close_does_not_log_the_stopped_block() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
@@ -671,12 +673,16 @@ async fn auto_close_logs_the_stopped_block() {
     let profile = ssh_profile(&ws, "autolog", srv.port);
     let id = open_connected(&ws, &mut rx, &profile).await;
     let path = ws.log_path(id).unwrap();
+    ws.terminal(id).unwrap().feed(b"kept-in-log".to_vec()).await;
     srv.close_channel().await;
     until(&mut rx, |e| matches!(e, WorkspaceEvent::Closed { .. })).await;
-    eventually("the stopped block is logged", || {
-        std::fs::read_to_string(&path).is_ok_and(|t| t.contains("Session stopped") && t.contains("to restart session"))
+    // The block is local text; the log has the session's own output only.
+    eventually("the log is flushed", || {
+        std::fs::read_to_string(&path).is_ok_and(|t| t.contains("kept-in-log"))
     })
     .await;
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(!log.contains("Session stopped"), "{log}");
 }
 
 #[test]
@@ -713,4 +719,93 @@ fn an_owned_runtime_workspace_opens_a_session_and_flushes_logs_on_drop() {
     drop(ws);
     assert!(std::fs::read_to_string(&path).unwrap().contains("bytes-at-drop"));
     drop(srv);
+}
+
+fn local_logged(env: &Env, ws: &Workspace) {
+    ws.settings()
+        .lock()
+        .unwrap()
+        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+        .unwrap();
+}
+
+async fn open_local(ws: &Workspace, rx: &mut UnboundedReceiver<WorkspaceEvent>) -> SessionId {
+    let id = ws.open_session("sess_local_default", (100, 30)).unwrap();
+    until(rx, is_connected).await;
+    id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_is_refused_while_connected() {
+    let env = Env::new();
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    assert!(matches!(ws.restart_session(id), Err(WorkspaceError::NotStopped(i)) if i == id));
+    ws.close_session_and_flush(id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_after_stop_writes_the_sys_line() {
+    let env = Env::new();
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    ws.send_bytes(&[id], b"exit\r");
+    until(&mut rx, is_stopped).await;
+    ws.restart_session(id).unwrap();
+    wait_text(&ws, id, "[SYS] Restarting session to ").await;
+    ws.close_session_and_flush(id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopped_block_is_on_screen_but_not_in_the_log() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    let path = ws.log_path(id).unwrap();
+    ws.send_bytes(&[id], b"exit\r");
+    until(&mut rx, is_stopped).await;
+    wait_text(&ws, id, "Session stopped").await;
+    ws.close_session_and_flush(id).await;
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(!log.contains("Session stopped"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_frame_ready_after_closed() {
+    let env = Env::new();
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    let terminal = ws.terminal(id).unwrap();
+    ws.close_session(id);
+    until(&mut rx, |e| *e == WorkspaceEvent::Closed { id }).await;
+    let end = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < end {
+        terminal.feed_local(b"more\r\n".to_vec());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while let Ok(e) = rx.try_recv() {
+        panic!("event after Closed: {e:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_all_and_flush_closes_every_session() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    let mut rx = ws.subscribe();
+    let a = open_local(&ws, &mut rx).await;
+    let b = open_local(&ws, &mut rx).await;
+    let (pa, pb) = (ws.log_path(a).unwrap(), ws.log_path(b).unwrap());
+    ws.terminal(a).unwrap().feed(b"tail-of-a".to_vec()).await;
+    ws.terminal(b).unwrap().feed(b"tail-of-b".to_vec()).await;
+    ws.close_all_and_flush().await;
+    assert!(ws.open_sessions().is_empty());
+    assert!(std::fs::read_to_string(&pa).unwrap().contains("tail-of-a"));
+    assert!(std::fs::read_to_string(&pb).unwrap().contains("tail-of-b"));
 }
