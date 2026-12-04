@@ -19,7 +19,7 @@ use crate::sessions::SessionsError;
 use crate::sessions::manager::{ResolvedRoute, SessionManager};
 use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
 use crate::settings::{SettingsStore, TerminalThemeMode};
-use crate::terminal::actor::{TerminalConfig, TerminalHandle, spawn_terminal};
+use crate::terminal::actor::{TapId, TerminalConfig, TerminalHandle, spawn_terminal};
 use crate::terminal::{TerminalColors, TextScope, builtin_colors};
 
 /// What the Dart app writes into a tab whose session ended
@@ -341,7 +341,7 @@ impl Workspace {
             ));
             let tap_logger = logger.clone();
             let carry: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-            terminal.on_output(move |bytes| {
+            terminal.add_output_tap(move |bytes| {
                 let text = decode_chunk(&mut lock(&carry), bytes);
                 tap_logger.write_output(&text);
             });
@@ -482,6 +482,48 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Sends `command` and Enter to each listed session and records it as a
+    /// `[CMD]` line in each session's log. Unknown ids are skipped.
+    pub fn send_command(&self, ids: &[SessionId], command: &str) {
+        for id in ids {
+            let Some(session) = self.inner.session(*id) else { continue };
+            if let Some(conn) = lock(&session.connection).clone() {
+                conn.send(format!("{command}
+").into_bytes());
+            }
+            if let Some(logger) = &session.logger {
+                logger.write_command(command);
+            }
+        }
+    }
+
+    /// The session's output as UTF-8 text (a character split across chunks is
+    /// joined). The receiver sees output from the moment of the call; dropping
+    /// it removes the tap on the next output, and closing the session ends it.
+    pub fn subscribe_output(&self, id: SessionId) -> Option<UnboundedReceiver<String>> {
+        let session = self.inner.session(id)?;
+        let (tx, rx) = unbounded_channel();
+        let terminal = session.terminal.clone();
+        let carry: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        let tap_id: Arc<std::sync::OnceLock<TapId>> = Arc::new(std::sync::OnceLock::new());
+        let id_cell = tap_id.clone();
+        let remover = terminal.clone();
+        let tap = terminal.add_output_tap(move |bytes| {
+            let text = decode_chunk(&mut lock(&carry), bytes);
+            if text.is_empty() {
+                return;
+            }
+            if tx.send(text).is_err() {
+                // Not registered yet: the next chunk retries.
+                if let Some(t) = id_cell.get() {
+                    remover.remove_output_tap(*t);
+                }
+            }
+        });
+        let _ = tap_id.set(tap);
+        Some(rx)
     }
 
     pub async fn read_text(&self, id: SessionId, scope: TextScope) -> Option<String> {

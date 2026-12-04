@@ -10,7 +10,7 @@
 //! typing stays responsive during a flood.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -37,6 +37,10 @@ pub struct TerminalConfig {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Identifies an output tap for `remove_output_tap`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TapId(u64);
 
 enum Msg {
     /// Bytes for the engine; the flag says whether the output tap sees them.
@@ -65,7 +69,8 @@ struct Shared {
     unread: AtomicBool,
     frame: Mutex<Arc<Frame>>,
     wake: Mutex<Option<Wake>>,
-    tap: Mutex<Option<Tap>>,
+    taps: Mutex<Vec<(u64, Tap)>>,
+    next_tap: AtomicU64,
     /// `cols << 16 | rows`.
     size: AtomicU32,
     drained: Notify,
@@ -112,7 +117,8 @@ pub fn spawn_terminal(
         unread: AtomicBool::new(false),
         frame: Mutex::new(Arc::new(Frame::default())),
         wake: Mutex::new(None),
-        tap: Mutex::new(None),
+        taps: Mutex::new(Vec::new()),
+        next_tap: AtomicU64::new(1),
         size: AtomicU32::new(pack(cols, rows)),
         drained: Notify::new(),
         drained_blocking: (Mutex::new(()), Condvar::new()),
@@ -124,6 +130,8 @@ pub fn spawn_terminal(
             let engine = new_engine(cols, rows, config.scrollback_lines, &config.colors);
             Worker { engine, rx, out: out_tx, shared: thread_shared.clone(), dirty: true }.run();
             thread_shared.closed.store(true, Ordering::Release);
+            // Taps may hold handles to this terminal; drop them with the thread.
+            thread_shared.taps.lock().unwrap_or_else(|e| e.into_inner()).clear();
             thread_shared.notify_drained();
         })
         .expect("could not start a terminal thread");
@@ -178,7 +186,7 @@ impl TerminalHandle {
     }
 
     /// Writes text of the app's own to the screen (Dart `writeLocal`). It
-    /// bypasses the output taps, so it is not logged, and does not wait for
+    /// bypasses all output taps, so it is not logged, and does not wait for
     /// the feeder's back-pressure.
     pub fn feed_local(&self, bytes: Vec<u8>) {
         self.enqueue_output(bytes, false);
@@ -250,11 +258,18 @@ impl TerminalHandle {
         *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Called on the terminal thread with each chunk of output right after it
-    /// was written to the engine (output from `feed`, not replies). Keep it
-    /// cheap.
-    pub fn on_output(&self, tap: impl Fn(&[u8]) + Send + Sync + 'static) {
-        *self.shared.tap.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tap));
+    /// Adds a callback run on the terminal thread with each chunk of output
+    /// right after it was written to the engine (output from `feed`, not
+    /// replies or local writes). Keep it cheap and never block.
+    pub fn add_output_tap(&self, tap: impl Fn(&[u8]) + Send + Sync + 'static) -> TapId {
+        let id = self.shared.next_tap.fetch_add(1, Ordering::AcqRel);
+        self.shared.taps.lock().unwrap_or_else(|e| e.into_inner()).push((id, Arc::new(tap)));
+        TapId(id)
+    }
+
+    /// Removes a tap; a chunk already being delivered may still reach it.
+    pub fn remove_output_tap(&self, id: TapId) {
+        self.shared.taps.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != id.0);
     }
 
     /// The latest published frame.
@@ -338,13 +353,22 @@ impl Worker {
                 self.apply(msg);
             }
 
-            let tap = self.shared.tap.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let taps: Vec<Tap> = self
+                .shared
+                .taps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect();
             let mut processed = 0usize;
             while processed < BATCH_BYTES {
                 let Some((bytes, tapped)) = output.pop_front() else { break };
                 self.engine.write(&bytes);
-                if let (true, Some(tap)) = (tapped, &tap) {
-                    tap(&bytes);
+                if tapped {
+                    for tap in &taps {
+                        tap(&bytes);
+                    }
                 }
                 processed += bytes.len();
                 self.dirty = true;
@@ -526,7 +550,7 @@ mod tests {
         let (h, mut rx) = spawn_terminal(cfg(80, 24));
         let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
         let sink = seen.clone();
-        h.on_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+        h.add_output_tap(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
         h.feed(b"ab[6n".to_vec()).await;
         h.feed(b"cd".to_vec()).await;
         settle(&h).await;
@@ -539,13 +563,30 @@ mod tests {
         let (h, _rx) = spawn_terminal(cfg(80, 24));
         let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
         let sink = seen.clone();
-        h.on_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+        h.add_output_tap(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
         h.feed(b"ab".to_vec()).await;
         h.feed_local(b"LOCAL".to_vec());
         h.feed(b"cd".to_vec()).await;
         settle(&h).await;
         assert_eq!(seen.lock().unwrap().as_slice(), b"abcd");
         assert!(h.text(TextScope::Screen).await.contains("abLOCALcd"));
+    }
+
+    #[tokio::test]
+    async fn every_tap_sees_fed_bytes_none_see_local_writes_and_removed_taps_stop() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        let (a, b) = (Arc::new(Mutex::new(Vec::<u8>::new())), Arc::new(Mutex::new(Vec::<u8>::new())));
+        let (sa, sb) = (a.clone(), b.clone());
+        let ida = h.add_output_tap(move |x| sa.lock().unwrap().extend_from_slice(x));
+        h.add_output_tap(move |x| sb.lock().unwrap().extend_from_slice(x));
+        h.feed(b"one".to_vec()).await;
+        h.feed_local(b"LOCAL".to_vec());
+        settle(&h).await;
+        h.remove_output_tap(ida);
+        h.feed(b"two".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(a.lock().unwrap().as_slice(), b"one");
+        assert_eq!(b.lock().unwrap().as_slice(), b"onetwo");
     }
 
     #[tokio::test]

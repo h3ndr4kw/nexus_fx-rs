@@ -407,7 +407,7 @@ const DART_STOPPED_BLOCK: &str = "\r\n\x1b[90m───────────�
 fn capture(ws: &Workspace, id: SessionId) -> Arc<std::sync::Mutex<Vec<u8>>> {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = seen.clone();
-    ws.terminal(id).unwrap().on_output(move |b| sink.lock().unwrap().extend_from_slice(b));
+    ws.terminal(id).unwrap().add_output_tap(move |b| sink.lock().unwrap().extend_from_slice(b));
     seen
 }
 
@@ -808,4 +808,69 @@ async fn close_all_and_flush_closes_every_session() {
     assert!(ws.open_sessions().is_empty());
     assert!(std::fs::read_to_string(&pa).unwrap().contains("tail-of-a"));
     assert!(std::fs::read_to_string(&pb).unwrap().contains("tail-of-b"));
+}
+
+async fn recv_until(rx: &mut UnboundedReceiver<String>, needle: &str) -> String {
+    let mut got = String::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !got.contains(needle) {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Some(t)) => got.push_str(&t),
+            _ => panic!("{needle:?} never arrived: {got:?}"),
+        }
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_output_subscribers_both_see_output() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    let path = ws.log_path(id).unwrap();
+    let mut a = ws.subscribe_output(id).unwrap();
+    let mut b = ws.subscribe_output(id).unwrap();
+    // The marker is split in the command so only the output contains it whole.
+    ws.send_bytes(&[id], b"echo split-mark\"\"er-1\r");
+    recv_until(&mut a, "split-marker-1").await;
+    recv_until(&mut b, "split-marker-1").await;
+    ws.close_session_and_flush(id).await;
+    assert!(std::fs::read_to_string(&path).unwrap().contains("split-marker-1"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_subscriber_is_removed() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    let path = ws.log_path(id).unwrap();
+    let a = ws.subscribe_output(id).unwrap();
+    let mut b = ws.subscribe_output(id).unwrap();
+    drop(a);
+    ws.send_bytes(&[id], b"echo after-drop-\"\"1\r");
+    recv_until(&mut b, "after-drop-1").await;
+    ws.send_bytes(&[id], b"echo after-drop-\"\"2\r");
+    recv_until(&mut b, "after-drop-2").await;
+    ws.close_session_and_flush(id).await;
+    assert!(std::fs::read_to_string(&path).unwrap().contains("after-drop-2"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn send_command_writes_a_cmd_line_to_the_log() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    let mut rx = ws.subscribe();
+    let id = open_local(&ws, &mut rx).await;
+    let path = ws.log_path(id).unwrap();
+    ws.send_command(&[id], "echo cmd-ran-\"\"ok");
+    wait_text(&ws, id, "cmd-ran-ok").await;
+    ws.close_session_and_flush(id).await;
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(log.contains("\r\n[CMD] echo cmd-ran-\"\"ok\r\n"), "{log:?}");
 }
