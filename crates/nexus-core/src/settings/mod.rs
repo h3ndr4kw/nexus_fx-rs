@@ -23,8 +23,8 @@ pub struct SettingsStore {
     path: PathBuf,
     settings: Settings,
     load_error: Option<String>,
-    /// Lets one `update_shared` at a time run from reading to committing.
-    gate: Arc<tokio::sync::Mutex<()>>,
+    /// Counts commits, so `update_shared` can tell that `update` ran meanwhile.
+    generation: u64,
 }
 
 impl SettingsStore {
@@ -39,7 +39,7 @@ impl SettingsStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
-        SettingsStore { path, settings, load_error, gate: Arc::default() }
+        SettingsStore { path, settings, load_error, generation: 0 }
     }
 
     pub fn get(&self) -> &Settings {
@@ -64,41 +64,51 @@ impl SettingsStore {
         }
         crate::fsio::write_atomic(&self.path, render_settings(&next).as_bytes())?;
         self.settings = next;
+        self.generation += 1;
         Ok(())
     }
 
     /// `update` for a store behind a mutex, for callers on the runtime: the
-    /// fsync happens on a blocking thread with the mutex released. The lock
-    /// is held only to read and to commit, and in-memory settings change
-    /// only after the write succeeded. Concurrent calls run one after the
-    /// other.
+    /// fsync happens on a blocking thread with the mutex released. The whole
+    /// operation runs to completion on that thread even when the returned
+    /// future is dropped, so disk and memory never disagree. The lock is held
+    /// only to read and to commit; memory changes only after the write
+    /// succeeded. If another update committed meanwhile (`generation`
+    /// moved), `change` is applied again to the newer settings, so no change
+    /// is lost. That is why `change` is `Fn`.
     pub async fn update_shared(
         store: &Arc<Mutex<SettingsStore>>,
-        change: impl FnOnce(&mut Settings) + Send,
+        change: impl Fn(&mut Settings) + Send + 'static,
     ) -> Result<(), SettingsError> {
-        let gate = lock(store).gate.clone();
-        let _turn = gate.lock_owned().await;
-        let (path, next, text) = {
-            let this = lock(store);
-            if this.load_error.is_some() {
-                return Err(SettingsError::ReadOnly);
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), SettingsError> {
+            loop {
+                let (path, next, text, seen) = {
+                    let this = lock(&store);
+                    if this.load_error.is_some() {
+                        return Err(SettingsError::ReadOnly);
+                    }
+                    let mut next = this.settings.clone();
+                    change(&mut next);
+                    next.clamp();
+                    let text = render_settings(&next);
+                    (this.path.clone(), next, text, this.generation)
+                };
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                crate::fsio::write_atomic(&path, text.as_bytes())?;
+                let mut this = lock(&store);
+                if this.generation == seen {
+                    this.settings = next;
+                    this.generation += 1;
+                    return Ok(());
+                }
+                // Another update got in between: redo on top of it.
             }
-            let mut next = this.settings.clone();
-            change(&mut next);
-            next.clamp();
-            let text = render_settings(&next);
-            (this.path.clone(), next, text)
-        };
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            crate::fsio::write_atomic(&path, text.as_bytes())
         })
         .await
-        .map_err(std::io::Error::other)??;
-        lock(store).settings = next;
-        Ok(())
+        .map_err(std::io::Error::other)?
     }
 }
 
@@ -109,6 +119,7 @@ fn lock(store: &Mutex<SettingsStore>) -> MutexGuard<'_, SettingsStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn load_never_writes_and_a_missing_file_gives_defaults() {
@@ -169,6 +180,49 @@ mod tests {
         SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 195.4).await.unwrap();
         assert_eq!(store.lock().unwrap().get().left_sidebar_width, 195.4);
         assert_eq!(SettingsStore::load(path).get().left_sidebar_width, 195.0);
+    }
+
+    fn slow_store() -> (tempfile::TempDir, PathBuf, Arc<Mutex<SettingsStore>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::fsio::SLOW_WRITE_FILE);
+        let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
+        (dir, path, store)
+    }
+
+    #[tokio::test]
+    async fn a_sync_update_during_update_shared_loses_neither_change() {
+        let (_d, path, store) = slow_store();
+        let shared = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 200.0).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        store.lock().unwrap().update(|s| s.nexus_terminal_font_size = 20.0).unwrap();
+        shared.await.unwrap().unwrap();
+        let in_memory = store.lock().unwrap().get().clone();
+        assert_eq!((in_memory.left_sidebar_width, in_memory.nexus_terminal_font_size), (200.0, 20.0));
+        let on_disk = SettingsStore::load(path).get().clone();
+        assert_eq!((on_disk.left_sidebar_width, on_disk.nexus_terminal_font_size), (200.0, 20.0));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_update_shared_still_leaves_memory_equal_to_disk() {
+        let (_d, path, store) = slow_store();
+        let task = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 200.0).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        task.abort();
+        let _ = task.await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let in_memory = store.lock().unwrap().get().left_sidebar_width;
+        assert_eq!(in_memory, SettingsStore::load(path).get().left_sidebar_width);
+        assert_eq!(in_memory, 200.0);
     }
 
     #[tokio::test]

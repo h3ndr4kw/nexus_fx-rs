@@ -180,13 +180,15 @@ pub struct KnownHosts {
     entries: Vec<Entry>,
     session: Vec<Entry>,
     load_error: Option<String>,
+    /// Orders `trust_off_lock` writes, which happen outside the store's lock.
+    save_gate: Arc<Mutex<()>>,
 }
 
 impl KnownHosts {
     /// Reads `path`. A missing file is an empty store; an unreadable or
     /// unparseable one gives an empty read-only store. Never writes.
     pub fn load(path: PathBuf) -> KnownHosts {
-        let mut kh = KnownHosts { path, entries: vec![], session: vec![], load_error: None };
+        let mut kh = KnownHosts { path, entries: vec![], session: vec![], load_error: None, save_gate: Arc::default() };
         match std::fs::read_to_string(&kh.path) {
             Ok(text) => match serde_json::from_str::<Value>(&text) {
                 Ok(data) => {
@@ -210,16 +212,23 @@ impl KnownHosts {
         self.entries.iter().chain(self.session.iter())
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    /// What `save` would write; `None` while the store is read-only.
+    fn render(&self) -> std::io::Result<Option<String>> {
         if self.load_error.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let doc = json!({
             "version": 1,
             "hosts": self.entries.iter().map(Entry::to_json).collect::<Vec<_>>(),
         });
-        let text = serde_json::to_string_pretty(&doc).map_err(std::io::Error::other)?;
-        write_atomic(&self.path, text.as_bytes())
+        serde_json::to_string_pretty(&doc).map(Some).map_err(std::io::Error::other)
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        match self.render()? {
+            Some(text) => write_atomic(&self.path, text.as_bytes()),
+            None => Ok(()),
+        }
     }
 
     pub fn check(&self, host: &str, port: u16, key_type: &str, fingerprint: &str) -> HostKeyStatus {
@@ -266,6 +275,22 @@ impl KnownHosts {
         fingerprint: &str,
         persist: bool,
     ) -> std::io::Result<()> {
+        if self.apply_trust(host, port, key_type, fingerprint, persist) {
+            self.save()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The in-memory half of `trust`; says whether the file must be rewritten.
+    fn apply_trust(
+        &mut self,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+        persist: bool,
+    ) -> bool {
         let h = norm_host(host);
         let stale = |e: &Entry| same_kind(e, &h, port, key_type, fingerprint);
         self.session.retain(|e| !stale(e));
@@ -281,19 +306,56 @@ impl KnownHosts {
             self.entries.retain(|e| !same_kind(e, &h, port, key_type, fingerprint));
             if self.load_error.is_some() {
                 self.session.push(entry);
-                return Ok(());
+                return false;
             }
             self.entries.push(entry);
-            self.save()
+            true
         } else {
-            let mut result = Ok(());
             if had_persisted {
                 self.entries.retain(|e| !same_kind(e, &h, port, key_type, fingerprint));
-                result = self.save();
             }
             self.session.push(entry);
-            result
+            had_persisted
         }
+    }
+
+    /// `trust` for a store behind a mutex: the lock is held only to work out
+    /// what to write and to update memory, not during the fsync. Memory
+    /// follows the file after a successful write; after a failed one the key
+    /// is trusted for this run only and the error is returned. Concurrent
+    /// calls write one after the other.
+    fn trust_off_lock(
+        hosts: &Mutex<KnownHosts>,
+        host: &str,
+        port: u16,
+        key_type: &str,
+        fingerprint: &str,
+        persist: bool,
+    ) -> std::io::Result<()> {
+        let gate = lock(hosts).save_gate.clone();
+        let _turn = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let planned = {
+            let kh = lock(hosts);
+            let mut probe = KnownHosts {
+                path: kh.path.clone(),
+                entries: kh.entries.clone(),
+                session: kh.session.clone(),
+                load_error: kh.load_error.clone(),
+                save_gate: kh.save_gate.clone(),
+            };
+            if probe.apply_trust(host, port, key_type, fingerprint, persist) {
+                probe.render()?.map(|text| (kh.path.clone(), text))
+            } else {
+                None
+            }
+        };
+        let written = match planned {
+            Some((path, text)) => write_atomic(&path, text.as_bytes()),
+            None => Ok(()),
+        };
+        let persist = persist && written.is_ok();
+        lock(hosts).apply_trust(host, port, key_type, fingerprint, persist);
+        written
     }
 
     pub fn remove(&mut self, host: &str, port: u16) -> std::io::Result<()> {
@@ -516,7 +578,7 @@ async fn settle(
     // leaves the key trusted in memory; the user decided to proceed.
     let Subject { host, port, key_type, fingerprint } = subject;
     let _ = tokio::task::spawn_blocking(move || {
-        let _ = lock(&hosts).trust(&host, port, &key_type, &fingerprint, persist);
+        let _ = KnownHosts::trust_off_lock(&hosts, &host, port, &key_type, &fingerprint, persist);
     })
     .await;
     let _ = tx.send(Some(true));
