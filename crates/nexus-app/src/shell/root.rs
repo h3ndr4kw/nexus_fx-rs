@@ -10,11 +10,13 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, point, prelude::FluentBuilder, px,
 };
+use nexus_core::known_hosts::HostKeyDecision;
 use nexus_core::paths::FirstRunImport;
 use nexus_core::settings::{AppTheme, SettingsStore};
 use nexus_core::terminal::input::Mods;
 use nexus_core::workspace::Workspace;
 
+use crate::host_key::{self, HostKeyQueue, PromptEvent, PromptReceiver, QueueStep};
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
@@ -125,6 +127,9 @@ pub struct Root {
     retrying: bool,
     toasts: ToastQueue,
     modals: ModalStack,
+    host_keys: HostKeyQueue,
+    /// The open host-key dialog, closed by request (never by session).
+    host_key_view: Option<AnyView>,
     nexus_page: Entity<Placeholder>,
     file_explorer_page: Entity<Placeholder>,
     settings_page: Entity<Placeholder>,
@@ -157,6 +162,8 @@ impl Root {
             retrying: false,
             toasts: ToastQueue::default(),
             modals: ModalStack::default(),
+            host_keys: HostKeyQueue::default(),
+            host_key_view: None,
             nexus_page: cx.new(|_| Placeholder::new("Nexus")),
             file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
             settings_page: cx.new(|_| Placeholder::new("Settings")),
@@ -203,7 +210,59 @@ impl Root {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn modal_count(&self) -> usize {
+        self.modals.len()
+    }
+
+    /// Shows the host-key prompts `UiPrompter` sends, one dialog at a time.
+    /// Prompts sent before this call wait in the channel.
+    pub fn attach_host_key_prompts(&mut self, mut prompts: PromptReceiver, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = prompts.recv().await {
+                if this.update(cx, |root, cx| root.on_prompt_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_prompt_event(&mut self, event: PromptEvent, cx: &mut Context<Self>) {
+        let step = match event {
+            PromptEvent::Ask(prompt, reply) => self.host_keys.ask(prompt, reply),
+            PromptEvent::Cancel(request) => self.host_keys.cancel(request),
+        };
+        self.apply_host_key_step(step, cx);
+    }
+
+    /// A button (or Escape / Enter) in the host-key dialog for `request`.
+    pub fn answer_host_key(&mut self, request: u64, decision: HostKeyDecision, cx: &mut Context<Self>) {
+        let step = self.host_keys.answer(request, decision);
+        self.apply_host_key_step(step, cx);
+    }
+
+    fn apply_host_key_step(&mut self, step: QueueStep, cx: &mut Context<Self>) {
+        if step.close
+            && let Some(view) = self.host_key_view.take()
+        {
+            self.modals.remove(&view, self.focus.clone());
+        }
+        if let Some(prompt) = step.show {
+            let (view, focus) = host_key::new_dialog(prompt, cx);
+            self.host_key_view = Some(view.clone());
+            self.modals.push_with(view, focus, ModalOptions { dismiss_on_barrier: false, ..Default::default() });
+        }
+        cx.notify();
+    }
+
     pub fn pop_modal(&mut self, cx: &mut Context<Self>) {
+        // Closing the host-key dialog any other way still answers it.
+        let top_is_host_key = matches!((self.modals.top(), &self.host_key_view), (Some((top, _)), Some(v)) if top.entity_id() == v.entity_id());
+        if top_is_host_key && let Some(request) = self.host_keys.open_request() {
+            self.answer_host_key(request, HostKeyDecision::Reject, cx);
+            return;
+        }
         self.modals.pop();
         cx.notify();
     }

@@ -179,6 +179,8 @@ pub enum ButtonKind {
     Secondary,
     /// `ElevatedButton` in the error colour.
     Danger,
+    /// `TextButton` in the error colour.
+    DangerText,
 }
 
 /// The fill and text colours of a button; `None` fill is a text button.
@@ -187,6 +189,7 @@ fn button_colors(kind: ButtonKind, p: &AppPalette) -> (Option<Rgba8>, Rgba8) {
         ButtonKind::Primary => (Some(p.primary), Rgba8::WHITE),
         ButtonKind::Danger => (Some(p.error), Rgba8::WHITE),
         ButtonKind::Secondary => (None, p.primary),
+        ButtonKind::DangerText => (None, p.error),
     }
 }
 

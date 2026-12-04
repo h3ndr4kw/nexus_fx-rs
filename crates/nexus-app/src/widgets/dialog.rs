@@ -121,6 +121,21 @@ impl ModalStack {
         }
     }
 
+    /// Closes `view` wherever it is in the stack (a dialog the core withdrew).
+    /// Focus moves only when it was the top modal: to where it was when it
+    /// opened, the modal below, or `fallback`.
+    pub fn remove(&mut self, view: &AnyView, fallback: FocusHandle) {
+        let Some(i) = self.entries.iter().position(|e| e.view.entity_id() == view.entity_id()) else {
+            return;
+        };
+        let was_top = i + 1 == self.entries.len();
+        let removed = self.entries.remove(i);
+        if was_top {
+            self.pending_focus =
+                Some(removed.options.restore_focus.or_else(|| self.entries.last().map(|e| e.focus.clone())).unwrap_or(fallback));
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         !self.entries.is_empty()
     }

@@ -1,6 +1,7 @@
 //! NexusFX desktop app: the gpui shell on `nexus-core` (Stage 1B).
 
 mod assets;
+mod host_key;
 mod palette;
 mod properties;
 mod sessions;
@@ -21,11 +22,11 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use nexus_core::known_hosts::RejectAll;
 use nexus_core::paths::AppPaths;
 use nexus_core::terminal::TextScope;
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceConfig};
 
+use host_key::UiPrompter;
 use shell::root::Root;
 use theme::Theme;
 
@@ -90,9 +91,12 @@ fn smoke_check(workspace: &Workspace) -> bool {
 
 fn main() {
     let smoke = std::env::args().any(|a| a == "--smoke");
+    // Made before the window: prompts arriving earlier wait in its channel
+    // until `Root` drains it.
+    let (prompter, host_key_prompts) = UiPrompter::new();
     let workspace = Workspace::start(WorkspaceConfig {
         paths: AppPaths::from_env(),
-        prompter: Arc::new(RejectAll),
+        prompter: Arc::new(prompter),
         runtime: None,
     });
     let (app_theme, terminal_mode, sessions_at_startup) = {
@@ -129,7 +133,11 @@ fn main() {
         };
         let root_workspace = app_workspace.clone();
         let opened = cx.open_window(options, move |window, cx| {
-            let root = cx.new(|cx| Root::new(root_workspace, SharedString::from(APP_TITLE), cx));
+            let root = cx.new(|cx| {
+                let mut root = Root::new(root_workspace, SharedString::from(APP_TITLE), cx);
+                root.attach_host_key_prompts(host_key_prompts, cx);
+                root
+            });
             let focus = root.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
             if sessions_at_startup && !smoke {

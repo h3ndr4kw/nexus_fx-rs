@@ -201,3 +201,33 @@ of this has been seen on screen: all "to check" once reachable.
   `Folder Properties`, `Folder Name`, `Description`, Cancel / Save.
 - The eight new icons are byte copies of google/material-design-icons
   `src/<category>/<name>/materialicons[outlined]/24px.svg`.
+
+## Task 16: Host-key dialog (`host_key_dialog.dart` @ 313ba7f)
+
+To check (open both variants against the test SSH server in
+`crates/nexus-core/tests/support`, fresh `known_hosts.json`, then a changed key):
+- Card 520 wide (Dart `maxWidth: 480` content + 2 x 20 padding), radius 6,
+  1 px border in warning (unknown) / error (changed) at 0.6, surface fill,
+  barrier not dismissible: to check.
+- Title row: `verified_user` outlined / `gpp_bad` outlined 20 px in the tone,
+  10 px gap, 15 px semibold title colour: to check.
+- Body 13 px, line height 1.45; the target (`host` or `host:port`) is bold in
+  the title colour but NOT monospace (gpui highlight runs cannot change the
+  font family): to check.
+- Fingerprint boxes: background fill, radius 4, padding 12/8/4/8, label
+  `<label> · <keyType>` 11 px, fingerprint Consolas 12.5 (old key struck
+  through in text colour), copy button (`copy_rounded` 16, tooltip
+  `Copy fingerprint`): to check. The fingerprint is not selectable (Dart
+  `SelectableText`); use the copy button.
+- Buttons: unknown = Cancel (text) / Connect once (text; Dart is an outlined
+  button) / Trust & connect (filled primary); changed = Replace key &
+  connect (error text) / Cancel connection (filled primary). Dart's Cancel
+  text is `textColor`, ours the primary text-button colour: to check.
+- Enter takes the Dart `autofocus` button (Trust & connect / Cancel
+  connection) instead of a focused button; Escape rejects.
+- One dialog at a time; a withdrawn prompt (`Prompter::cancel`) closes its
+  dialog or leaves the queue silently.
+- Icons are byte copies of google/material-design-icons
+  `src/action/verified_user/materialiconsoutlined`,
+  `src/device/gpp_bad/materialiconsoutlined`,
+  `src/content/content_copy/materialiconsround` (24px.svg).
