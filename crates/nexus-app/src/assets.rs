@@ -35,6 +35,7 @@ macro_rules! icons {
 
 icons! {
     Bolt => "bolt.svg",
+    KeyboardArrowDown => "keyboard_arrow_down.svg",
     Check => "check.svg",
     CloudQueue => "cloud_queue.svg",
     Close => "close.svg",

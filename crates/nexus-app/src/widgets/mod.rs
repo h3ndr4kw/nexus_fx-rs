@@ -10,3 +10,8 @@ pub mod dialog;
 pub mod field;
 #[allow(dead_code)]
 pub mod menu;
+// Task 15 (Properties dialog) is the first user of the dropdown.
+#[allow(dead_code)]
+pub mod fuzzy;
+#[allow(dead_code)]
+pub mod fuzzy_dropdown;
