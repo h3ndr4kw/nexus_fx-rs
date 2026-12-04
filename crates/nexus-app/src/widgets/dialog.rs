@@ -130,6 +130,13 @@ impl ModalStack {
         };
         let was_top = i + 1 == self.entries.len();
         let removed = self.entries.remove(i);
+        // Modals above that would hand focus back to the removed one hand it
+        // to where the removed one would have.
+        for upper in &mut self.entries[i..] {
+            if upper.options.restore_focus.as_ref() == Some(&removed.focus) {
+                upper.options.restore_focus = removed.options.restore_focus.clone();
+            }
+        }
         if was_top {
             self.pending_focus =
                 Some(removed.options.restore_focus.or_else(|| self.entries.last().map(|e| e.focus.clone())).unwrap_or(fallback));
@@ -464,6 +471,22 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, point, size};
     use nexus_core::settings::{AppTheme, TerminalThemeMode};
+
+    #[gpui::test]
+    fn removing_a_lower_modal_passes_its_restore_focus_up(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let (base, lower, upper, fallback) = (cx.focus_handle(), cx.focus_handle(), cx.focus_handle(), cx.focus_handle());
+            let view_a: AnyView = cx.new(|_| gpui::Empty).into();
+            let view_b: AnyView = cx.new(|_| gpui::Empty).into();
+            let mut stack = ModalStack::default();
+            stack.push_with(view_a.clone(), lower.clone(), ModalOptions { restore_focus: Some(base.clone()), ..Default::default() });
+            stack.push_with(view_b, upper, ModalOptions { restore_focus: Some(lower), ..Default::default() });
+            stack.take_focus_request();
+            stack.remove(&view_a, fallback);
+            assert!(stack.take_focus_request().is_none(), "focus stays on the top modal");
+            assert_eq!(stack.top().and_then(|(_, o)| o.restore_focus.clone()), Some(base));
+        });
+    }
 
     const WINDOW: (f32, f32) = (1400.0, 1000.0);
     const DIALOG: (f32, f32) = (300.0, 200.0);

@@ -181,6 +181,10 @@ pub enum ButtonKind {
     Danger,
     /// `TextButton` in the error colour.
     DangerText,
+    /// `TextButton` in the plain text colour (`foregroundColor: textColor`).
+    PlainText,
+    /// `OutlinedButton`: title-colour text, input-border outline.
+    Outlined,
 }
 
 /// The fill and text colours of a button; `None` fill is a text button.
@@ -190,7 +194,14 @@ fn button_colors(kind: ButtonKind, p: &AppPalette) -> (Option<Rgba8>, Rgba8) {
         ButtonKind::Danger => (Some(p.error), Rgba8::WHITE),
         ButtonKind::Secondary => (None, p.primary),
         ButtonKind::DangerText => (None, p.error),
+        ButtonKind::PlainText => (None, p.text),
+        ButtonKind::Outlined => (None, p.title),
     }
+}
+
+/// The outline colour, for `Outlined` only.
+fn button_border(kind: ButtonKind, p: &AppPalette) -> Option<Rgba8> {
+    (kind == ButtonKind::Outlined).then_some(p.input_border)
 }
 
 /// A Material 3 dialog button: 40 px high, stadium shape, 14 px medium text.
@@ -226,6 +237,7 @@ impl RenderOnce for DialogButton {
         let handle = focus.read(cx).clone();
         let focused = handle.is_focused(window);
         let (fill, text) = button_colors(self.kind, p);
+        let outline = button_border(self.kind, p);
         let enabled = self.enabled;
         let click = self.on_click.clone();
         let key = self.on_click;
@@ -235,7 +247,8 @@ impl RenderOnce for DialogButton {
             .id(self.id)
             .track_focus(&handle)
             .h(px(40.0))
-            .px(px(if fill.is_some() { 24.0 } else { 12.0 }))
+            .px(px(if fill.is_some() || outline.is_some() { 24.0 } else { 12.0 }))
+            .when_some(outline, |d, c| d.border_1().border_color(c.hsla()))
             .flex()
             .items_center()
             .justify_center()
@@ -272,5 +285,10 @@ mod tests {
         assert_eq!(button_colors(ButtonKind::Danger, p), (Some(p.error), Rgba8::WHITE));
         assert_eq!(button_colors(ButtonKind::Primary, p), (Some(p.primary), Rgba8::WHITE));
         assert_eq!(button_colors(ButtonKind::Secondary, p), (None, p.primary));
+        assert_eq!(button_colors(ButtonKind::DangerText, p), (None, p.error));
+        assert_eq!(button_colors(ButtonKind::PlainText, p), (None, p.text));
+        assert_eq!(button_colors(ButtonKind::Outlined, p), (None, p.title));
+        assert_eq!(button_border(ButtonKind::Outlined, p), Some(p.input_border));
+        assert_eq!(button_border(ButtonKind::Secondary, p), None);
     }
 }

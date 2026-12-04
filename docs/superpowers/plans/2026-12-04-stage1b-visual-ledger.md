@@ -219,10 +219,10 @@ To check (open both variants against the test SSH server in
   through in text colour), copy button (`copy_rounded` 16, tooltip
   `Copy fingerprint`): to check. The fingerprint is not selectable (Dart
   `SelectableText`); use the copy button.
-- Buttons: unknown = Cancel (text) / Connect once (text; Dart is an outlined
-  button) / Trust & connect (filled primary); changed = Replace key &
-  connect (error text) / Cancel connection (filled primary). Dart's Cancel
-  text is `textColor`, ours the primary text-button colour: to check.
+- Buttons: unknown = Cancel (text-colour text button) / Connect once
+  (outlined: title text, 1 px input-border outline) / Trust & connect (filled
+  primary); changed = Replace key & connect (error text) / Cancel connection
+  (filled primary): to check.
 - Enter takes the Dart `autofocus` button (Trust & connect / Cancel
   connection) instead of a focused button; Escape rejects.
 - One dialog at a time; a withdrawn prompt (`Prompter::cancel`) closes its

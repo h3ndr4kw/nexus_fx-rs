@@ -225,15 +225,14 @@ fn answer(request: u64, decision: HostKeyDecision, window: &mut Window, cx: &mut
     }
 }
 
-/// Dart's button styles: the autofocus button filled, Replace in the error
-/// colour, the rest text buttons.
+/// Dart's button styles: the autofocus button filled, Replace an error text
+/// button, Cancel a text-colour text button, Connect once outlined.
 fn button_kind(status: HostKeyStatus, decision: HostKeyDecision) -> ButtonKind {
-    if status == HostKeyStatus::Changed && decision == HostKeyDecision::TrustAlways {
-        ButtonKind::DangerText
-    } else if decision == default_decision(status) {
-        ButtonKind::Primary
-    } else {
-        ButtonKind::Secondary
+    match (status == HostKeyStatus::Changed, decision) {
+        (_, d) if d == default_decision(status) => ButtonKind::Primary,
+        (true, _) => ButtonKind::DangerText,
+        (false, HostKeyDecision::TrustOnce) => ButtonKind::Outlined,
+        (false, _) => ButtonKind::PlainText,
     }
 }
 
@@ -430,6 +429,13 @@ mod tests {
     }
 
     #[test]
+    fn button_kinds_follow_the_dart_styles() {
+        let kinds = |s| buttons(s).iter().map(|&(_, d)| button_kind(s, d)).collect::<Vec<_>>();
+        assert_eq!(kinds(HostKeyStatus::Unknown), [ButtonKind::PlainText, ButtonKind::Outlined, ButtonKind::Primary]);
+        assert_eq!(kinds(HostKeyStatus::Changed), [ButtonKind::DangerText, ButtonKind::Primary]);
+    }
+
+    #[test]
     fn first_contact_text() {
         let t = dialog_text(&unknown(1));
         assert_eq!(t.title, "Verify host identity");
@@ -512,7 +518,10 @@ mod tests {
     }
 
     fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, UiPrompter, &mut VisualTestContext) {
-        let home = std::env::temp_dir().join(format!("nexus-host-key-test-{}", std::process::id()));
+        // One home per test: tests run in parallel.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("nexus-host-key-test-{}-{n}", std::process::id()));
         let (prompter, prompts) = UiPrompter::new();
         let workspace = Workspace::start(WorkspaceConfig {
             paths: AppPaths::with_roots(&home, &home.join("Documents")),
