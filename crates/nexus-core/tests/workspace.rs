@@ -9,6 +9,7 @@ use std::time::Duration;
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::known_hosts::{HostKeyDecision, HostKeyPrompt, Prompter};
 use nexus_core::paths::{AppPaths, FirstRunImport};
+use nexus_core::settings::SettingsStore;
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::{JumpHostMode, SessionProfile};
 use nexus_core::terminal::TextScope;
@@ -168,7 +169,7 @@ async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folde
     assert!(env.paths.sessions_file().is_file());
 
     // Use the workspace a bit, then check the Dart side is untouched.
-    ws.settings().lock().unwrap().update(|s| s.nexus_auto_session_logging = false).unwrap();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_session_logging = false).unwrap();
     assert_eq!(tree(&dart), before);
     assert_eq!(std::fs::read(dart.join("sessions.json")).unwrap(), before_bytes);
 
@@ -237,10 +238,7 @@ async fn follow_app_theme_falls_back_to_antigravity_dark_for_the_terminal_colour
     use nexus_core::terminal::builtin_colors;
     let env = Env::new();
     let ws = env.start();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.nexus_terminal_theme_mode = TerminalThemeMode::FollowAppTheme)
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_terminal_theme_mode = TerminalThemeMode::FollowAppTheme)
         .unwrap();
     let dark = builtin_colors(TerminalThemeMode::AntigravityDark).unwrap();
     assert_eq!(ws.terminal_colors(), dark);
@@ -452,7 +450,7 @@ async fn auto_close_emits_closed_after_stopped() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
-    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "auto", srv.port);
     let id = open_connected(&ws, &mut rx, &profile).await;
@@ -474,10 +472,7 @@ async fn session_logging_writes_under_the_logs_folder_setting() {
     let srv = server().await;
     let ws = env.start();
     let logs = env.logs();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = logs.to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = logs.to_string_lossy().into_owned())
         .unwrap();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "logged", srv.port);
@@ -501,10 +496,7 @@ async fn logging_is_off_when_either_switch_is_off() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = env.logs().to_string_lossy().into_owned())
         .unwrap();
     let mut rx = ws.subscribe();
     let on = ssh_profile(&ws, "on", srv.port);
@@ -517,7 +509,7 @@ async fn logging_is_off_when_either_switch_is_off() {
     assert!(ws.log_path(id).is_none());
 
     // Global switch off.
-    ws.settings().lock().unwrap().update(|s| s.nexus_auto_session_logging = false).unwrap();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_session_logging = false).unwrap();
     let id2 = open_connected(&ws, &mut rx, &on).await;
     assert!(ws.log_path(id2).is_none());
     assert!(!env.logs().exists(), "no log folder may be created");
@@ -528,10 +520,7 @@ async fn save_output_writes_the_whole_buffer() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = env.logs().to_string_lossy().into_owned())
         .unwrap();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "saved", srv.port);
@@ -620,7 +609,7 @@ async fn restarting_ignores_the_old_connections_final_status() {
     until(&mut rx, is_stopped).await;
     // Auto-close on now: a late status from the old connection must not
     // close the restarted session.
-    ws.settings().lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
     ws.restart_session(id).unwrap();
     let seen = until(&mut rx, is_connected).await;
     assert!(!seen.iter().any(is_stopped), "old status leaked: {seen:?}");
@@ -634,10 +623,7 @@ async fn restarting_ignores_the_old_connections_final_status() {
 
 async fn logged_workspace(env: &Env, srv: &TestServer) -> (Workspace, UnboundedReceiver<WorkspaceEvent>, SessionId) {
     let ws = env.start();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = env.logs().to_string_lossy().into_owned())
         .unwrap();
     let mut rx = ws.subscribe();
     let profile = ssh_profile(&ws, "flush", srv.port);
@@ -661,10 +647,7 @@ async fn auto_close_does_not_log_the_stopped_block() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| {
+    SettingsStore::update_blocking(&ws.settings(), |s| {
             s.nexus_auto_close_tab_on_disconnect = true;
             s.logs_folder = env.logs().to_string_lossy().into_owned();
         })
@@ -693,10 +676,7 @@ fn an_owned_runtime_workspace_opens_a_session_and_flushes_logs_on_drop() {
         prompter: Arc::new(TrustAlways),
         runtime: None,
     });
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = env.logs().to_string_lossy().into_owned())
         .unwrap();
     let handle = ws.runtime();
     let (srv, path) = handle.block_on(async {
@@ -722,10 +702,7 @@ fn an_owned_runtime_workspace_opens_a_session_and_flushes_logs_on_drop() {
 }
 
 fn local_logged(env: &Env, ws: &Workspace) {
-    ws.settings()
-        .lock()
-        .unwrap()
-        .update(|s| s.logs_folder = env.logs().to_string_lossy().into_owned())
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = env.logs().to_string_lossy().into_owned())
         .unwrap();
 }
 

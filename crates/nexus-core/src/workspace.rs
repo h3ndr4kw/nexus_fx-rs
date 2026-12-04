@@ -746,7 +746,7 @@ mod tests {
         assert_ne!(stale, current);
 
         // Auto-close on: a stale Stopped must neither close nor feed.
-        ws.inner.settings.lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
+        SettingsStore::update_blocking(&ws.inner.settings, |s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
         assert!(!on_status(&ws.inner, id, stale, stopped()).await);
         assert_eq!(ws.open_sessions().len(), 1, "the session stays open");
         assert!(!matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
@@ -754,7 +754,7 @@ mod tests {
         assert!(!text.contains("Session stopped"), "{text}");
 
         // Auto-close off: the current generation feeds the block.
-        ws.inner.settings.lock().unwrap().update(|s| s.nexus_auto_close_tab_on_disconnect = false).unwrap();
+        SettingsStore::update_blocking(&ws.inner.settings, |s| s.nexus_auto_close_tab_on_disconnect = false).unwrap();
         assert!(on_status(&ws.inner, id, current, stopped()).await);
         let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
         assert!(text.contains("Session stopped"), "{text}");

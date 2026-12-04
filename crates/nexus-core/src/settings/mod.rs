@@ -23,8 +23,8 @@ pub struct SettingsStore {
     path: PathBuf,
     settings: Settings,
     load_error: Option<String>,
-    /// Counts commits, so `update_shared` can tell that `update` ran meanwhile.
-    generation: u64,
+    /// Held by a writer from reading to committing; see `update_blocking`.
+    gate: Arc<Mutex<()>>,
 }
 
 impl SettingsStore {
@@ -39,7 +39,7 @@ impl SettingsStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
-        SettingsStore { path, settings, load_error, generation: 0 }
+        SettingsStore { path, settings, load_error, gate: Arc::default() }
     }
 
     pub fn get(&self) -> &Settings {
@@ -52,63 +52,51 @@ impl SettingsStore {
 
     /// Apply `change`, clamp to the Dart ranges and write the whole file
     /// atomically. In-memory settings change only if the write succeeds.
-    pub fn update(&mut self, change: impl FnOnce(&mut Settings)) -> Result<(), SettingsError> {
-        if self.load_error.is_some() {
-            return Err(SettingsError::ReadOnly);
-        }
-        let mut next = self.settings.clone();
-        change(&mut next);
-        next.clamp();
-        if let Some(parent) = self.path.parent() {
+    ///
+    /// Every writer (this, and `update_shared` on a blocking thread) holds
+    /// the store's write gate from reading to committing, so writes never
+    /// interleave and never share the temp file. Lock order: gate, then the
+    /// store mutex, and the store mutex only briefly (to read and to commit,
+    /// never across the write). Nothing waits for the gate while holding the
+    /// store mutex, so there is no deadlock; that is also why there is no
+    /// `update(&mut self)`, which would be called with the mutex held.
+    /// Blocks on file i/o: call it off the runtime (see `update_shared`).
+    pub fn update_blocking(
+        store: &Arc<Mutex<SettingsStore>>,
+        change: impl Fn(&mut Settings),
+    ) -> Result<(), SettingsError> {
+        let gate = lock(store).gate.clone();
+        let _turn = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let (path, next, text) = {
+            let this = lock(store);
+            if this.load_error.is_some() {
+                return Err(SettingsError::ReadOnly);
+            }
+            let mut next = this.settings.clone();
+            change(&mut next);
+            next.clamp();
+            let text = render_settings(&next);
+            (this.path.clone(), next, text)
+        };
+        if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crate::fsio::write_atomic(&self.path, render_settings(&next).as_bytes())?;
-        self.settings = next;
-        self.generation += 1;
+        crate::fsio::write_atomic(&path, text.as_bytes())?;
+        lock(store).settings = next;
         Ok(())
     }
 
-    /// `update` for a store behind a mutex, for callers on the runtime: the
-    /// fsync happens on a blocking thread with the mutex released. The whole
-    /// operation runs to completion on that thread even when the returned
-    /// future is dropped, so disk and memory never disagree. The lock is held
-    /// only to read and to commit; memory changes only after the write
-    /// succeeded. If another update committed meanwhile (`generation`
-    /// moved), `change` is applied again to the newer settings, so no change
-    /// is lost. That is why `change` is `Fn`.
+    /// `update_blocking` on a blocking thread, for callers on the runtime.
+    /// The job runs to completion even when the returned future is dropped,
+    /// so disk and memory never disagree.
     pub async fn update_shared(
         store: &Arc<Mutex<SettingsStore>>,
         change: impl Fn(&mut Settings) + Send + 'static,
     ) -> Result<(), SettingsError> {
         let store = store.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), SettingsError> {
-            loop {
-                let (path, next, text, seen) = {
-                    let this = lock(&store);
-                    if this.load_error.is_some() {
-                        return Err(SettingsError::ReadOnly);
-                    }
-                    let mut next = this.settings.clone();
-                    change(&mut next);
-                    next.clamp();
-                    let text = render_settings(&next);
-                    (this.path.clone(), next, text, this.generation)
-                };
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                crate::fsio::write_atomic(&path, text.as_bytes())?;
-                let mut this = lock(&store);
-                if this.generation == seen {
-                    this.settings = next;
-                    this.generation += 1;
-                    return Ok(());
-                }
-                // Another update got in between: redo on top of it.
-            }
-        })
-        .await
-        .map_err(std::io::Error::other)?
+        tokio::task::spawn_blocking(move || SettingsStore::update_blocking(&store, change))
+            .await
+            .map_err(std::io::Error::other)?
     }
 }
 
@@ -151,10 +139,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
         std::fs::write(&path, ":\n  - [").unwrap();
-        let mut store = SettingsStore::load(path.clone());
-        assert!(store.load_error().is_some());
+        let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
+        assert!(store.lock().unwrap().load_error().is_some());
         assert!(matches!(
-            store.update(|s| s.show_nodes_tab = true),
+            SettingsStore::update_blocking(&store, |s| s.show_nodes_tab = true),
             Err(SettingsError::ReadOnly)
         ));
         assert_eq!(std::fs::read(&path).unwrap(), b":\n  - [");
@@ -164,8 +152,8 @@ mod tests {
     fn update_writes_the_whole_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
-        let mut store = SettingsStore::load(path.clone());
-        store.update(|s| s.left_sidebar_width = 195.4).unwrap();
+        let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
+        SettingsStore::update_blocking(&store, |s| s.left_sidebar_width = 195.4).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("left_sidebar_width: 195\n"));
         assert!(text.starts_with("# Smart-E HE Application Settings\n"));
@@ -190,21 +178,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sync_update_during_update_shared_loses_neither_change() {
+    async fn concurrent_updates_lose_no_change() {
         let (_d, path, store) = slow_store();
-        let shared = {
+        let first = {
             let store = store.clone();
             tokio::spawn(async move {
                 SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 200.0).await
             })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
-        store.lock().unwrap().update(|s| s.nexus_terminal_font_size = 20.0).unwrap();
-        shared.await.unwrap().unwrap();
-        let in_memory = store.lock().unwrap().get().clone();
-        assert_eq!((in_memory.left_sidebar_width, in_memory.nexus_terminal_font_size), (200.0, 20.0));
-        let on_disk = SettingsStore::load(path).get().clone();
-        assert_eq!((on_disk.left_sidebar_width, on_disk.nexus_terminal_font_size), (200.0, 20.0));
+        let second = SettingsStore::update_shared(&store, |s| s.nexus_terminal_font_size = 20.0);
+        let blocking = {
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || {
+                SettingsStore::update_blocking(&store, |s| s.right_sidebar_width = 400.0)
+            })
+        };
+        second.await.unwrap();
+        first.await.unwrap().unwrap();
+        blocking.await.unwrap().unwrap();
+        let m = store.lock().unwrap().get().clone();
+        assert_eq!(
+            (m.left_sidebar_width, m.nexus_terminal_font_size, m.right_sidebar_width),
+            (200.0, 20.0, 400.0)
+        );
+        let d = SettingsStore::load(path).get().clone();
+        assert_eq!(
+            (d.left_sidebar_width, d.nexus_terminal_font_size, d.right_sidebar_width),
+            (200.0, 20.0, 400.0)
+        );
     }
 
     #[tokio::test]
@@ -236,33 +238,31 @@ mod tests {
         let r = SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 195.0).await;
         assert!(matches!(r, Err(SettingsError::Io(_))));
         assert_eq!(store.lock().unwrap().get(), &before);
+        assert!(!blocker.join("settings.yaml").exists(), "disk and memory both unchanged");
     }
 
     #[tokio::test]
     async fn update_shared_refuses_a_store_that_failed_to_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
-        std::fs::write(&path, ":
-  - [").unwrap();
+        std::fs::write(&path, ":\n  - [").unwrap();
         let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
         let r = SettingsStore::update_shared(&store, |s| s.show_nodes_tab = true).await;
         assert!(matches!(r, Err(SettingsError::ReadOnly)));
-        assert_eq!(std::fs::read(&path).unwrap(), b":
-  - [");
+        assert_eq!(std::fs::read(&path).unwrap(), b":\n  - [");
     }
 
     #[test]
     fn update_clamps_to_the_loader_ranges() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
-        let mut store = SettingsStore::load(path);
-        store
-            .update(|s| {
-                s.nexus_terminal_font_size = 99.0;
-                s.left_sidebar_width = 1.0;
-            })
-            .unwrap();
-        assert_eq!(store.get().nexus_terminal_font_size, 36.0);
-        assert_eq!(store.get().left_sidebar_width, 50.0);
+        let store = Arc::new(Mutex::new(SettingsStore::load(path)));
+        SettingsStore::update_blocking(&store, |s| {
+            s.nexus_terminal_font_size = 99.0;
+            s.left_sidebar_width = 1.0;
+        })
+        .unwrap();
+        assert_eq!(store.lock().unwrap().get().nexus_terminal_font_size, 36.0);
+        assert_eq!(store.lock().unwrap().get().left_sidebar_width, 50.0);
     }
 }

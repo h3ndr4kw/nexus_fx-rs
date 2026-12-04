@@ -392,7 +392,7 @@ async fn a_changed_host_key_prompts_with_the_previous_fingerprint() {
     let server = TestServer::start(ServerOptions::password("pw")).await;
     let env = Env::new();
     let old = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    env.known.lock().unwrap().trust("127.0.0.1", server.port, "ssh-ed25519", old, false).unwrap();
+    KnownHosts::trust_shared(&env.known, "127.0.0.1", server.port, "ssh-ed25519", old, false).unwrap();
     let prompter = Scripted::new(HostKeyDecision::Reject);
     let mut s = start(
         spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),

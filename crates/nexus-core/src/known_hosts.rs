@@ -267,7 +267,8 @@ impl KnownHosts {
     /// Trusts `fingerprint`, replacing any other key of the same kind. With
     /// `persist: false` the key lives in memory only (a saved old key of the
     /// same kind is still dropped so the next check does not flag it again).
-    pub fn trust(
+    #[cfg(test)]
+    fn trust(
         &mut self,
         host: &str,
         port: u16,
@@ -319,18 +320,44 @@ impl KnownHosts {
         }
     }
 
-    /// `trust` for a store behind a mutex: the lock is held only to work out
-    /// what to write and to update memory, not during the fsync. Memory
-    /// follows the file after a successful write; after a failed one the key
-    /// is trusted for this run only and the error is returned. Concurrent
-    /// calls write one after the other.
-    fn trust_off_lock(
+    /// `trust` for a store behind a mutex, for callers off the runtime (it
+    /// fsyncs). Memory follows the file after a successful write; after a
+    /// failed one the key is trusted for this run only and the error is
+    /// returned. See `write_shared` for the locking.
+    pub fn trust_shared(
         hosts: &Mutex<KnownHosts>,
         host: &str,
         port: u16,
         key_type: &str,
         fingerprint: &str,
         persist: bool,
+    ) -> std::io::Result<()> {
+        Self::write_shared(hosts, |kh, written| {
+            kh.apply_trust(host, port, key_type, fingerprint, persist && written)
+        })
+    }
+
+    /// `remove` for a store behind a mutex; memory changes only after the
+    /// file was written.
+    pub fn remove_shared(hosts: &Mutex<KnownHosts>, host: &str, port: u16) -> std::io::Result<()> {
+        Self::write_shared(hosts, |kh, written| {
+            if written {
+                kh.drop_host(host, port);
+            }
+            true
+        })
+    }
+
+    /// Every writer holds `save_gate` from reading to committing, so writes
+    /// never interleave (no stale text, no shared temp file). The store mutex
+    /// is held only to plan (`mutate` on a copy, with `written = true`) and to
+    /// commit (`mutate` on the store, `written` telling how the write went),
+    /// never across the write. Lock order: gate, then the store mutex; nothing
+    /// waits for the gate while holding the mutex, which is why the old
+    /// `&mut self` writers are gone from the public API.
+    fn write_shared(
+        hosts: &Mutex<KnownHosts>,
+        mutate: impl Fn(&mut KnownHosts, bool) -> bool,
     ) -> std::io::Result<()> {
         let gate = lock(hosts).save_gate.clone();
         let _turn = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -343,7 +370,7 @@ impl KnownHosts {
                 load_error: kh.load_error.clone(),
                 save_gate: kh.save_gate.clone(),
             };
-            if probe.apply_trust(host, port, key_type, fingerprint, persist) {
+            if mutate(&mut probe, true) {
                 probe.render()?.map(|text| (kh.path.clone(), text))
             } else {
                 None
@@ -353,15 +380,19 @@ impl KnownHosts {
             Some((path, text)) => write_atomic(&path, text.as_bytes()),
             None => Ok(()),
         };
-        let persist = persist && written.is_ok();
-        lock(hosts).apply_trust(host, port, key_type, fingerprint, persist);
+        mutate(&mut lock(hosts), written.is_ok());
         written
     }
 
-    pub fn remove(&mut self, host: &str, port: u16) -> std::io::Result<()> {
-        let h = norm_host(host);
+    fn drop_host(&mut self, h: &str, port: u16) {
+        let h = norm_host(h);
         self.entries.retain(|e| !(e.host == h && e.port == port));
         self.session.retain(|e| !(e.host == h && e.port == port));
+    }
+
+    #[cfg(test)]
+    fn remove(&mut self, host: &str, port: u16) -> std::io::Result<()> {
+        self.drop_host(host, port);
         self.save()
     }
 
@@ -578,7 +609,7 @@ async fn settle(
     // leaves the key trusted in memory; the user decided to proceed.
     let Subject { host, port, key_type, fingerprint } = subject;
     let _ = tokio::task::spawn_blocking(move || {
-        let _ = KnownHosts::trust_off_lock(&hosts, &host, port, &key_type, &fingerprint, persist);
+        let _ = KnownHosts::trust_shared(&hosts, &host, port, &key_type, &fingerprint, persist);
     })
     .await;
     let _ = tx.send(Some(true));
@@ -888,6 +919,35 @@ mod tests {
             ticks.load(Ordering::SeqCst)
         );
         assert_eq!(KnownHosts::load(path).check("h", 22, ED, FP_A), HostKeyStatus::Trusted);
+    }
+
+    #[tokio::test]
+    async fn a_remove_during_a_slow_trust_is_not_undone_by_stale_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::fsio::SLOW_WRITE_FILE);
+        let hosts = shared(path.clone());
+        hosts.lock().unwrap().entries.push(Entry {
+            host: "old".into(),
+            port: 22,
+            key_type: ED.into(),
+            fingerprint: FP_B.into(),
+            added_at: now_iso(),
+        });
+        let trust = {
+            let hosts = hosts.clone();
+            tokio::task::spawn_blocking(move || KnownHosts::trust_shared(&hosts, "h", 22, ED, FP_A, true))
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let remove = {
+            let hosts = hosts.clone();
+            tokio::task::spawn_blocking(move || KnownHosts::remove_shared(&hosts, "old", 22))
+        };
+        trust.await.unwrap().unwrap();
+        remove.await.unwrap().unwrap();
+        let disk = KnownHosts::load(path);
+        assert_eq!(disk.check("h", 22, ED, FP_A), HostKeyStatus::Trusted);
+        assert_eq!(disk.check("old", 22, ED, FP_B), HostKeyStatus::Unknown);
+        assert_eq!(hosts.lock().unwrap().check("old", 22, ED, FP_B), HostKeyStatus::Unknown);
     }
 
     #[tokio::test]
