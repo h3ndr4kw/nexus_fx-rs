@@ -224,6 +224,7 @@ impl KnownHosts {
         serde_json::to_string_pretty(&doc).map(Some).map_err(std::io::Error::other)
     }
 
+    #[cfg(test)]
     fn save(&self) -> std::io::Result<()> {
         match self.render()? {
             Some(text) => write_atomic(&self.path, text.as_bytes()),
