@@ -22,6 +22,9 @@ pub struct Run {
     /// `None` means the terminal background.
     pub bg: Option<Rgb>,
     pub style: RunStyle,
+    /// Every character takes two cells. Runs split where the width changes,
+    /// so a painter places glyphs `cells / chars` apart.
+    pub wide: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]

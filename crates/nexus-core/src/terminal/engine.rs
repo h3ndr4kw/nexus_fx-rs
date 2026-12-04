@@ -129,19 +129,23 @@ mod tests {
     }
 
     #[test]
-    fn wide_characters_take_two_cells() {
+    fn mixed_width_row_splits_runs_by_width() {
         let mut e = engine(80, 24);
         e.write("a日b\x1b[31mX".as_bytes());
         let f = e.frame();
         let runs = &f.lines[0].runs;
         // The row still spans exactly 80 cells, with one character fewer.
         assert_eq!(runs.iter().map(|r| r.cells).sum::<u16>(), 80);
-        let first = &runs[0];
-        assert!(first.text.starts_with("a日b"));
-        assert_eq!(first.cells, 4, "a(1) + 日(2) + b(1)");
-        // The next run starts at column 4, after the wide character.
+        let got: Vec<(u16, u16, &str, bool)> =
+            runs[..3].iter().map(|r| (r.col, r.cells, r.text.as_str(), r.wide)).collect();
+        assert_eq!(got, vec![(0, 1, "a", false), (1, 2, "日", true), (3, 1, "b", false)]);
         let red = runs.iter().find(|r| r.text == "X").unwrap();
-        assert_eq!(red.col, 4);
+        assert_eq!((red.col, red.wide), (4, false));
+        // Neighbouring wide characters share one run.
+        e.write("\r\n日本".as_bytes());
+        let f = e.frame();
+        let r = &f.lines[1].runs[0];
+        assert_eq!((r.col, r.cells, r.text.as_str(), r.wide), (0, 4, "日本", true));
     }
 
     #[test]

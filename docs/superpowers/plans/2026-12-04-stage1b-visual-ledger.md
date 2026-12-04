@@ -313,3 +313,17 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
 - Cursor: block, filled when focused, 1 px outline when not (1A painter).
 - Split divider drag with htop running: remote keeps its size when the pane
   is narrower than one cell (no resize sent): to check in the app.
+
+## Task 20: Terminal painting (`packages/xterm/lib/src/ui/box_drawing.dart`, `painter.dart` @ 313ba7f) (to check)
+
+- Box drawing as geometry like Dart: light/heavy lines, ═ ║, ╴..╿, rounded
+  ╭╮╯╰ (stroked quadratic curve), blocks ▀..▟ and shades ░▒▓ (alpha 0.25/0.5/0.75).
+  Dashed lines (U+2504-250B) and the other doubles (╒..╬) use the font, as in Dart.
+  Check `htop` meters/borders, `mc` panels (double borders fall back to font),
+  a `tree` listing, and block-art logos for row gaps against Dart.
+- Wide characters: runs split where cell width changes; CJK text and an emoji
+  line should sit on the grid with the following text aligned.
+- Faint: foreground at 0.5 opacity (Dart `withOpacity(0.5)`; 1A used 0.6).
+- Cursor: character under the filled cursor takes the background colour, also
+  inside multi-cell runs (1A only did this for 1-cell runs). The cursor stays
+  one cell wide on a wide character: compare with Dart.

@@ -256,10 +256,13 @@ impl TerminalEngine for GhosttyEngine {
                         bg = Some(fg);
                         fg = new_fg;
                     }
-                    let cells = if wide == CellWide::Wide { 2 } else { 1 };
+                    let is_wide = wide == CellWide::Wide;
+                    let cells = if is_wide { 2 } else { 1 };
                     let run_style = run_style(&style);
                     match out.runs.last_mut() {
-                        Some(last) if last.fg == fg && last.bg == bg && last.style == run_style => {
+                        Some(last)
+                            if last.fg == fg && last.bg == bg && last.style == run_style && last.wide == is_wide =>
+                        {
                             last.text.push_str(&text);
                             last.cells += cells;
                         }
@@ -270,9 +273,10 @@ impl TerminalEngine for GhosttyEngine {
                             fg,
                             bg,
                             style: run_style,
+                            wide: is_wide,
                         }),
                     }
-                    col += if wide == CellWide::Wide { 1 } else { cells };
+                    col += if is_wide { 1 } else { cells };
                 }
                 frame.lines.push(out);
             }

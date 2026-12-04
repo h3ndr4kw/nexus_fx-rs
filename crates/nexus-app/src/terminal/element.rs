@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, Rgba, SharedString,
-    StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, fill, outline, point, px,
+    PathBuilder, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, fill, outline, point, px,
     size,
 };
 use nexus_core::terminal::frame::{Frame, Rgb, Run};
+
+use super::box_drawing::{self, BoxShape, PointF, SizeF};
 use nexus_core::terminal::theme::TerminalColors;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,16 +42,6 @@ pub fn measure_cell(window: &mut Window, font_family: &str, font_size: f32, line
 
 fn hsla(c: Rgb, alpha: f32) -> Hsla {
     Rgba { r: c.0 as f32 / 255.0, g: c.1 as f32 / 255.0, b: c.2 as f32 / 255.0, a: alpha }.into()
-}
-
-/// East Asian wide and emoji ranges, enough to place glyphs on the grid
-/// when a run mixes narrow and wide characters.
-fn is_wide(c: char) -> bool {
-    matches!(c as u32,
-        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF |
-        0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF |
-        0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F |
-        0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
 }
 
 fn run_font(base: &Font, run: &Run) -> Font {
@@ -125,25 +117,20 @@ fn paint_frame(
     }
 
     for (row, line) in frame.lines.iter().enumerate() {
+        let cursor_col = match frame.cursor {
+            Some(c) if focused && c.row as usize == row => Some(c.col),
+            _ => None,
+        };
         for run in &line.runs {
             if run.text.trim().is_empty() {
                 continue;
             }
-            let mut fg = run.fg;
-            if focused
-                && let Some(c) = frame.cursor
-                && c.row as usize == row
-                && (run.col..run.col + run.cells).contains(&c.col)
-                && run.cells == 1
-            {
-                // The character under a filled cursor takes the background colour.
-                fg = colors.background;
-            }
-            let alpha = if run.style.faint { 0.6 } else { 1.0 };
+            // Dart's faint factor: the foreground at half opacity.
+            let alpha = if run.style.faint { 0.5 } else { 1.0 };
             let style = TextRun {
                 len: 0,
                 font: run_font(font, run),
-                color: hsla(fg, alpha),
+                color: hsla(run.fg, alpha),
                 background_color: None,
                 underline: run.style.underline.then(|| UnderlineStyle {
                     thickness: px(1.0),
@@ -155,17 +142,91 @@ fn paint_frame(
                     .strikethrough
                     .then(|| StrikethroughStyle { thickness: px(1.0), color: None }),
             };
-            if run.text.chars().count() == run.cells as usize {
-                // All narrow: one shaped line forced onto the cell grid.
-                paint_text(&run.text, run.col, row, &style, &cell, m, font_size, window, cx);
-            } else {
-                // Mixed widths: place each character at its own column.
-                let mut col = run.col;
-                for ch in run.text.chars() {
-                    let mut buf = [0u8; 4];
-                    paint_text(ch.encode_utf8(&mut buf), col, row, &style, &cell, m, font_size, window, cx);
-                    col += if is_wide(ch) { 2 } else { 1 };
+            let step = run_step(run);
+            let under_cursor = cursor_col.filter(|c| (run.col..run.col + run.cells).contains(c));
+            if under_cursor.is_none() && !run.text.chars().any(box_drawing::handles) {
+                // The common case: one shaped line forced onto the cell grid.
+                paint_text(&run.text, run.col, step, row, &style, &cell, m, font_size, window, cx);
+                continue;
+            }
+            for seg in segments(run, under_cursor) {
+                // The character under a filled cursor takes the background colour.
+                let color = if seg.under_cursor { hsla(colors.background, alpha) } else { style.color };
+                let text = &run.text[seg.start..seg.end];
+                match seg.glyph {
+                    Some(ch) => {
+                        let o = cell(seg.col, row, 1).origin;
+                        let shapes = box_drawing::box_glyph_at(
+                            ch,
+                            PointF { x: f32::from(o.x), y: f32::from(o.y) },
+                            SizeF { width: f32::from(m.cell_width), height: f32::from(m.cell_height) },
+                        );
+                        for shape in shapes.into_iter().flatten() {
+                            paint_box_shape(shape, color, window);
+                        }
+                    }
+                    None => {
+                        let style = TextRun { color, ..style.clone() };
+                        paint_text(text, seg.col, step, row, &style, &cell, m, font_size, window, cx);
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// Cells per character: 2 in a wide run, else 1 (a run whose text holds
+/// combining marks still steps one cell per character it can place).
+fn run_step(run: &Run) -> u16 {
+    let chars = run.text.chars().count() as u16;
+    if run.wide && chars > 0 && run.cells.is_multiple_of(chars) { run.cells / chars } else { 1 }
+}
+
+/// A piece of a run painted in one go: plain text, or one box-drawing glyph.
+#[derive(Debug, PartialEq)]
+struct Segment {
+    col: u16,
+    /// Byte range in `run.text`.
+    start: usize,
+    end: usize,
+    /// `Some` for a character drawn as geometry.
+    glyph: Option<char>,
+    under_cursor: bool,
+}
+
+/// Splits a run at box-drawing characters and around the cursor column.
+fn segments(run: &Run, cursor_col: Option<u16>) -> Vec<Segment> {
+    let step = run_step(run);
+    let mut out: Vec<Segment> = Vec::new();
+    let mut col = run.col;
+    for (i, ch) in run.text.char_indices() {
+        let end = i + ch.len_utf8();
+        let boxed = box_drawing::handles(ch);
+        let under_cursor = cursor_col.is_some_and(|c| (col..col + step).contains(&c));
+        match out.last_mut() {
+            Some(last) if !boxed && last.glyph.is_none() && !last.under_cursor && !under_cursor => last.end = end,
+            _ => out.push(Segment { col, start: i, end, glyph: boxed.then_some(ch), under_cursor }),
+        }
+        col += step;
+    }
+    out
+}
+
+fn paint_box_shape(shape: BoxShape, color: Hsla, window: &mut Window) {
+    match shape {
+        BoxShape::Rect { rect, alpha } => {
+            let b = Bounds::from_corners(point(px(rect.l), px(rect.t)), point(px(rect.r), px(rect.b)));
+            window.paint_quad(fill(b, Hsla { a: color.a * alpha, ..color }));
+        }
+        BoxShape::Rounded { from, curve_start, control, curve_end, to, width } => {
+            let p = |q: PointF| point(px(q.x), px(q.y));
+            let mut path = PathBuilder::stroke(px(width));
+            path.move_to(p(from));
+            path.line_to(p(curve_start));
+            path.curve_to(p(curve_end), p(control));
+            path.line_to(p(to));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
             }
         }
     }
@@ -175,6 +236,7 @@ fn paint_frame(
 fn paint_text(
     text: &str,
     col: u16,
+    step: u16,
     row: usize,
     style: &TextRun,
     cell: &dyn Fn(u16, usize, u16) -> Bounds<Pixels>,
@@ -188,7 +250,7 @@ fn paint_text(
         SharedString::from(text.to_string()),
         font_size,
         &[run],
-        Some(m.cell_width),
+        Some(m.cell_width * step as f32),
     );
     let _ = shaped.paint(cell(col, row, 1).origin, m.cell_height, TextAlign::Left, None, window, cx);
 }
@@ -205,11 +267,45 @@ mod tests {
         assert_eq!(row_height(0.0, 1.25), px(1.0));
     }
 
+    fn run(col: u16, cells: u16, text: &str, wide: bool) -> Run {
+        Run {
+            col,
+            cells,
+            text: text.into(),
+            fg: Rgb(255, 255, 255),
+            bg: None,
+            style: Default::default(),
+            wide,
+        }
+    }
+    fn seg(col: u16, start: usize, end: usize, glyph: Option<char>, under_cursor: bool) -> Segment {
+        Segment { col, start, end, glyph, under_cursor }
+    }
+
     #[test]
-    fn wide_characters_are_recognised() {
-        assert!(is_wide('日'));
-        assert!(is_wide('한'));
-        assert!(!is_wide('a'));
-        assert!(!is_wide('─'));
+    fn wide_runs_step_two_cells_per_character() {
+        assert_eq!(run_step(&run(0, 4, "日本", true)), 2);
+        assert_eq!(run_step(&run(0, 3, "abc", false)), 1);
+    }
+
+    #[test]
+    fn box_characters_get_their_own_segments() {
+        // "a─b": a at 0, ─ at 1 as geometry, b at 2.
+        let r = run(0, 3, "a─b", false);
+        assert_eq!(
+            segments(&r, None),
+            vec![seg(0, 0, 1, None, false), seg(1, 1, 4, Some('─'), false), seg(2, 4, 5, None, false)]
+        );
+    }
+
+    #[test]
+    fn the_cursor_character_is_split_out() {
+        let r = run(5, 4, "日本", true);
+        assert_eq!(segments(&r, Some(7)), vec![seg(5, 0, 3, None, false), seg(7, 3, 6, None, true)]);
+        let r = run(0, 4, "abcd", false);
+        assert_eq!(
+            segments(&r, Some(1)),
+            vec![seg(0, 0, 1, None, false), seg(1, 1, 2, None, true), seg(2, 2, 4, None, false)]
+        );
     }
 }
