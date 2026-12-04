@@ -17,6 +17,7 @@ use nexus_core::workspace::Workspace;
 
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
+use crate::sessions::dialog::SessionsDialog;
 use crate::shell::placeholder::Placeholder;
 use crate::shell::sidebar::{self, render_sash, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
@@ -180,10 +181,19 @@ impl Root {
     }
 
     /// Called once after the window opens when `show_session_dialog_at_startup`
-    /// is on. The Sessions dialog arrives in Task 13; until then this does
-    /// nothing.
-    pub fn on_startup_sessions_dialog(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        // TODO(Task 13): open the Sessions dialog.
+    /// is on (`main_screen.dart` post-frame callback).
+    pub fn on_startup_sessions_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sessions_dialog(window, cx);
+    }
+
+    /// `_openStartupSessionsDialog`: the title-bar button, Alt+1, the
+    /// palette's Open Sessions Manager and startup.
+    pub fn open_sessions_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        SessionsDialog::open(self, window, cx);
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
     }
 
     /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
@@ -232,8 +242,7 @@ impl Root {
                 }
                 cx.notify();
             }
-            // TODO(Task 13): open the Sessions dialog.
-            GlobalAction::OpenSessionsManager => {}
+            GlobalAction::OpenSessionsManager => self.open_sessions_dialog(window, cx),
             // TODO(Task 18): quick connect lists the sessions and connects
             // the chosen one on the Nexus page.
             GlobalAction::QuickConnect => {}
@@ -308,19 +317,18 @@ impl Root {
         window.defer(cx, move |window, cx| {
             CommandPalette::open(window, cx, entries, |entry, window, cx| {
                 if let Some(Some(root)) = window.root::<Root>() {
-                    root.update(cx, |root, cx| root.run_palette_entry(entry, cx));
+                    root.update(cx, |root, cx| root.run_palette_entry(entry, window, cx));
                 }
             });
         });
     }
 
-    fn run_palette_entry(&mut self, entry: PaletteEntry, cx: &mut Context<Self>) {
+    fn run_palette_entry(&mut self, entry: PaletteEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             PaletteEntry::SetTheme(theme) => self.set_app_theme(theme, cx),
             // TODO(Task 18): connect the session on the Nexus page.
             PaletteEntry::Session { .. } => {}
-            // TODO(Task 13): open the Sessions dialog.
-            PaletteEntry::OpenSessionsManager => {}
+            PaletteEntry::OpenSessionsManager => self.open_sessions_dialog(window, cx),
             // TODO(Task 18): toggle split view on the Nexus page.
             PaletteEntry::ToggleSplitView => {}
         }
@@ -550,9 +558,9 @@ impl Root {
     /// The top modal over everything: a barrier (Flutter's `Colors.black54`
     /// for dialogs, clear for menus) that closes it when clicked, and Escape
     /// closes it unless the dialog handled the key itself.
-    fn render_modal_layer(view: AnyView, options: &ModalOptions, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_modal_layer(index: usize, view: AnyView, options: &ModalOptions, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
-            .id("modal-layer")
+            .id(("modal-layer", index))
             .absolute()
             .inset_0()
             .occlude()
@@ -659,7 +667,13 @@ impl Render for Root {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)
             .child(row.child(body))
-            .when_some(self.modals.top(), |d, (view, options)| d.child(Self::render_modal_layer(view.clone(), options, cx)))
+            .children(
+                self.modals
+                    .layers()
+                    .enumerate()
+                    .map(|(i, (view, options))| Self::render_modal_layer(i, view.clone(), options, cx))
+                    .collect::<Vec<_>>(),
+            )
             .when_some(self.toasts.current(), |d, toast| d.child(render_toast(toast, p)))
     }
 }
@@ -832,7 +846,11 @@ mod shortcut_tests {
     use nexus_core::workspace::WorkspaceConfig;
 
     fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
-        let home = std::env::temp_dir().join(format!("nexus-shortcut-test-{}", std::process::id()));
+        // One home per test: tests run in parallel and a store being seeded
+        // by one must not be read half-written by another.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("nexus-shortcut-test-{}-{n}", std::process::id()));
         let workspace = Workspace::start(WorkspaceConfig {
             paths: AppPaths::with_roots(&home, &home.join("Documents")),
             prompter: Arc::new(nexus_core::known_hosts::RejectAll),
@@ -938,8 +956,8 @@ mod shortcut_tests {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("ctrl-shift-p");
         cx.run_until_parked();
-        // Second theme entry: Light.
-        cx.simulate_keystrokes("down enter");
+        // Open Sessions Manager, then the themes: the second is Light.
+        cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Light);
         cx.simulate_keystrokes("ctrl-shift-p");
@@ -960,10 +978,62 @@ mod shortcut_tests {
     }
 
     #[gpui::test]
-    fn quick_connect_and_the_sessions_manager_do_nothing_until_their_pages_exist(cx: &mut TestAppContext) {
+    fn quick_connect_does_nothing_until_the_nexus_page_exists(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
-        cx.simulate_keystrokes("ctrl-space alt-1");
+        cx.simulate_keystrokes("ctrl-space");
         cx.run_until_parked();
         assert!(!modal_open(&root, cx));
+    }
+
+    fn modal_count(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+        root.read_with(cx, |r, _| r.modals.len())
+    }
+
+    #[gpui::test]
+    fn alt_1_opens_the_sessions_dialog_and_delete_asks_first(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("alt-1");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        let before = root.read_with(cx, |r, _| r.workspace.sessions().lock().unwrap().sessions().len());
+        // The list has the keyboard: Delete asks, over the dialog.
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1, "cancelling keeps the dialog");
+        let after = root.read_with(cx, |r, _| r.workspace.sessions().lock().unwrap().sessions().len());
+        assert_eq!(before, after, "nothing deleted without the confirmation");
+        // Ctrl+Shift+N asks for a folder name; Escape cancels it.
+        cx.simulate_keystrokes("ctrl-shift-n");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // `/` focuses the search box; Escape there leaves it, a second closes.
+        cx.simulate_keystrokes("/ escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1, "the first Escape only leaves the search box");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!modal_open(&root, cx));
+    }
+
+    #[gpui::test]
+    fn the_startup_hook_and_the_palette_open_the_sessions_dialog(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        root.update_in(cx, |r, window, cx| r.on_startup_sessions_dialog(window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!modal_open(&root, cx));
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        cx.simulate_input("Open Sessions");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1, "the palette closed and the dialog opened");
     }
 }

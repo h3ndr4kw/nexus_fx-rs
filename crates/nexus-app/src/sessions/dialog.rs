@@ -1,0 +1,1253 @@
+//! The Sessions dialog (`sessions_screen.dart` `SessionsScreen` in dialog
+//! mode and `SessionsDialog.show`, commit 313ba7f): toolbar, breadcrumb,
+//! the 8-column table, right-click menus, drag-move and the footer.
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use gpui::Focusable;
+use gpui::{
+    AnyElement, App, AppContext, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
+    prelude::FluentBuilder, px, relative, svg,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use nexus_core::sessions::SessionsError;
+use nexus_core::sessions::manager::{ItemRef, SessionManager};
+use nexus_core::sessions::model::SessionProtocol;
+use nexus_core::settings::SettingsStore;
+use nexus_core::terminal::input::Mods;
+use nexus_core::workspace::Workspace;
+
+use crate::assets::IconName;
+use crate::sessions::list::{COLUMNS, ListCommand, Row, SessionList, column_values};
+use crate::sessions::menus::{FOLDER_YELLOW, MenuEntryKind, MenuTarget, menu_for, new_menu, wired_only};
+use crate::shell::root::Root;
+use crate::shell::title_bar::dart_tooltip;
+use crate::shell::toast::ToastKind;
+use crate::theme::Theme;
+use crate::theme::palette::{AppPalette, Rgba8};
+use crate::widgets::confirm::confirm;
+use crate::widgets::dialog::{DraggableDialog, close_modal, open_modal, swallow_mouse_down};
+use crate::widgets::field::{ButtonKind, dialog_button, text_field};
+use crate::widgets::menu::{MenuItem, show_popup_menu};
+
+/// `_buildTableHeader` / row flex weights: Name, Host, User Name, Protocol,
+/// Port, Route, Description, Modified.
+const WEIGHTS: [f32; 8] = [3.0, 2.0, 2.0, 1.0, 1.0, 2.0, 3.0, 2.0];
+const ROW_HEIGHT: f32 = 30.0;
+/// `Color(0xFF64B5F6)` (local) and `Color(0xFFFF7043)` (SSH) session icons.
+const LOCAL_BLUE: Rgba8 = Rgba8::hex(0x64B5F6);
+const SSH_ORANGE: Rgba8 = Rgba8::hex(0xFF7043);
+
+/// What the dialog asks the rest of the app to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// TODO(Task 15, Task 18): emitted once the Properties dialog and tabs exist.
+#[allow(dead_code)]
+pub enum SessionsEvent {
+    /// Open a tab for this session (Task 17/18).
+    Connect(String),
+    /// Edit this session, or a new one when `None` (Task 15).
+    EditProperties(Option<String>),
+}
+
+/// What Delete asks before it deletes (`_deleteSelected`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeletePrompt {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: &'static str,
+    pub item: ItemRef,
+}
+
+/// The confirmation for deleting `row`; `None` for the `..` row or a row
+/// that no longer exists.
+pub fn delete_prompt(row: &Row, m: &SessionManager) -> Option<DeletePrompt> {
+    match row {
+        Row::Session(id) => {
+            let s = m.session(id)?;
+            let deps = m.dependent_sessions(id).len();
+            let body = if deps > 0 {
+                format!(
+                    "This session is currently used as a Jump Host for {deps} other session(s). Deleting it will reset those sessions to Direct connection. Continue?"
+                )
+            } else {
+                "Are you sure you want to permanently delete this session?".to_string()
+            };
+            Some(DeletePrompt {
+                title: format!("Delete Session \"{}\"?", s.name),
+                body,
+                confirm_label: "Delete",
+                item: ItemRef::Session(id.clone()),
+            })
+        }
+        Row::Folder(id) => {
+            let f = m.folders().iter().find(|f| f.id == *id)?;
+            Some(DeletePrompt {
+                title: format!("Delete Folder \"{}\"?", f.name),
+                body: "Deleting this folder will delete all subfolders and sessions inside it. Continue?".to_string(),
+                confirm_label: "Delete All",
+                item: ItemRef::Folder(id.clone()),
+            })
+        }
+        Row::Parent => None,
+    }
+}
+
+/// Deletes after the confirmation. `delete_session` resets the sessions
+/// that used it as a jump host to Direct.
+pub fn apply_delete(item: &ItemRef, m: &mut SessionManager) -> Result<(), SessionsError> {
+    match item {
+        ItemRef::Session(id) => m.delete_session(id),
+        ItemRef::Folder(id) => m.delete_folder(id),
+    }
+}
+
+/// A row being dragged (`_SessionDragPayload`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragPayload {
+    /// `Row::Folder` or `Row::Session`.
+    pub row: Row,
+    pub name: String,
+    pub parent_id: Option<String>,
+}
+
+impl DragPayload {
+    fn id(&self) -> &str {
+        match &self.row {
+            Row::Folder(id) | Row::Session(id) => id,
+            Row::Parent => "",
+        }
+    }
+}
+
+/// Where a row can be dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    /// The `All Sessions` crumb.
+    Root,
+    Crumb(String),
+    /// The up-arrow button of the breadcrumb bar.
+    Up,
+    /// The `..` row.
+    Parent,
+    Folder(String),
+}
+
+fn parent_of(m: &SessionManager, folder: &str) -> Option<String> {
+    m.folders().iter().find(|f| f.id == folder).and_then(|f| f.parent_id.clone())
+}
+
+/// `isFolderDescendantOf`: `candidate` is `ancestor` or sits below it.
+fn is_descendant(m: &SessionManager, candidate: &str, ancestor: &str) -> bool {
+    let mut current = Some(candidate.to_string());
+    let mut steps = 0;
+    while let Some(id) = current {
+        if id == ancestor {
+            return true;
+        }
+        steps += 1;
+        if steps > m.folders().len() {
+            return false;
+        }
+        current = parent_of(m, &id);
+    }
+    false
+}
+
+/// The folder a drop on `target` moves the payload into, or `None` when
+/// the target refuses it (each `onWillAcceptWithDetails`). `current` is the
+/// folder on screen.
+pub fn drop_destination(
+    target: &DropTarget,
+    payload: &DragPayload,
+    current: Option<&str>,
+    m: &SessionManager,
+) -> Option<Option<String>> {
+    let is_folder = matches!(payload.row, Row::Folder(_));
+    match target {
+        DropTarget::Root => payload.parent_id.is_some().then_some(None),
+        DropTarget::Crumb(f) | DropTarget::Folder(f) => {
+            let refused = payload.id() == f
+                || (is_folder && is_descendant(m, f, payload.id()))
+                || payload.parent_id.as_deref() == Some(f.as_str());
+            (!refused).then(|| Some(f.clone()))
+        }
+        DropTarget::Up => {
+            let parent = parent_of(m, current?);
+            (payload.parent_id != parent).then_some(parent)
+        }
+        DropTarget::Parent => {
+            let current = current?;
+            (payload.parent_id.as_deref() == Some(current)).then(|| parent_of(m, current))
+        }
+    }
+}
+
+fn lock(sessions: &Arc<Mutex<SessionManager>>) -> MutexGuard<'_, SessionManager> {
+    sessions.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A toast on the window's root (`ScaffoldMessenger.showSnackBar`).
+fn toast(text: String, kind: ToastKind, secs: u64, window: &mut Window, cx: &mut App) {
+    if let Some(Some(root)) = window.root::<Root>() {
+        root.update(cx, |root, cx| root.show_toast(text.into(), kind, Duration::from_secs(secs), cx));
+    }
+}
+
+/// The dialog's content: everything below the draggable title bar.
+pub struct SessionsDialog {
+    sessions: Arc<Mutex<SessionManager>>,
+    settings: Arc<Mutex<SettingsStore>>,
+    list: SessionList,
+    search: Entity<InputState>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    show_at_startup: bool,
+    /// The drop target under a dragged row that accepts it.
+    drop_hover: Option<DropTarget>,
+    /// A row took the current left press (a row tap keeps the search focus).
+    row_pressed: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SessionsEvent> for SessionsDialog {}
+
+impl SessionsDialog {
+    /// Opens the dialog over `root` (title-bar button, Alt+1, the palette and
+    /// startup). It opens once the root is no longer being updated.
+    pub fn open(root: &Root, window: &mut Window, cx: &mut Context<Root>) {
+        let workspace = root.workspace().clone();
+        window.defer(cx, move |window, cx| Self::open_for(&workspace, window, cx));
+    }
+
+    /// `SessionsDialog.show`: title `Sessions`, `dns_outlined`, 800 x 500 up
+    /// to 1020 x 660; the list has the keyboard.
+    pub fn open_for(workspace: &Workspace, window: &mut Window, cx: &mut App) {
+        let content = cx.new(|cx| SessionsDialog::new(workspace, window, cx));
+        let focus = content.read(cx).focus.clone();
+        let dialog = cx.new(|cx| {
+            DraggableDialog::new("Sessions", content, window, cx)
+                .icon(IconName::DnsOutlined, None)
+                .min_size(800.0, 500.0)
+                .max_size(1020.0, 660.0)
+        });
+        open_modal(window, cx, dialog, focus);
+    }
+
+    fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sessions = workspace.sessions();
+        let settings = workspace.settings();
+        let show_at_startup = lock_settings(&settings).get().show_session_dialog_at_startup;
+        let list = SessionList::new(&lock(&sessions));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions... (/ or Ctrl+F)"));
+        let subscription = cx.subscribe_in(&search, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = input.read(cx).value();
+                let sessions = this.sessions.clone();
+                this.list.set_search(&query, &lock(&sessions));
+                this.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        });
+        SessionsDialog {
+            sessions,
+            settings,
+            list,
+            search,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            show_at_startup,
+            drop_hover: None,
+            row_pressed: false,
+            _subscriptions: vec![subscription],
+        }
+    }
+
+    fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn scroll_to_selected(&mut self) {
+        let sessions = self.sessions.clone();
+        if let Some(i) = self.list.selected(&lock(&sessions)) {
+            self.scroll.scroll_to_item(i);
+        }
+    }
+
+    /// `_handleKeyEvent`, before the search box sees the key.
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let in_search = self.search_focused(window, cx);
+        self.list.set_search_focused(in_search);
+        let k = &e.keystroke;
+        let mods = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, meta: k.modifiers.platform };
+        let had_query = !self.list.query().is_empty();
+        let sessions = self.sessions.clone();
+        let command = self.list.key(&k.key, mods, e.is_held, &lock(&sessions));
+        let consumed = if in_search {
+            let plain = !mods.ctrl && !mods.meta && !mods.alt && !mods.shift;
+            matches!(k.key.as_str(), "escape" | "up" | "down") || (k.key == "enter" && plain)
+        } else {
+            command != ListCommand::None
+        };
+        // Escape and opening a folder from the results end the search.
+        if had_query && self.list.query().is_empty() {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if in_search && !self.list.search_focused() {
+            window.focus(&self.focus, cx);
+        }
+        self.run_command(command, window, cx);
+        if consumed {
+            cx.stop_propagation();
+        }
+        cx.notify();
+    }
+
+    fn run_command(&mut self, command: ListCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            ListCommand::None => {}
+            ListCommand::Select(i) => self.scroll.scroll_to_item(i),
+            ListCommand::Open(_) | ListCommand::Up => self.scroll_to_selected(),
+            // TODO(Task 18): emit SessionsEvent::Connect and close the dialog.
+            ListCommand::Connect(_) => {}
+            // TODO(Task 15): emit SessionsEvent::EditProperties (None / the selection).
+            ListCommand::NewSession | ListCommand::Properties => {}
+            ListCommand::NewFolder => self.new_folder(None, window, cx),
+            ListCommand::Duplicate => self.duplicate(window, cx),
+            ListCommand::Copy => self.copy(false),
+            ListCommand::Cut => self.copy(true),
+            ListCommand::Paste => self.paste(window, cx),
+            ListCommand::Delete => self.delete(window, cx),
+            ListCommand::FocusSearch => {
+                self.list.set_search_focused(true);
+                self.search.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+            }
+            ListCommand::Close => close_modal(window, cx),
+        }
+    }
+
+    fn selected_item(&self) -> Option<ItemRef> {
+        match self.list.selected_row(&lock(&self.sessions))? {
+            Row::Folder(id) => Some(ItemRef::Folder(id)),
+            Row::Session(id) => Some(ItemRef::Session(id)),
+            Row::Parent => None,
+        }
+    }
+
+    /// `_copySelected` / `_cutSelected`.
+    fn copy(&mut self, cut: bool) {
+        let Some(item) = self.selected_item() else { return };
+        let mut m = lock(&self.sessions);
+        if cut { m.cut_item(item) } else { m.copy_item(item) }
+    }
+
+    /// `_paste`: into the folder on screen.
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self.sessions.clone();
+        let result = lock(&sessions).paste_into(self.list.folder());
+        if let Err(e) = result {
+            toast(format!("Cannot paste: {e}"), ToastKind::Error, 4, window, cx);
+        }
+        self.list.refresh(&lock(&sessions));
+        cx.notify();
+    }
+
+    /// `_duplicateSelected`: sessions only; the copy is selected.
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ItemRef::Session(id)) = self.selected_item() else { return };
+        let sessions = self.sessions.clone();
+        let result = lock(&sessions).duplicate_session(&id);
+        match result {
+            Ok(dup) => self.list.select_row(&Row::Session(dup.id), &lock(&sessions)),
+            Err(e) => toast(format!("Cannot duplicate: {e}"), ToastKind::Error, 4, window, cx),
+        }
+        self.list.refresh(&lock(&sessions));
+        cx.notify();
+    }
+
+    /// `_deleteSelected`: always asks first.
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = {
+            let m = lock(&self.sessions);
+            self.list.selected_row(&m).and_then(|row| delete_prompt(&row, &m))
+        };
+        let Some(prompt) = prompt else { return };
+        let this = cx.entity().downgrade();
+        let item = prompt.item.clone();
+        confirm(window, cx, prompt.title, prompt.body, prompt.confirm_label, true, move |window, cx| {
+            let _ = this.update(cx, |d, cx| d.finish_delete(&item, window, cx));
+        });
+    }
+
+    fn finish_delete(&mut self, item: &ItemRef, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self.sessions.clone();
+        let result = apply_delete(item, &mut lock(&sessions));
+        if let Err(e) = result {
+            toast(format!("Cannot delete: {e}"), ToastKind::Error, 4, window, cx);
+        }
+        self.list.refresh(&lock(&sessions));
+        cx.notify();
+    }
+
+    /// `_createNewFolder`: in `parent`, else the selected folder, else the
+    /// folder on screen.
+    fn new_folder(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = parent.or_else(|| match self.selected_item() {
+            Some(ItemRef::Folder(id)) => Some(id),
+            _ => None,
+        });
+        let parent = parent.or_else(|| self.list.folder().map(str::to_string));
+        let this = cx.entity().downgrade();
+        NewFolderDialog::open(window, cx, move |name, description, window, cx| {
+            let _ = this.update(cx, |d, cx| {
+                let sessions = d.sessions.clone();
+                let result = lock(&sessions).create_folder(parent.as_deref(), &name, &description);
+                match result {
+                    Ok(f) => d.list.select_row(&Row::Folder(f.id), &lock(&sessions)),
+                    Err(e) => toast(format!("Cannot create the folder: {e}"), ToastKind::Error, 4, window, cx),
+                }
+                d.list.refresh(&lock(&sessions));
+                cx.notify();
+            });
+        });
+    }
+
+    /// `_handleDrop`.
+    fn drop_on(&mut self, target: &DropTarget, payload: &DragPayload, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_hover = None;
+        cx.notify();
+        let sessions = self.sessions.clone();
+        let mut m = lock(&sessions);
+        let Some(dest) = drop_destination(target, payload, self.list.folder(), &m) else { return };
+        if payload.parent_id == dest {
+            return;
+        }
+        let result = match &payload.row {
+            Row::Session(id) => m.move_session(id, dest.as_deref()),
+            Row::Folder(id) => m.move_folder(id, dest.as_deref()),
+            Row::Parent => Ok(()),
+        };
+        let target_name = match &dest {
+            None => "Root (All Sessions)".to_string(),
+            Some(id) => m.folders().iter().find(|f| f.id == *id).map(|f| f.name.clone()).unwrap_or_else(|| "Folder".into()),
+        };
+        self.list.refresh(&m);
+        drop(m);
+        match result {
+            Ok(()) => toast(format!("Moved \"{}\" to {target_name}", payload.name), ToastKind::Info, 2, window, cx),
+            Err(e) => toast(format!("Failed to move: {e}"), ToastKind::Error, 3, window, cx),
+        }
+    }
+
+    /// Tracks which accepting target the dragged row is over, for the
+    /// `(Drop here)` labels.
+    fn on_drag_over(&mut self, target: &DropTarget, e: &DragMoveEvent<DragPayload>, cx: &mut Context<Self>) {
+        let payload = e.drag(cx).clone();
+        let inside = e.bounds.contains(&e.event.position);
+        let accepts = inside && drop_destination(target, &payload, self.list.folder(), &lock(&self.sessions)).is_some();
+        if accepts {
+            if self.drop_hover.as_ref() != Some(target) {
+                self.drop_hover = Some(target.clone());
+                cx.notify();
+            }
+        } else if self.drop_hover.as_ref() == Some(target) {
+            self.drop_hover = None;
+            cx.notify();
+        }
+    }
+
+    fn set_show_at_startup(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.show_at_startup = value;
+        let store = self.settings.clone();
+        cx.background_executor()
+            .spawn(async move {
+                // A store that failed to load is read-only; its banner says so.
+                let _ = SettingsStore::update_blocking(&store, move |s| s.show_session_dialog_at_startup = value);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn row_mouse_down(&mut self, row: &Row, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Not `stop_propagation`: the row's own drag detection must still
+        // see the press. The list's handler skips this one instead.
+        self.row_pressed = true;
+        if !self.search_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        let sessions = self.sessions.clone();
+        let m = lock(&sessions);
+        if e.click_count >= 2 {
+            match row {
+                Row::Parent => self.list.go_up(&m),
+                Row::Folder(id) => self.list.open_folder(Some(id.clone()), &m),
+                // TODO(Task 18): emit SessionsEvent::Connect and close the dialog.
+                Row::Session(_) => {}
+            }
+        } else {
+            self.list.select_row(row, &m);
+        }
+        cx.notify();
+    }
+
+    fn menu_items(&self, kinds: Vec<MenuEntryKind>, row: Option<Row>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let this = cx.entity().downgrade();
+        kinds
+            .into_iter()
+            .map(|kind| match kind {
+                MenuEntryKind::Divider => MenuItem::Divider,
+                _ => {
+                    let this = this.clone();
+                    let row = row.clone();
+                    MenuItem::Action {
+                        label: kind.label().into(),
+                        icon: kind.icon().map(IconName::file_path),
+                        shortcut: None,
+                        enabled: true,
+                        on_click: Rc::new(move |window, cx| {
+                            let _ = this.update(cx, |d, cx| d.run_menu(kind, row.as_ref(), window, cx));
+                        }),
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn run_menu(&mut self, kind: MenuEntryKind, row: Option<&Row>, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = match row {
+            Some(Row::Folder(id)) => Some(id.clone()),
+            _ => None,
+        };
+        match kind {
+            MenuEntryKind::OpenFolder => {
+                if let Some(id) = folder {
+                    let sessions = self.sessions.clone();
+                    self.list.open_folder(Some(id), &lock(&sessions));
+                }
+            }
+            MenuEntryKind::NewSubfolder => self.new_folder(folder, window, cx),
+            MenuEntryKind::NewFolder => self.new_folder(None, window, cx),
+            MenuEntryKind::Cut => self.copy(true),
+            MenuEntryKind::Copy => self.copy(false),
+            MenuEntryKind::Paste => self.paste(window, cx),
+            MenuEntryKind::Duplicate => self.duplicate(window, cx),
+            MenuEntryKind::Delete => self.delete(window, cx),
+            // Not offered until their tasks (see `menus::is_wired`).
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn show_menu(&mut self, target: MenuTarget, row: Option<Row>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_clipboard = lock(&self.sessions).has_clipboard();
+        let items = self.menu_items(wired_only(menu_for(target, has_clipboard)), row, cx);
+        show_popup_menu(window, cx, position, items);
+    }
+
+    fn row_context_menu(&mut self, row: &Row, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match row {
+            Row::Folder(_) => MenuTarget::Folder,
+            Row::Session(_) => MenuTarget::Session,
+            // The `..` row has no menu of its own: the list's empty-area menu shows.
+            Row::Parent => return,
+        };
+        cx.stop_propagation();
+        let sessions = self.sessions.clone();
+        self.list.select_row(row, &lock(&sessions));
+        self.show_menu(target, Some(row.clone()), e.position, window, cx);
+        cx.notify();
+    }
+}
+
+fn lock_settings(settings: &Arc<Mutex<SettingsStore>>) -> MutexGuard<'_, SettingsStore> {
+    settings.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One table cell with its flex weight.
+fn cell(weight: f32, text: impl Into<SharedString>, size: f32, color: Rgba8) -> Div {
+    div()
+        .w(relative(weight / WEIGHTS.iter().sum::<f32>()))
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(size))
+        .text_color(color.hsla())
+        .child(text.into())
+}
+
+/// `_buildToolbarIcon`: a 30 x 30 icon button, `textSecondary`, the
+/// primary text colour on hover, muted at 0.35 when disabled.
+fn tool_icon(id: &'static str, icon: IconName, tooltip: &'static str, enabled: bool, p: &AppPalette) -> Stateful<Div> {
+    let ink = p.primary_text();
+    let color = if enabled { p.text } else { p.muted().with_alpha(0.35) };
+    div()
+        .id(id)
+        .group(id)
+        .size(px(30.0))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .tooltip(dart_tooltip(tooltip))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(ink.with_alpha(0.06).hsla())))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(16.0))
+                .text_color(color.hsla())
+                .when(enabled, |s| s.group_hover(id, |s| s.text_color(ink.hsla()))),
+        )
+}
+
+/// The row being dragged, under the pointer (`_buildDragFeedback`).
+struct DragPreview {
+    name: SharedString,
+    icon: IconName,
+    color: Rgba8,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .rounded(px(4.0))
+            .bg(p.surface_secondary().hsla())
+            .border(px(1.5))
+            .border_color(p.primary.hsla())
+            .shadow(vec![BoxShadow {
+                color: Rgba8 { r: 0, g: 0, b: 0, a: 0x8A }.hsla(),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(10.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .child(svg().path(self.icon.path()).size(px(16.0)).text_color(self.color.hsla()))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(p.primary_text().hsla())
+                    .child(self.name.clone()),
+            )
+    }
+}
+
+impl SessionsDialog {
+    fn render_toolbar(&self, selected: Option<&Row>, has_clipboard: bool, p: &AppPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let any = matches!(selected, Some(Row::Folder(_) | Row::Session(_)));
+        let session = matches!(selected, Some(Row::Session(_)));
+        let primary = p.primary;
+        let new_button = div()
+            .id("sessions-new")
+            .px(px(10.0))
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(px(4.0))
+            .bg(primary.with_alpha(0.15).hsla())
+            .border_1()
+            .border_color(primary.with_alpha(0.3).hsla())
+            .cursor_pointer()
+            .tooltip(dart_tooltip("New Item"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let items = this.menu_items(wired_only(new_menu()), None, cx);
+                    show_popup_menu(window, cx, e.position, items);
+                }),
+            )
+            .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(primary.hsla()))
+            .child(
+                div()
+                    .ml(px(4.0))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(primary.hsla())
+                    .child("New"),
+            )
+            .child(svg().path(IconName::ArrowDropDown.path()).size(px(16.0)).text_color(primary.hsla()));
+
+        let query_empty = self.list.query().is_empty();
+        let search_focused = self.search_focused(window, cx);
+        let search = div()
+            .w(px(240.0))
+            .h(px(32.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if search_focused { p.primary } else { p.input_outline() }.hsla())
+            .child(div().w(px(36.0)).flex().justify_center().child(svg().path(IconName::Search.path()).size(px(16.0)).text_color(p.text.hsla())))
+            .child(div().flex_1().min_w_0().text_size(px(12.0)).child(Input::new(&self.search).appearance(false).bordered(false).focus_bordered(false)))
+            .when(!query_empty, |d| {
+                d.child(
+                    div()
+                        .id("sessions-search-clear")
+                        .size(px(32.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                            let sessions = this.sessions.clone();
+                            this.list.clear_search(&lock(&sessions));
+                            cx.notify();
+                        }))
+                        .child(svg().path(IconName::Clear.path()).size(px(14.0)).text_color(p.text.hsla())),
+                )
+            });
+
+        let on = |this: &mut Self, cmd: ListCommand, window: &mut Window, cx: &mut Context<Self>| this.run_command(cmd, window, cx);
+        div()
+            .px(px(12.0))
+            .py(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(p.surface_secondary().hsla())
+            .border_b_1()
+            .border_color(p.input_border.hsla())
+            .child(new_button)
+            .child(div().w(px(8.0)))
+            .child(tool_icon("sessions-cut", IconName::ContentCut, "Cut (Ctrl+X)", any, p).when(any, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Cut, window, cx)))
+            }))
+            .child(tool_icon("sessions-copy", IconName::CopyOutlined, "Copy (Ctrl+C)", any, p).when(any, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Copy, window, cx)))
+            }))
+            .child(tool_icon("sessions-duplicate", IconName::FileCopyOutlined, "Duplicate (Ctrl+D)", session, p).when(session, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Duplicate, window, cx)))
+            }))
+            .child(tool_icon("sessions-paste", IconName::PasteOutlined, "Paste (Ctrl+V)", has_clipboard, p).when(has_clipboard, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Paste, window, cx)))
+            }))
+            .child(tool_icon("sessions-delete", IconName::DeleteOutline, "Delete (Del)", any, p).when(any, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Delete, window, cx)))
+            }))
+            // TODO(Task 15): the 8 px gap, 20 px divider, 8 px gap and the
+            // Properties (Alt+Enter) button (`Icons.tune`) go here.
+            .child(div().flex_1())
+            .child(search)
+    }
+
+    /// A drop target's handlers: the hover tracking and the drop.
+    fn drop_handlers(&self, element: Stateful<Div>, target: DropTarget, cx: &mut Context<Self>) -> Stateful<Div> {
+        let over = target.clone();
+        element
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DragPayload>, _, cx| this.on_drag_over(&over, e, cx)))
+            .on_drop(cx.listener(move |this, payload: &DragPayload, window, cx| this.drop_on(&target, payload, window, cx)))
+    }
+
+    fn render_breadcrumb(&self, m: &SessionManager, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let current = self.list.folder().map(str::to_string);
+        let crumb = |id: &'static str, n: usize, label: String, active: bool, p: &AppPalette| {
+            let hovered_style = active;
+            div()
+                .id((id, n))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .when(hovered_style, |d| d.font_weight(gpui::FontWeight::BOLD).text_color(p.primary.hsla()))
+                .when(!hovered_style, |d| d.text_color(p.text.hsla()))
+                .child(label)
+        };
+        let drop_style = |d: Stateful<Div>, hovered: bool, p: &AppPalette| {
+            d.when(hovered, |d| d.bg(p.primary.with_alpha(0.25).hsla()).border(px(1.5)).border_color(p.primary.hsla()))
+        };
+
+        let root_hover = self.drop_hover == Some(DropTarget::Root);
+        let root_label = if root_hover { "All Sessions (Drop to move to Root)" } else { "All Sessions" };
+        let root_crumb = drop_style(crumb("crumb-root", 0, root_label.into(), current.is_none() || root_hover, p), root_hover, p)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let sessions = this.sessions.clone();
+                this.list.open_folder(None, &lock(&sessions));
+                cx.notify();
+            }));
+        let mut bar = div()
+            .px(px(12.0))
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(p.surface.hsla())
+            .border_b_1()
+            .border_color(p.input_border.hsla())
+            .child(self.drop_handlers(root_crumb, DropTarget::Root, cx));
+        for (n, f) in m.breadcrumb(current.as_deref()).into_iter().enumerate() {
+            let target = DropTarget::Crumb(f.id.clone());
+            let hovered = self.drop_hover.as_ref() == Some(&target);
+            let label = if hovered { format!("{} (Drop here)", f.name) } else { f.name.clone() };
+            let active = current.as_deref() == Some(f.id.as_str()) || hovered;
+            let id = f.id.clone();
+            let element = drop_style(crumb("crumb", n, label, active, p), hovered, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let sessions = this.sessions.clone();
+                this.list.open_folder(Some(id.clone()), &lock(&sessions));
+                cx.notify();
+            }));
+            bar = bar
+                .child(div().px(px(6.0)).child(svg().path(IconName::ChevronRight.path()).size(px(14.0)).text_color(p.muted().hsla())))
+                .child(self.drop_handlers(element, target, cx));
+        }
+
+        let up_hover = self.drop_hover == Some(DropTarget::Up);
+        let can_go_up = current.is_some();
+        let up_color = if up_hover {
+            p.primary
+        } else if can_go_up {
+            p.text
+        } else {
+            p.muted().with_alpha(0.35)
+        };
+        let up = div()
+            .id("sessions-up")
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .tooltip(dart_tooltip(if up_hover { "Drop to move up one folder" } else { "Up one folder" }))
+            .when(up_hover, |d| d.bg(p.primary.with_alpha(0.3).hsla()).border(px(1.5)).border_color(p.primary.hsla()))
+            .when(can_go_up, |d| {
+                d.cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let sessions = this.sessions.clone();
+                    this.list.go_up(&lock(&sessions));
+                    cx.notify();
+                }))
+            })
+            .child(svg().path(IconName::ArrowUpward.path()).size(px(16.0)).text_color(up_color.hsla()));
+        let refresh = div()
+            .id("sessions-refresh")
+            .cursor_pointer()
+            .tooltip(dart_tooltip("Refresh"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let sessions = this.sessions.clone();
+                this.list.refresh(&lock(&sessions));
+                cx.notify();
+            }))
+            .child(svg().path(IconName::Refresh.path()).size(px(16.0)).text_color(p.text.hsla()));
+        bar.child(div().flex_1())
+            .child(self.drop_handlers(up, DropTarget::Up, cx))
+            .child(div().w(px(12.0)))
+            .child(refresh)
+    }
+
+    fn render_header(p: &AppPalette) -> impl IntoElement {
+        div()
+            .h(px(32.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(p.surface_secondary().hsla())
+            .border_b_1()
+            .border_color(p.input_border.hsla())
+            .child(div().w(px(32.0)).flex_shrink_0())
+            .child(
+                div().flex_1().min_w_0().flex().flex_row().children(
+                    COLUMNS.iter().zip(WEIGHTS).map(|(name, w)| cell(w, *name, 11.0, p.text).font_weight(gpui::FontWeight::BOLD)),
+                ),
+            )
+    }
+
+    fn render_row(&self, i: usize, row: &Row, selected: bool, m: &SessionManager, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let values = column_values(row, m);
+        let folder_yellow = p.adaptive(FOLDER_YELLOW);
+        let (target, hovered) = match row {
+            Row::Parent => (Some(DropTarget::Parent), self.drop_hover == Some(DropTarget::Parent)),
+            Row::Folder(id) => {
+                let t = DropTarget::Folder(id.clone());
+                let h = self.drop_hover.as_ref() == Some(&t);
+                (Some(t), h)
+            }
+            Row::Session(_) => (None, false),
+        };
+        let session = match row {
+            Row::Session(id) => m.session(id),
+            _ => None,
+        };
+        let local = session.is_some_and(|s| s.protocol == SessionProtocol::Local);
+        let (icon, icon_color) = match row {
+            Row::Parent if hovered => (IconName::DriveFolderUpload, p.primary),
+            Row::Parent => (IconName::ArrowUpward, folder_yellow),
+            Row::Folder(_) => (IconName::Folder, folder_yellow),
+            Row::Session(_) if local => (IconName::Terminal, p.adaptive(LOCAL_BLUE)),
+            Row::Session(_) => (IconName::CloudQueue, p.adaptive(SSH_ORANGE)),
+        };
+        let [name, host, user, protocol, port, route, description, modified] = values;
+        let muted = p.muted();
+        let cells: Vec<Div> = match row {
+            Row::Parent => {
+                let parent = self.list.parent_name(m);
+                let label = if hovered { format!(".. [Drop here to move to {parent}]") } else { name };
+                vec![
+                    cell(3.0, label, 12.0, if hovered { p.primary } else { p.text }).font_weight(gpui::FontWeight::BOLD),
+                    cell(2.0, host, 12.0, muted),
+                    cell(2.0, user, 12.0, muted),
+                    cell(1.0, protocol, 12.0, muted),
+                    cell(1.0, port, 12.0, muted),
+                    cell(2.0, route, 12.0, muted),
+                    cell(3.0, format!("Up to {parent}"), 11.0, muted).italic(),
+                    cell(2.0, modified, 11.0, muted),
+                ]
+            }
+            Row::Folder(_) => vec![
+                cell(3.0, name, 12.0, p.primary_text()).font_weight(gpui::FontWeight::SEMIBOLD),
+                cell(2.0, host, 12.0, muted),
+                cell(2.0, user, 12.0, muted),
+                cell(1.0, protocol, 12.0, muted),
+                cell(1.0, port, 12.0, muted),
+                cell(2.0, route, 12.0, muted),
+                cell(3.0, description, 11.0, p.text),
+                cell(2.0, modified, 11.0, muted),
+            ],
+            Row::Session(_) => vec![
+                cell(3.0, name, 12.0, p.primary_text()),
+                cell(2.0, host, 12.0, p.text),
+                cell(2.0, user, 12.0, p.text),
+                cell(1.0, protocol, 11.0, p.primary).font_weight(gpui::FontWeight::BOLD),
+                cell(1.0, port, 12.0, p.text),
+                cell(2.0, route, 11.0, muted),
+                cell(3.0, description, 11.0, p.text),
+                cell(2.0, modified, 11.0, muted),
+            ],
+        };
+
+        let background = if hovered {
+            Some(p.primary.with_alpha(0.25))
+        } else if selected {
+            Some(p.primary.with_alpha(0.15))
+        } else {
+            None
+        };
+        let down_row = row.clone();
+        let menu_row = row.clone();
+        let mut element = div()
+            .id(("session-row", i))
+            .h(px(ROW_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .border_b(px(0.5))
+            .border_color(p.input_border.hsla())
+            .when_some(background, |d, bg| d.bg(bg.hsla()))
+            .when(hovered, |d| d.border(px(1.5)).border_color(p.primary.hsla()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.row_mouse_down(&down_row, e, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.row_context_menu(&menu_row, e, window, cx)))
+            .child(div().w(px(8.0)).flex_shrink_0())
+            .child(svg().path(icon.path()).size(px(16.0)).flex_shrink_0().text_color(icon_color.hsla()))
+            .child(div().w(px(8.0)).flex_shrink_0())
+            .child(div().flex_1().min_w_0().flex().flex_row().items_center().children(cells));
+        if !matches!(row, Row::Parent) {
+            let payload = DragPayload {
+                row: row.clone(),
+                name: match row {
+                    Row::Folder(id) => m.folders().iter().find(|f| f.id == *id).map(|f| f.name.clone()).unwrap_or_default(),
+                    _ => session.map(|s| s.name.clone()).unwrap_or_default(),
+                },
+                parent_id: match row {
+                    Row::Folder(id) => parent_of(m, id),
+                    _ => session.and_then(|s| s.parent_id.clone()),
+                },
+            };
+            element = element.on_drag(payload, move |payload, _, _, cx| {
+                cx.new(|_| DragPreview { name: payload.name.clone().into(), icon, color: icon_color })
+            });
+        }
+        match target {
+            Some(target) => self.drop_handlers(element, target, cx).into_any_element(),
+            None => element.into_any_element(),
+        }
+    }
+
+    fn render_footer(&self, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let checked = self.show_at_startup;
+        let check = div()
+            .size(px(16.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.0))
+            .border(px(1.2))
+            .border_color(if checked { p.primary } else { p.muted() }.hsla())
+            .when(checked, |d| {
+                d.bg(p.primary.hsla())
+                    .child(svg().path(IconName::Check.path()).size(px(12.0)).text_color(p.background.hsla()))
+            });
+        div()
+            .px(px(16.0))
+            .py(px(10.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(p.surface_secondary().hsla())
+            .border_t_1()
+            .border_color(p.input_border.hsla())
+            .child(
+                div()
+                    .id("sessions-startup")
+                    .px(px(4.0))
+                    .py(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_show_at_startup(!checked, cx)))
+                    .child(check)
+                    .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
+            )
+            .child(div().flex_1())
+            // TODO(Task 18): the Connect button (primary, 24 x 10 padding,
+            // enabled with a session selected) and an 8 px gap go here.
+            .child(
+                div()
+                    .id("sessions-close")
+                    .px(px(20.0))
+                    .py(px(10.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(p.input_border.hsla())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.primary.with_alpha(0.08).hsla()))
+                    .text_size(px(12.0))
+                    .text_color(p.primary.hsla())
+                    .on_click(|_, window, cx| close_modal(window, cx))
+                    .child("Close"),
+            )
+    }
+}
+
+impl Render for SessionsDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        if !cx.has_active_drag() {
+            self.drop_hover = None;
+        }
+        let sessions = self.sessions.clone();
+        let m = lock(&sessions);
+        let rows = self.list.rows(&m);
+        let selected = self.list.selected(&m);
+        let selected_row = selected.map(|i| rows[i].clone());
+        let toolbar = self.render_toolbar(selected_row.as_ref(), m.has_clipboard(), p, window, cx);
+        let breadcrumb = self.render_breadcrumb(&m, p, cx);
+        let row_elements: Vec<AnyElement> =
+            rows.iter().enumerate().map(|(i, row)| self.render_row(i, row, selected == Some(i), &m, p, cx)).collect();
+        drop(m);
+        let footer = self.render_footer(p, cx);
+
+        div()
+            .id("sessions-dialog")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface.hsla())
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key(e, window, cx)))
+            .child(toolbar)
+            .child(breadcrumb)
+            .child(Self::render_header(p))
+            .child(
+                div()
+                    .id("sessions-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            if !std::mem::take(&mut this.row_pressed) && this.search_focused(window, cx) {
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.show_menu(MenuTarget::Empty, None, e.position, window, cx);
+                        }),
+                    )
+                    .children(row_elements),
+            )
+            .child(footer)
+    }
+}
+
+/// `_createNewFolder`'s `AlertDialog`: `Create New Folder`, a `Folder Name`
+/// field holding `New Folder` and a `Description (optional)` field, Cancel
+/// and Create.
+struct NewFolderDialog {
+    name: Entity<InputState>,
+    description: Entity<InputState>,
+    on_create: OnCreate,
+}
+
+/// Called with the trimmed name and description.
+type OnCreate = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+
+impl NewFolderDialog {
+    fn open(window: &mut Window, cx: &mut App, on_create: impl Fn(String, String, &mut Window, &mut App) + 'static) {
+        let name = cx.new(|cx| InputState::new(window, cx).default_value("New Folder"));
+        let description = cx.new(|cx| InputState::new(window, cx));
+        let focus = name.read(cx).focus_handle(cx);
+        let view = cx.new(|_| NewFolderDialog { name, description, on_create: Rc::new(on_create) });
+        open_modal(window, cx, view, focus);
+    }
+}
+
+fn field_label(text: &'static str, p: &AppPalette) -> Div {
+    div().mb(px(4.0)).text_size(px(12.0)).text_color(p.text.hsla()).child(text)
+}
+
+impl Render for NewFolderDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let (name, description, on_create) = (self.name.clone(), self.description.clone(), self.on_create.clone());
+        div().size_full().flex().items_center().justify_center().child(swallow_mouse_down(
+            div()
+                .id("new-folder-dialog")
+                .w(px(280.0))
+                .p(px(24.0))
+                .flex()
+                .flex_col()
+                .rounded(px(28.0))
+                .bg(p.surface.hsla())
+                .shadow(vec![BoxShadow {
+                    color: Rgba8 { r: 0, g: 0, b: 0, a: 0x4D }.hsla(),
+                    offset: point(px(0.0), px(6.0)),
+                    blur_radius: px(12.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .child(div().text_size(px(14.0)).text_color(p.primary_text().hsla()).child("Create New Folder"))
+                .child(div().mt(px(16.0)).child(field_label("Folder Name", p)).child(text_field(&self.name).dense()))
+                .child(div().mt(px(10.0)).child(field_label("Description (optional)", p)).child(text_field(&self.description).dense()))
+                .child(
+                    div()
+                        .mt(px(24.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(dialog_button("new-folder-cancel", ButtonKind::Secondary, "Cancel", close_modal))
+                        .child(dialog_button("new-folder-create", ButtonKind::Primary, "Create", move |window, cx| {
+                            let folder = name.read(cx).value().trim().to_string();
+                            let text = description.read(cx).value().trim().to_string();
+                            close_modal(window, cx);
+                            if !folder.is_empty() {
+                                on_create(folder, text, window, cx);
+                            }
+                        })),
+                ),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_core::sessions::model::{JumpHostMode, SessionProfile};
+
+    fn ssh(id: &str, name: &str) -> SessionProfile {
+        let mut p = SessionProfile::new(id.into(), name.into(), chrono::Local::now().naive_local());
+        p.protocol = SessionProtocol::Ssh;
+        p.host = format!("{id}.example");
+        p
+    }
+
+    fn manager() -> (tempfile::TempDir, SessionManager) {
+        let dir = tempfile::tempdir().unwrap();
+        let m = SessionManager::load(dir.path().join("sessions.json"));
+        (dir, m)
+    }
+
+    #[test]
+    fn deleting_a_jump_host_resets_dependants() {
+        let (_dir, mut m) = manager();
+        m.create_session(ssh("a", "A")).unwrap();
+        let mut b = ssh("b", "B");
+        b.jump_host_mode = JumpHostMode::ExistingSession;
+        b.jump_session_id = Some("a".into());
+        m.create_session(b).unwrap();
+
+        let prompt = delete_prompt(&Row::Session("a".into()), &m).unwrap();
+        assert_eq!(prompt.title, "Delete Session \"A\"?");
+        assert_eq!(
+            prompt.body,
+            "This session is currently used as a Jump Host for 1 other session(s). Deleting it will reset those sessions to Direct connection. Continue?"
+        );
+        assert_eq!(prompt.confirm_label, "Delete");
+
+        apply_delete(&prompt.item, &mut m).unwrap();
+        let b = m.session("b").unwrap();
+        assert_eq!(b.jump_host_mode, JumpHostMode::Direct);
+        assert_eq!(b.jump_session_id, None);
+        let list = SessionList::new(&m);
+        assert!(!list.rows(&m).contains(&Row::Session("a".into())));
+        assert!(list.rows(&m).contains(&Row::Session("b".into())));
+    }
+
+    #[test]
+    fn delete_prompts_use_the_dart_wording() {
+        let (_dir, mut m) = manager();
+        m.create_session(ssh("a", "A")).unwrap();
+        let f = m.create_folder(None, "Lab", "").unwrap();
+        let plain = delete_prompt(&Row::Session("a".into()), &m).unwrap();
+        assert_eq!(plain.body, "Are you sure you want to permanently delete this session?");
+        let folder = delete_prompt(&Row::Folder(f.id.clone()), &m).unwrap();
+        assert_eq!(folder.title, "Delete Folder \"Lab\"?");
+        assert_eq!(folder.body, "Deleting this folder will delete all subfolders and sessions inside it. Continue?");
+        assert_eq!(folder.confirm_label, "Delete All");
+        assert_eq!(folder.item, ItemRef::Folder(f.id));
+        assert_eq!(delete_prompt(&Row::Parent, &m), None);
+    }
+
+    #[test]
+    fn drop_targets_accept_as_in_dart() {
+        let (_dir, mut m) = manager();
+        let outer = m.create_folder(None, "Outer", "").unwrap().id;
+        let inner = m.create_folder(Some(&outer), "Inner", "").unwrap().id;
+        let session = DragPayload { row: Row::Session("s".into()), name: "S".into(), parent_id: Some(inner.clone()) };
+        let folder = DragPayload { row: Row::Folder(outer.clone()), name: "Outer".into(), parent_id: None };
+        let here = Some(inner.as_str());
+
+        // All Sessions takes anything not already at the root.
+        assert_eq!(drop_destination(&DropTarget::Root, &session, here, &m), Some(None));
+        assert_eq!(drop_destination(&DropTarget::Root, &folder, here, &m), None);
+        // A folder refuses itself, its own descendants, and its children.
+        assert_eq!(drop_destination(&DropTarget::Folder(outer.clone()), &session, here, &m), Some(Some(outer.clone())));
+        assert_eq!(drop_destination(&DropTarget::Folder(inner.clone()), &session, here, &m), None);
+        assert_eq!(drop_destination(&DropTarget::Crumb(outer.clone()), &folder, here, &m), None);
+        assert_eq!(drop_destination(&DropTarget::Crumb(inner.clone()), &folder, here, &m), None);
+        // `..` takes rows of the folder on screen, into its parent.
+        assert_eq!(drop_destination(&DropTarget::Parent, &session, here, &m), Some(Some(outer.clone())));
+        assert_eq!(drop_destination(&DropTarget::Parent, &folder, here, &m), None);
+        // Up: into the parent of the folder on screen, not at the root.
+        assert_eq!(drop_destination(&DropTarget::Up, &session, here, &m), Some(Some(outer.clone())));
+        assert_eq!(drop_destination(&DropTarget::Up, &session, None, &m), None);
+    }
+}

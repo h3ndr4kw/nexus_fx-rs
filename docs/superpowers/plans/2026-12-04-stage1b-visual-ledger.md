@@ -105,3 +105,55 @@ of this has been seen on screen: all "to check" once reachable.
   applicable yet), Exit in the error colour: to check against Dart.
 - Set Theme: the whole shell repaints at once and `app_theme` is saved:
   to check the Light theme switch leaves no stale colours.
+
+## Task 13: Sessions dialog
+
+- Dialog at startup (`show_session_dialog_at_startup`, default on): opens
+  over the shell after the first frame, title `Sessions` with `dns_outlined`,
+  800 x 500 up to 1020 x 660: to check against Dart.
+- Title-bar Session Manager button (30 x 28, `dns_outlined` 16, tooltip
+  `Session Manager`, 4 px before Settings), Alt+1 and the palette's
+  `Open Sessions Manager` (`folder_special_outlined`) open it: to check.
+  Alt+S still focuses the sidebar, as in Dart (the brief named Alt+S).
+- Toolbar: `New` button (primary 0.15 fill, 0.3 border) whose menu holds only
+  `New Folder (Ctrl+Shift+N)` for now; Cut, Copy, Duplicate, Paste, Delete
+  icon buttons 30 x 30 with the disabled 0.35 muted colour; search box 240 x
+  32 with the clear button: to check. The hint is drawn by the gpui-component
+  input at its own size, not Dart's 11 px muted hint: differs, to check. The
+  `New` menu opens at the pointer, not under the button as Dart's
+  `PopupMenuButton`: differs.
+- Not shown until their tasks (Dart shows them): New Session (toolbar menu,
+  empty-area menu, Ctrl+N), New Session Here, Properties toolbar button with
+  its divider, Properties / Rename / Properties menu items, Alt+Enter, the
+  footer Connect button, Connect and Open in File Explorer menu items,
+  double-click / Enter on a session (Tasks 15 and 18). Import from OpenSSH
+  config / PuTTY are not in Stage 1B.
+- A nested folder: breadcrumb `All Sessions > A > B` (12 px, current crumb
+  bold primary), `..` row with `Up to A`, up-arrow and refresh at the right:
+  to check.
+- Search: spans every folder, no `..` row, first result selected, `/` and
+  Ctrl+F focus it, Escape clears then leaves it: to check. A double click on a
+  folder in the results opens it but keeps the query, as Dart's
+  `onDoubleTap` does (Enter clears it): to observe.
+- Each context menu (folder, session, empty area): Dart's labels with the
+  shortcut in the label text (`Cut (Ctrl+X)`), drawn with the shared palette
+  menu, not Dart's Material `showMenu`; Delete is not red and Connect not bold
+  there, icons take the label colour: differs, to check.
+- Drag-move: drag a row onto a folder row, a breadcrumb crumb, the up arrow
+  or the `..` row; targets highlight (primary 0.25 fill, 1.5 border) and
+  relabel (`(Drop here)`, `All Sessions (Drop to move to Root)`, `..
+  [Drop here to move to X]`); the toast `Moved "X" to Y` is primary, 2 s. The
+  drag preview's anchor (Dart: top-left at the pointer) follows gpui's grab
+  offset: to check.
+- Delete confirm: `Delete Session "X"?` with the jump-host wording when other
+  sessions route through it, `Delete Folder "X"?` / `Delete All`; drawn by the
+  shared confirm (24 px title): to check against Dart's AlertDialog.
+- New Folder dialog: `Create New Folder` 14 px, fields with their labels above
+  the box (Dart floats `labelText` inside the outline): differs, to check. The
+  card is 280 wide (AlertDialog minimum): to check.
+- Footer: Dart's plain 16 px checkbox (radius 3, 1.2 border) and `Show this
+  dialog box at startup`, `Close` outlined button: to check.
+- The modal stack now draws every open modal, so a menu or confirm opened from
+  the dialog shows above it instead of replacing it.
+- Errors from a read-only sessions store show as error toasts (`Cannot
+  paste: ...`, `Cannot delete: ...`, `Failed to move: ...`).

@@ -12,6 +12,8 @@ use crate::theme::palette::{AppPalette, Rgba8};
 pub enum ToastKind {
     Success,
     Error,
+    /// `accentPrimary` background (the Sessions dialog's move message).
+    Info,
 }
 
 /// Background and text colour. Material 3 floating SnackBar text is
@@ -20,6 +22,7 @@ pub fn toast_colors(kind: ToastKind, p: &AppPalette) -> (Rgba8, Rgba8) {
     let bg = match kind {
         ToastKind::Success => p.success,
         ToastKind::Error => p.error,
+        ToastKind::Info => p.primary,
     };
     (bg, p.surface)
 }

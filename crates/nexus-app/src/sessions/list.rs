@@ -165,6 +165,17 @@ impl SessionList {
         }
     }
 
+    /// Show `folder` (`_navigateToFolder` without a row to select): the
+    /// breadcrumb, a double click on a folder row and Open Folder.
+    pub fn open_folder(&mut self, folder: Option<String>, m: &SessionManager) {
+        self.navigate_to(folder, None, m);
+    }
+
+    /// Up one folder, selecting the folder left (`_navigateUp`).
+    pub fn go_up(&mut self, m: &SessionManager) {
+        self.navigate_up(m);
+    }
+
     fn select_index(&mut self, index: usize, m: &SessionManager) -> ListCommand {
         let rows = self.rows(m);
         if rows.is_empty() {

@@ -20,7 +20,12 @@ macro_rules! icons {
 
             /// The asset path gpui's `svg()` loads.
             pub fn path(self) -> SharedString {
-                match self { $(IconName::$variant => concat!("icons/", $file).into()),* }
+                self.file_path().into()
+            }
+
+            /// The same path as a `&'static str` (menu items take one).
+            pub fn file_path(self) -> &'static str {
+                match self { $(IconName::$variant => concat!("icons/", $file)),* }
             }
         }
 
@@ -34,7 +39,28 @@ macro_rules! icons {
 }
 
 icons! {
+    Add => "add.svg",
+    ArrowDropDown => "arrow_drop_down.svg",
+    ArrowUpward => "arrow_upward.svg",
     Bolt => "bolt.svg",
+    ChevronRight => "chevron_right.svg",
+    Clear => "clear.svg",
+    ContentCut => "content_cut.svg",
+    CopyOutlined => "copy_outlined.svg",
+    CreateNewFolderOutlined => "create_new_folder_outlined.svg",
+    DeleteOutline => "delete_outline.svg",
+    DnsOutlined => "dns_outlined.svg",
+    DownloadOutlined => "download_outlined.svg",
+    DriveFolderUpload => "drive_folder_upload.svg",
+    Edit => "edit.svg",
+    FileCopyOutlined => "file_copy_outlined.svg",
+    Folder => "folder.svg",
+    FolderShared => "folder_shared.svg",
+    FolderSpecialOutlined => "folder_special_outlined.svg",
+    PasteOutlined => "paste_outlined.svg",
+    PlayArrow => "play_arrow.svg",
+    Refresh => "refresh.svg",
+    Tune => "tune.svg",
     KeyboardArrowDown => "keyboard_arrow_down.svg",
     Check => "check.svg",
     CloudQueue => "cloud_queue.svg",

@@ -125,6 +125,16 @@ impl ModalStack {
         !self.entries.is_empty()
     }
 
+    /// Every open modal, oldest first: a menu or confirm opened from a
+    /// dialog draws above it without hiding it.
+    pub fn layers(&self) -> impl Iterator<Item = (&AnyView, &ModalOptions)> {
+        self.entries.iter().map(|e| (&e.view, &e.options))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn top(&self) -> Option<(&AnyView, &ModalOptions)> {
         self.entries.last().map(|e| (&e.view, &e.options))
     }

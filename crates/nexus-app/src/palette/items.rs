@@ -65,8 +65,7 @@ impl PaletteEntry {
         match self {
             PaletteEntry::Session { local: true, .. } => IconName::Terminal,
             PaletteEntry::Session { local: false, .. } => IconName::CloudQueue,
-            // TODO(Task 13): Dart uses folder_special_outlined.
-            PaletteEntry::OpenSessionsManager => IconName::FolderOpen,
+            PaletteEntry::OpenSessionsManager => IconName::FolderSpecialOutlined,
             PaletteEntry::ToggleSplitView => IconName::VerticalSplitOutlined,
             PaletteEntry::SetTheme(t) if palette(*t).is_light => IconName::LightModeOutlined,
             PaletteEntry::SetTheme(_) => IconName::PaletteOutlined,
@@ -90,8 +89,7 @@ impl PaletteEntry {
         match self {
             // TODO(Task 18): connect the session on the Nexus page.
             PaletteEntry::Session { .. } => false,
-            // TODO(Task 13): open the Sessions dialog.
-            PaletteEntry::OpenSessionsManager => false,
+            PaletteEntry::OpenSessionsManager => true,
             // TODO(Task 18): toggle split view on the Nexus page.
             PaletteEntry::ToggleSplitView => false,
             PaletteEntry::SetTheme(_) => true,
@@ -246,10 +244,12 @@ mod tests {
     }
 
     #[test]
-    fn until_their_pages_exist_only_the_theme_entries_are_listed() {
+    fn until_the_nexus_page_exists_sessions_manager_and_themes_are_listed() {
         let mut list = all_entries(&sessions(), false);
         list.retain(PaletteEntry::is_wired);
-        assert_eq!(list.len(), 13);
-        assert!(list.iter().all(|e| matches!(e, PaletteEntry::SetTheme(_))));
+        assert_eq!(list.len(), 14);
+        assert_eq!(list[0], PaletteEntry::OpenSessionsManager);
+        assert_eq!(list[0].icon(), IconName::FolderSpecialOutlined);
+        assert!(list[1..].iter().all(|e| matches!(e, PaletteEntry::SetTheme(_))));
     }
 }

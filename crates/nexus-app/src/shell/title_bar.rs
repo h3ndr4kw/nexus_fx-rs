@@ -18,6 +18,7 @@ pub const HEIGHT: f32 = 38.0;
 pub const MINIMIZE_TOOLTIP: &str = "Minimize";
 pub const CLOSE_TOOLTIP: &str = "Close";
 pub const SETTINGS_TOOLTIP: &str = "Settings";
+pub const SESSION_MANAGER_TOOLTIP: &str = "Session Manager";
 /// Dart's `Color(0xFFC42B1C)`, the close button hover fill.
 const CLOSE_HOVER: Rgba8 = Rgba8::hex(0xC42B1C);
 /// Tooltip `waitDuration` of the title bar buttons.
@@ -185,9 +186,12 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
                         .child(state.title),
                 ),
         )
-        // TODO(Task 13): the Session Manager button (Dart: 30x28, dns_outlined
-        // 16, tooltip "Session Manager", then a 4 px gap) goes here once it
-        // opens the Sessions dialog; no button without an action until then.
+        // `_SessionManagerTopBarButton`: 30 x 28, dns_outlined 16, then 4 px.
+        .child(
+            hover_button("title-sessions", p, 30.0, IconName::DnsOutlined, 16.0, text, SESSION_MANAGER_TOOLTIP)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_sessions_dialog(window, cx))),
+        )
+        .child(div().w(px(4.0)))
         .child(settings)
         .child(divider(p.input_border).mx(px(4.0)))
         .child(
@@ -274,5 +278,6 @@ mod tests {
         assert_eq!(MINIMIZE_TOOLTIP, "Minimize");
         assert_eq!(CLOSE_TOOLTIP, "Close");
         assert_eq!(SETTINGS_TOOLTIP, "Settings");
+        assert_eq!(SESSION_MANAGER_TOOLTIP, "Session Manager");
     }
 }
