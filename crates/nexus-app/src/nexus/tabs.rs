@@ -158,7 +158,8 @@ impl Tabs {
             Some(a) if a >= len => Some(len - 1),
             other => other,
         };
-        if pane == Pane::Right && len == 0 {
+        // `_closeTab`: no tabs anywhere leaves split view.
+        if (pane == Pane::Right && len == 0) || (self.left.is_empty() && self.right.is_empty()) {
             self.split = false;
             self.focused = Pane::Left;
         }
@@ -562,6 +563,64 @@ mod tests {
         assert!(!tabs.is_split());
         assert_eq!(tabs.focused(), Pane::Left);
         assert_eq!(tabs.active(Pane::Left), Some(0));
+    }
+
+    #[test]
+    fn closing_last_tab_anywhere_leaves_split() {
+        let mut tabs = Tabs::default();
+        tabs.open(t(1, "a"));
+        tabs.set_split(true);
+        assert!(tabs.right().is_empty());
+        tabs.close(Pane::Left, 0);
+        assert!(!tabs.is_split());
+        assert_eq!(tabs.focused(), Pane::Left);
+        tabs.open(t(2, "b"));
+        assert_eq!(ids(tabs.left()), vec![2]);
+        assert!(tabs.right().is_empty());
+    }
+
+    #[test]
+    fn move_active_right_tab_to_left_keeps_right_index() {
+        let mut tabs = four();
+        tabs.set_split(true);
+        for i in 10..13 {
+            tabs.open(t(i, "r"));
+        }
+        tabs.select(Pane::Right, 1);
+        tabs.move_tab(SessionId(11), Pane::Left, 0);
+        assert_eq!(ids(tabs.right()), vec![10, 12]);
+        assert_eq!(tabs.active(Pane::Right), Some(1));
+        assert_eq!(ids(tabs.left()), vec![11, 1, 2, 3, 4]);
+        assert_eq!(tabs.active(Pane::Left), Some(0));
+        assert!(tabs.is_split());
+        assert_eq!(tabs.focused(), Pane::Left);
+    }
+
+    #[test]
+    fn close_others_on_right_pane() {
+        let mut tabs = four();
+        tabs.set_split(true);
+        for i in 10..13 {
+            tabs.open(t(i, "r"));
+        }
+        let closed = tabs.close_others(Pane::Right, 1);
+        assert_eq!(ids(&closed), vec![10, 12]);
+        assert_eq!(ids(tabs.right()), vec![11]);
+        assert_eq!(tabs.active(Pane::Right), Some(0));
+        assert_eq!(ids(tabs.left()), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn active_tab_follows_focus_with_left_fallback() {
+        let mut tabs = four();
+        tabs.set_split(true);
+        tabs.open(t(10, "r"));
+        assert_eq!(tabs.active_tab().unwrap().session, SessionId(10));
+        tabs.select(Pane::Left, 1);
+        assert_eq!(tabs.active_tab().unwrap().session, SessionId(2));
+        tabs.select(Pane::Right, 0);
+        tabs.set_split(false);
+        assert_eq!(tabs.active_tab().unwrap().session, SessionId(2));
     }
 
     #[test]
