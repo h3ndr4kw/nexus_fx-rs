@@ -157,3 +157,48 @@ of this has been seen on screen: all "to check" once reachable.
   the dialog shows above it instead of replacing it.
 - Errors from a read-only sessions store show as error toasts (`Cannot
   paste: ...`, `Cannot delete: ...`, `Failed to move: ...`).
+
+## Task 15: Properties dialog
+
+- Opens from Ctrl+N, Alt+Enter, the toolbar Properties button (`tune`, after
+  an 8 px gap, a 20 px divider and 8 px gap), New Session / New Session Here
+  and Properties / Rename / Properties in the menus. The Task 13 note above
+  about these being hidden no longer applies (Connect and File Explorer still
+  wait for Task 18).
+- Frame: the shared `DraggableDialog` (38 px bar, 13 px semibold title,
+  16 px `settings_ethernet` icon), 700 x 520 up to 840 x 640, the barrier
+  does not close it. Dart's own title bar is 14 px w600 with an 18 px icon
+  and 16 x 12 padding: differs, to check.
+- Title `Properties of New Session` / `Properties of <name>`; error strip
+  (error 0.15 fill, `error_outline` 16, 12 px text) under the title: to check.
+- Category list 190 wide on `surface_secondary`, `Category:` 11 px bold
+  muted, items 12 px with 14 px icons (`cable`, `lock_outline`, `alt_route`,
+  `palette_outlined`, `description_outlined`), Authentication and Tunneling
+  indented 16, selected primary 0.15 fill and 0.4 border: to check.
+- Action column 115 wide: OK (filled accent), Connect (accent outline),
+  Cancel (subtle outline), 34 px high, radius 4, 12 px: to check. Connect
+  saves and emits `SessionsEvent::Connect`; nothing opens a tab until Task 18
+  and the Sessions dialog stays open.
+- Pages for an SSH session and for a local one (Authentication and
+  Tunneling show the centred "not applicable" text for local): labels 110
+  wide (Tunneling 130), 12 px fields with 10 x 8 padding and a 1.5 px
+  outline (Dart's `OutlineInputBorder` is 1 px default): to check. Port 100
+  wide, Interval / Limit / Jump Port 80.
+- Checkbox rows (`CheckboxListTile` dense, leading box): 18 px box, 16 px gap,
+  8 px vertical padding; the exact ListTile height is not reproduced: to
+  check.
+- Description (2 rows) and Login Script (4 rows, Consolas) are
+  gpui-component textareas; the multi-line hint shows as the placeholder: to
+  check.
+- Password eye toggle (`visibility` / `visibility_off` 16) inside the field:
+  to check.
+- Dropdowns are the fuzzy dropdown (Folder with `Select folder...`, Jump
+  Session with `No other SSH sessions available` / `Select Jump Host
+  session...`): to check their trigger height against the 12 px fields.
+- Validation shows Dart's message in the strip and stays on the current
+  page (Dart does not switch tabs). A failed write (read-only store) keeps
+  the dialog open with the toast `Cannot save the session: ...`.
+- Folder Properties (Properties on a folder): the folder `AlertDialog` with
+  `Folder Properties`, `Folder Name`, `Description`, Cancel / Save.
+- The eight new icons were written from the Material Icons path data, not
+  copied from a package: to check they draw correctly.

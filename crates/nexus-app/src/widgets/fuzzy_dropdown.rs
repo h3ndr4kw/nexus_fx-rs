@@ -59,7 +59,8 @@ pub struct FuzzyDropdown<T: Clone + 'static> {
 }
 
 impl<T: Clone + 'static> FuzzyDropdown<T> {
-    /// `selected` indexes `items`; `on_select` runs after the overlay closed.
+    /// `selected` indexes `items`; `on_select` runs after the overlay closed,
+    /// once the trigger already shows the pick.
     pub fn new(
         items: Vec<T>,
         label: fn(&T) -> String,
@@ -76,10 +77,9 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
         }
     }
 
-    /// `hintText`.
-    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+    /// `hintText` (it can depend on the items).
+    pub fn set_hint(&mut self, hint: impl Into<SharedString>) {
         self.hint = hint.into();
-        self
     }
 
     /// The selection after the parent applied a pick (or any other change).
@@ -88,7 +88,7 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
         cx.notify();
     }
 
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.bounds.get();
         let (up, available) = placement(
             bounds.top().into(),
@@ -101,6 +101,7 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
         let items = self.items.clone();
         let on_select = self.on_select.clone();
         let selected = self.selected;
+        let this = cx.entity().downgrade();
         let overlay = cx.new(|cx| {
             let subscription = cx.subscribe_in(&input, window, |this: &mut FuzzyOverlay, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -118,6 +119,8 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
                 up,
                 available,
                 on_pick: Rc::new(move |index, window, cx| {
+                    // The parent always shows what was picked (`selectedItem`).
+                    let _ = this.update(cx, |d, cx| d.set_selected(Some(index), cx));
                     if let Some(item) = items.get(index) {
                         on_select(item, window, cx);
                     }
@@ -384,6 +387,49 @@ mod tests {
     #[test]
     fn height_never_drops_below_100() {
         assert_eq!(placement(10.0, 30.0, 60.0), (false, 100.0));
+    }
+
+    use crate::shell::root::test_support::{modal_count, root_window};
+    use gpui::TestAppContext;
+    use std::cell::RefCell;
+
+    // The overlay's capture handler must see up/down/enter before the
+    // search input's own bindings do.
+    #[gpui::test]
+    fn arrows_and_enter_work_in_the_search_box(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let picked: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let log = picked.clone();
+        let dropdown = cx.update(|_, cx| {
+            cx.new(|_| {
+                FuzzyDropdown::new(vec!["alpha", "beta", "gamma"], |s| s.to_string(), Some(0), move |s, _, _| {
+                    log.borrow_mut().push(*s)
+                })
+            })
+        });
+        let open = |cx: &mut gpui::VisualTestContext| {
+            dropdown.update_in(cx, |d, window, cx| d.open(window, cx));
+            cx.run_until_parked();
+        };
+
+        open(cx);
+        assert_eq!(modal_count(&root, cx), 1);
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(modal_count(&root, cx), 0);
+        assert_eq!(*picked.borrow(), ["gamma"]);
+        assert_eq!(dropdown.read_with(cx, |d, _| d.selected), Some(2));
+
+        // Up from the first row wraps to the last.
+        open(cx);
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(picked.borrow().last(), Some(&"gamma"));
+
+        // Typing filters; Enter picks the best match.
+        open(cx);
+        cx.simulate_input("bet");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(picked.borrow().last(), Some(&"beta"));
+        assert_eq!(dropdown.read_with(cx, |d, _| d.selected), Some(1));
     }
 
     #[test]

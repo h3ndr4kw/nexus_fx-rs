@@ -1037,3 +1037,37 @@ mod shortcut_tests {
         assert_eq!(modal_count(&root, cx), 1, "the palette closed and the dialog opened");
     }
 }
+
+/// A `Root` window on a fresh, private home for gpui tests in other modules.
+#[cfg(test)]
+pub mod test_support {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::settings::TerminalThemeMode;
+    use nexus_core::workspace::WorkspaceConfig;
+
+    pub fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("nexus-support-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let workspace = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(&home, &home.join("Documents")),
+            prompter: Arc::new(nexus_core::known_hosts::RejectAll),
+            runtime: None,
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
+        });
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let focus = root.read_with(cx, |r, _| r.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        (root, cx)
+    }
+
+    pub fn modal_count(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+        root.read_with(cx, |r, _| r.modals.len())
+    }
+}

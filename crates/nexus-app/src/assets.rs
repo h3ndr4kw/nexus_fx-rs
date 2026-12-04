@@ -79,6 +79,14 @@ icons! {
     SidebarLeftOn => "sidebar_left_on.svg",
     Terminal => "terminal.svg",
     VerticalSplitOutlined => "vertical_split_outlined.svg",
+    AltRoute => "alt_route.svg",
+    Cable => "cable.svg",
+    DescriptionOutlined => "description_outlined.svg",
+    ErrorOutline => "error_outline.svg",
+    LockOutline => "lock_outline.svg",
+    SettingsEthernet => "settings_ethernet.svg",
+    Visibility => "visibility.svg",
+    VisibilityOff => "visibility_off.svg",
 }
 
 pub struct Assets;

@@ -16,12 +16,13 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use nexus_core::sessions::SessionsError;
 use nexus_core::sessions::manager::{ItemRef, SessionManager};
-use nexus_core::sessions::model::SessionProtocol;
+use nexus_core::sessions::model::{SessionProfile, SessionProtocol};
 use nexus_core::settings::SettingsStore;
 use nexus_core::terminal::input::Mods;
 use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
+use crate::properties::dialog::PropertiesDialog;
 use crate::sessions::list::{COLUMNS, ListCommand, Row, SessionList, column_values};
 use crate::sessions::menus::{FOLDER_YELLOW, MenuEntryKind, MenuTarget, menu_for, new_menu, wired_only};
 use crate::shell::root::Root;
@@ -44,13 +45,9 @@ const SSH_ORANGE: Rgba8 = Rgba8::hex(0xFF7043);
 
 /// What the dialog asks the rest of the app to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// TODO(Task 15, Task 18): emitted once the Properties dialog and tabs exist.
-#[allow(dead_code)]
 pub enum SessionsEvent {
-    /// Open a tab for this session (Task 17/18).
+    /// Open a tab for this session (`onConnectSessions`; handled from Task 18).
     Connect(String),
-    /// Edit this session, or a new one when `None` (Task 15).
-    EditProperties(Option<String>),
 }
 
 /// What Delete asks before it deletes (`_deleteSelected`).
@@ -313,8 +310,8 @@ impl SessionsDialog {
             ListCommand::Open(_) | ListCommand::Up => self.scroll_to_selected(),
             // TODO(Task 18): emit SessionsEvent::Connect and close the dialog.
             ListCommand::Connect(_) => {}
-            // TODO(Task 15): emit SessionsEvent::EditProperties (None / the selection).
-            ListCommand::NewSession | ListCommand::Properties => {}
+            ListCommand::NewSession => self.new_session(None, window, cx),
+            ListCommand::Properties => self.edit_properties(window, cx),
             ListCommand::NewFolder => self.new_folder(None, window, cx),
             ListCommand::Duplicate => self.duplicate(window, cx),
             ListCommand::Copy => self.copy(false),
@@ -395,6 +392,69 @@ impl SessionsDialog {
         cx.notify();
     }
 
+    /// After the Properties dialog saved: show and select the session, and
+    /// on Connect hand it to the app (`result.connectNow`).
+    fn after_save(&mut self, id: String, connect: bool, cx: &mut Context<Self>) {
+        let sessions = self.sessions.clone();
+        self.list.select_row(&Row::Session(id.clone()), &lock(&sessions));
+        self.list.refresh(&lock(&sessions));
+        self.scroll_to_selected();
+        if connect {
+            // TODO(Task 18): also close this dialog (`onCloseDialog`) once
+            // Connect opens a tab.
+            cx.emit(SessionsEvent::Connect(id));
+        }
+        cx.notify();
+    }
+
+    fn properties_saved(&self, cx: &mut Context<Self>) -> impl Fn(SessionProfile, bool, &mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |profile, connect, _, cx| {
+            let _ = this.update(cx, |d, cx| d.after_save(profile.id, connect, cx));
+        }
+    }
+
+    /// `_createNewSession`: in `target`, else the selected folder, else the
+    /// folder on screen.
+    fn new_session(&mut self, target: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = target.or_else(|| match self.selected_item() {
+            Some(ItemRef::Folder(id)) => Some(id),
+            _ => None,
+        });
+        let parent = parent.or_else(|| self.list.folder().map(str::to_string));
+        let on_saved = self.properties_saved(cx);
+        PropertiesDialog::open_for(self.sessions.clone(), None, parent, on_saved, window, cx);
+    }
+
+    /// `_editSelectedProperties`: the Properties dialog for a session, the
+    /// Folder Properties dialog for a folder.
+    fn edit_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_item() {
+            Some(ItemRef::Session(id)) => {
+                let on_saved = self.properties_saved(cx);
+                PropertiesDialog::open_for(self.sessions.clone(), Some(id), None, on_saved, window, cx);
+            }
+            Some(ItemRef::Folder(id)) => {
+                let Some(folder) = lock(&self.sessions).folders().iter().find(|f| f.id == id).cloned() else { return };
+                let this = cx.entity().downgrade();
+                let form = FolderForm::properties(&folder.name, &folder.description);
+                NewFolderDialog::open(form, window, cx, move |name, description, window, cx| {
+                    let _ = this.update(cx, |d, cx| {
+                        let mut updated = folder.clone();
+                        updated.name = name;
+                        updated.description = description;
+                        let result = lock(&d.sessions).update_folder(updated);
+                        if let Err(e) = result {
+                            toast(format!("Cannot save the folder: {e}"), ToastKind::Error, 4, window, cx);
+                        }
+                        cx.notify();
+                    });
+                });
+            }
+            None => {}
+        }
+    }
+
     /// `_createNewFolder`: in `parent`, else the selected folder, else the
     /// folder on screen.
     fn new_folder(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -404,7 +464,7 @@ impl SessionsDialog {
         });
         let parent = parent.or_else(|| self.list.folder().map(str::to_string));
         let this = cx.entity().downgrade();
-        NewFolderDialog::open(window, cx, move |name, description, window, cx| {
+        NewFolderDialog::open(FolderForm::create(), window, cx, move |name, description, window, cx| {
             let _ = this.update(cx, |d, cx| {
                 let sessions = d.sessions.clone();
                 let result = lock(&sessions).create_folder(parent.as_deref(), &name, &description);
@@ -531,6 +591,9 @@ impl SessionsDialog {
                     self.list.open_folder(Some(id), &lock(&sessions));
                 }
             }
+            MenuEntryKind::NewSession => self.new_session(None, window, cx),
+            MenuEntryKind::NewSessionHere => self.new_session(folder, window, cx),
+            MenuEntryKind::Properties | MenuEntryKind::RenameProperties => self.edit_properties(window, cx),
             MenuEntryKind::NewSubfolder => self.new_folder(folder, window, cx),
             MenuEntryKind::NewFolder => self.new_folder(None, window, cx),
             MenuEntryKind::Cut => self.copy(true),
@@ -590,6 +653,7 @@ fn tool_icon(id: &'static str, icon: IconName, tooltip: &'static str, enabled: b
     div()
         .id(id)
         .group(id)
+        .debug_selector(|| id.to_string())
         .size(px(30.0))
         .flex()
         .flex_shrink_0()
@@ -742,8 +806,12 @@ impl SessionsDialog {
             .child(tool_icon("sessions-delete", IconName::DeleteOutline, "Delete (Del)", any, p).when(any, |d| {
                 d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Delete, window, cx)))
             }))
-            // TODO(Task 15): the 8 px gap, 20 px divider, 8 px gap and the
-            // Properties (Alt+Enter) button (`Icons.tune`) go here.
+            .child(div().w(px(8.0)))
+            .child(div().w(px(1.0)).h(px(20.0)).bg(p.input_border.hsla()))
+            .child(div().w(px(8.0)))
+            .child(tool_icon("sessions-properties", IconName::Tune, "Properties (Alt+Enter)", any, p).when(any, |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Properties, window, cx)))
+            }))
             .child(div().flex_1())
             .child(search)
     }
@@ -1097,10 +1165,46 @@ impl Render for SessionsDialog {
     }
 }
 
-/// `_createNewFolder`'s `AlertDialog`: `Create New Folder`, a `Folder Name`
-/// field holding `New Folder` and a `Description (optional)` field, Cancel
-/// and Create.
+/// The texts of the folder `AlertDialog`, which Dart builds twice.
+struct FolderForm {
+    title: &'static str,
+    description_label: &'static str,
+    confirm: &'static str,
+    name: String,
+    description: String,
+}
+
+impl FolderForm {
+    /// `_createNewFolder`: `Create New Folder`, `Folder Name` holding
+    /// `New Folder`, `Description (optional)`, Cancel and Create.
+    fn create() -> Self {
+        FolderForm {
+            title: "Create New Folder",
+            description_label: "Description (optional)",
+            confirm: "Create",
+            name: "New Folder".into(),
+            description: String::new(),
+        }
+    }
+
+    /// `_editSelectedProperties` on a folder: `Folder Properties`, the
+    /// folder's name and `Description`, Cancel and Save.
+    fn properties(name: &str, description: &str) -> Self {
+        FolderForm {
+            title: "Folder Properties",
+            description_label: "Description",
+            confirm: "Save",
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+}
+
+/// The folder `AlertDialog` (a new folder, or a folder's properties).
 struct NewFolderDialog {
+    title: &'static str,
+    description_label: &'static str,
+    confirm: &'static str,
     name: Entity<InputState>,
     description: Entity<InputState>,
     on_create: OnCreate,
@@ -1110,11 +1214,13 @@ struct NewFolderDialog {
 type OnCreate = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 
 impl NewFolderDialog {
-    fn open(window: &mut Window, cx: &mut App, on_create: impl Fn(String, String, &mut Window, &mut App) + 'static) {
-        let name = cx.new(|cx| InputState::new(window, cx).default_value("New Folder"));
-        let description = cx.new(|cx| InputState::new(window, cx));
+    fn open(form: FolderForm, window: &mut Window, cx: &mut App, on_create: impl Fn(String, String, &mut Window, &mut App) + 'static) {
+        let FolderForm { title, description_label, confirm, name, description } = form;
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let description = cx.new(|cx| InputState::new(window, cx).default_value(description));
         let focus = name.read(cx).focus_handle(cx);
-        let view = cx.new(|_| NewFolderDialog { name, description, on_create: Rc::new(on_create) });
+        let on_create: OnCreate = Rc::new(on_create);
+        let view = cx.new(|_| NewFolderDialog { title, description_label, confirm, name, description, on_create });
         open_modal(window, cx, view, focus);
     }
 }
@@ -1143,9 +1249,9 @@ impl Render for NewFolderDialog {
                     spread_radius: px(0.0),
                     inset: false,
                 }])
-                .child(div().text_size(px(14.0)).text_color(p.primary_text().hsla()).child("Create New Folder"))
+                .child(div().text_size(px(14.0)).text_color(p.primary_text().hsla()).child(self.title))
                 .child(div().mt(px(16.0)).child(field_label("Folder Name", p)).child(text_field(&self.name).dense()))
-                .child(div().mt(px(10.0)).child(field_label("Description (optional)", p)).child(text_field(&self.description).dense()))
+                .child(div().mt(px(10.0)).child(field_label(self.description_label, p)).child(text_field(&self.description).dense()))
                 .child(
                     div()
                         .mt(px(24.0))
@@ -1154,7 +1260,7 @@ impl Render for NewFolderDialog {
                         .justify_end()
                         .gap(px(8.0))
                         .child(dialog_button("new-folder-cancel", ButtonKind::Secondary, "Cancel", close_modal))
-                        .child(dialog_button("new-folder-create", ButtonKind::Primary, "Create", move |window, cx| {
+                        .child(dialog_button("new-folder-create", ButtonKind::Primary, self.confirm, move |window, cx| {
                             let folder = name.read(cx).value().trim().to_string();
                             let text = description.read(cx).value().trim().to_string();
                             close_modal(window, cx);
@@ -1249,5 +1355,43 @@ mod tests {
         // Up: into the parent of the folder on screen, not at the root.
         assert_eq!(drop_destination(&DropTarget::Up, &session, here, &m), Some(Some(outer.clone())));
         assert_eq!(drop_destination(&DropTarget::Up, &session, None, &m), None);
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::shell::root::test_support::{modal_count, root_window};
+    use gpui::TestAppContext;
+
+    fn open_sessions(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) {
+        let workspace = root.read_with(cx, |r, _| r.workspace().clone());
+        cx.update(|window, cx| SessionsDialog::open_for(&workspace, window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal_count(root, cx), 1);
+    }
+
+    #[gpui::test]
+    fn ctrl_n_opens_the_properties_dialog(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_sessions(&root, cx);
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
+    }
+
+    #[gpui::test]
+    fn alt_enter_and_the_toolbar_button_edit_the_selection(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_sessions(&root, cx);
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "the seeded session is selected");
+        root.update_in(cx, |r, _, cx| r.pop_modal(cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("sessions-properties").expect("Properties button").center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
     }
 }

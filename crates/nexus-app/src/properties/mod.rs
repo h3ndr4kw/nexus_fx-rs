@@ -1,6 +1,5 @@
 //! The session Properties dialog (`session_properties_dialog.dart`, commit
-//! 313ba7f). Only the pure form model exists so far; Task 15 renders it.
+//! 313ba7f): the form model and its view.
 
-// Task 15 (the Properties dialog view) is the first consumer.
-#[allow(dead_code)]
+pub mod dialog;
 pub mod form;

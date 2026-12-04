@@ -34,12 +34,16 @@ pub struct TextField {
     state: Entity<InputState>,
     error: bool,
     dense: bool,
+    /// `contentPadding` (horizontal, vertical); overrides `dense`.
+    padding: Option<(f32, f32)>,
+    text_size: f32,
+    suffix: Option<gpui::AnyElement>,
 }
 
 /// `state` is the input's [`InputState`], built by the caller with its
 /// placeholder and initial value.
 pub fn text_field(state: &Entity<InputState>) -> TextField {
-    TextField { state: state.clone(), error: false, dense: false }
+    TextField { state: state.clone(), error: false, dense: false, padding: None, text_size: 13.0, suffix: None }
 }
 
 impl TextField {
@@ -52,6 +56,23 @@ impl TextField {
     /// `isDense`: 8 px of vertical padding instead of the theme's 16.
     pub fn dense(mut self) -> Self {
         self.dense = true;
+        self
+    }
+
+    /// An explicit `contentPadding`, horizontal then vertical.
+    pub fn padding(mut self, horizontal: f32, vertical: f32) -> Self {
+        self.padding = Some((horizontal, vertical));
+        self
+    }
+
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = size;
+        self
+    }
+
+    /// `suffixIcon`: drawn after the text, inside the box.
+    pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
+        self.suffix = Some(suffix.into_any_element());
         self
     }
 }
@@ -67,15 +88,20 @@ impl RenderOnce for TextField {
         } else {
             p.input_outline()
         };
+        let (h, v) = self.padding.unwrap_or((16.0, if self.dense { 8.0 } else { 16.0 }));
         div()
             .w_full()
-            .px(px(16.0))
-            .py(px(if self.dense { 8.0 } else { 16.0 }))
+            .px(px(h))
+            .py(px(v))
+            .flex()
+            .flex_row()
+            .items_center()
             .rounded(px(4.0))
             .border(px(1.5))
             .border_color(border.hsla())
-            .text_size(px(13.0))
-            .child(Input::new(&self.state).appearance(false).bordered(false).focus_bordered(false))
+            .text_size(px(self.text_size))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.state).appearance(false).bordered(false).focus_bordered(false)))
+            .children(self.suffix)
     }
 }
 
