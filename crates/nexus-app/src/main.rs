@@ -3,6 +3,7 @@
 mod assets;
 mod shell;
 mod theme;
+mod widgets;
 
 // The Stage 1A terminal painter and key mapping. Unused until the terminal
 // view moves into the Nexus page (Task 19); kept compiling until then.
@@ -101,6 +102,7 @@ fn main() {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         cx.set_global(Theme { app: app_theme, terminal_mode });
+        widgets::field::sync_component_theme(cx);
         // Closing the window (button, Alt+F4) ends the app.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

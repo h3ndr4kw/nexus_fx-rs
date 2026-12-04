@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AppContext, BoxShadow, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyView, AppContext, BoxShadow, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, point, prelude::FluentBuilder, px,
 };
@@ -19,6 +19,8 @@ use crate::shell::sidebar::{self, render_sash, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::theme::Theme;
+use crate::theme::palette::Rgba8;
+use crate::widgets::dialog::ModalStack;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -106,6 +108,7 @@ pub struct Root {
     banners: Vec<Banner>,
     retrying: bool,
     toasts: ToastQueue,
+    modals: ModalStack,
     nexus_page: Entity<Placeholder>,
     file_explorer_page: Entity<Placeholder>,
     settings_page: Entity<Placeholder>,
@@ -133,6 +136,7 @@ impl Root {
             banners,
             retrying: false,
             toasts: ToastQueue::default(),
+            modals: ModalStack::default(),
             nexus_page: cx.new(|_| Placeholder::new("Nexus")),
             file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
             settings_page: cx.new(|_| Placeholder::new("Settings")),
@@ -161,6 +165,22 @@ impl Root {
     /// nothing.
     pub fn on_startup_sessions_dialog(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         // TODO(Task 13): open the Sessions dialog.
+    }
+
+    /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
+    /// above the body and focuses `focus`.
+    pub fn push_modal(&mut self, view: AnyView, focus: FocusHandle, clear: bool, cx: &mut Context<Self>) {
+        if clear {
+            self.modals.push_clear(view, focus);
+        } else {
+            self.modals.push(view, focus);
+        }
+        cx.notify();
+    }
+
+    pub fn pop_modal(&mut self, cx: &mut Context<Self>) {
+        self.modals.pop();
+        cx.notify();
     }
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
@@ -265,6 +285,7 @@ impl Root {
         };
         self.sidebar_width = sidebar::initial_width(width);
         cx.set_global(Theme { app, terminal_mode });
+        crate::widgets::field::sync_component_theme(cx);
     }
 
     fn select_main(&mut self, cx: &mut Context<Self>) {
@@ -364,9 +385,35 @@ impl Root {
     }
 }
 
+impl Root {
+    /// The top modal over everything: a barrier (Flutter's `Colors.black54`
+    /// for dialogs, clear for menus) that closes it when clicked, and Escape
+    /// closes it unless the dialog handled the key itself.
+    fn render_modal_layer(view: AnyView, dim: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("modal-layer")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .when(dim, |d| d.bg(Rgba8 { r: 0, g: 0, b: 0, a: 0x8A }.hsla()))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    this.pop_modal(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(view)
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
+        if let Some(focus) = self.modals.take_focus_request() {
+            window.focus(&focus, cx);
+        }
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
@@ -436,6 +483,7 @@ impl Render for Root {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)
             .child(row.child(body))
+            .when_some(self.modals.top(), |d, (view, dim)| d.child(Self::render_modal_layer(view.clone(), dim, cx)))
             .when_some(self.toasts.current(), |d, toast| d.child(render_toast(toast, p)))
     }
 }

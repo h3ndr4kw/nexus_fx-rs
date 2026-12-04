@@ -35,6 +35,7 @@ macro_rules! icons {
 
 icons! {
     Bolt => "bolt.svg",
+    Check => "check.svg",
     Close => "close.svg",
     CropSquare => "crop_square.svg",
     FilterNoneOutlined => "filter_none_outlined.svg",

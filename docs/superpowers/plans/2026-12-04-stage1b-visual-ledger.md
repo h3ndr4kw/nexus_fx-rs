@@ -37,3 +37,37 @@ differs because `<reason>` / to check.
   and drag down from maximized: to check.
 - Right-sidebar (runbook) toggle: not shown; the Nexus page and its runbook
   are not built yet (Task 18 and later).
+
+## Task 9: dialog frame, modal stack, menus, fields
+
+Nothing opens these yet (Task 10 wires the first confirm with Ctrl+Q), so none
+of this has been seen on screen: all "to check" once reachable.
+
+- Dialog frame: 950 x 650 (shrinks to window minus 20 px each side, never
+  below 700 x 500), radius 8, 1 px `input_border` border, black54 shadow
+  (blur 24, spread 2, y 8): to check. Barrier black at 0.54: to check.
+- Title bar 38 px: `surface_secondary` fill, 13 px semibold title, 16 px icon,
+  close button 28 px round with 16 px icon; bottom border 1 px, 2 px primary
+  while the bar has keyboard focus (Tab onto it): to check.
+- Dragging the title bar, double-click recentre, Alt+arrows 16 px, Alt+Shift
+  64 px, Alt+Home; Move cursor over the bar: to check. The dialog is held
+  inside the window (Dart let it leave the screen): deliberate.
+- Barrier click and Escape close the top dialog (Dart `showDialog` default):
+  to check against dialogs that must not close that way.
+- Popup menu: card `#22252C`, 1 px `#3A3E47` border, radius 8, 4 px vertical
+  padding, 260-400 wide; rows 30 px, 4 px side margin, radius 4, label 13 px,
+  shortcut 12 px right-aligned 32 px away, highlight `#2F3D52` for hover and
+  keyboard alike, dividers 9 px with a 1 px `#33363E` line: to check.
+- Menu shadow (Flutter elevation 12) is approximated by black at 0.4, blur 12,
+  y 6: to check. Menu icons (not in Dart) draw 14 px before the label.
+- Confirm dialog (Material 3 `AlertDialog`): radius 28, padding 24, 24 px
+  title on `ink`, 13 px body, Cancel text button (primary) and the confirm
+  button in the error colour (accent when not destructive), 40 px stadium
+  buttons, 8 px apart. The M3 values are Flutter defaults, not read from Dart
+  source: to check.
+- Text field: 1.5 px outline in `input_outline`, primary when focused, error
+  colour on error, radius 4, padding 16 x 16 (8 dense), hint at `dim_text(0.5)`:
+  to check. gpui-component paints the text and caret; the caret and selection
+  colours are mapped from the palette: to check.
+- Checkbox 18 px, radius 4, `input_border` outline, primary fill, white check
+  (on_primary on light themes): to check.
