@@ -27,7 +27,7 @@ impl Theme {
     /// them from the active palette.
     pub fn terminal_colors(&self) -> TerminalColors {
         builtin_colors(self.terminal_mode)
-            .unwrap_or_else(|| palette::follow_app_terminal_colors(self.palette(), self.app))
+            .unwrap_or_else(|| palette::follow_app_terminal_colors(self.palette()))
     }
 }
 

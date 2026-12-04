@@ -1,8 +1,14 @@
 //! The 13 app palettes of the Dart app (`lib/theme/app_theme.dart`) with
 //! their derived colours and the WCAG contrast arithmetic (`AppContrast`).
-//! Colour values and arithmetic are ported exactly: channels are 8-bit,
-//! `Color.lerp` rounds per channel, `Color.alphaBlend` uses integer maths.
-//! The Dart caches are plain memoization, kept here as `OnceLock`s.
+//!
+//! Arithmetic follows Flutter 3.50 (the SDK `app_theme.dart` was built with,
+//! `sky_engine/lib/ui/painting.dart`): a `Color` stores float channels,
+//! `Color.lerp` is `a*(1-t) + b*t` per float channel, `Color.alphaBlend` and
+//! `computeLuminance` work on those floats, and only a final colour that is
+//! painted (or compared in a test) becomes 8-bit. `Cf` is that float colour;
+//! `Rgba8` is the 8-bit result. Only `HSLColor.toColor` rounds to bytes
+//! mid-computation, as in Flutter. The Dart caches are plain memoization,
+//! kept here as `OnceLock`s.
 
 use std::sync::OnceLock;
 
@@ -15,13 +21,75 @@ pub const TEXT_MINIMUM: f64 = 4.5;
 /// Minimum ratio for UI component boundaries (WCAG 1.4.11).
 pub const NON_TEXT_MINIMUM: f64 = 3.0;
 
-/// An 8-bit sRGB colour with alpha, like a Flutter `Color`.
+/// An 8-bit sRGB colour with alpha, the painted form of a Flutter `Color`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rgba8 {
     pub r: u8,
     pub g: u8,
     pub b: u8,
     pub a: u8,
+}
+
+/// A Flutter `Color` with float channels in 0..=1.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cf {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub a: f64,
+}
+
+impl From<Rgba8> for Cf {
+    fn from(c: Rgba8) -> Cf {
+        Cf {
+            r: f64::from(c.r) / 255.0,
+            g: f64::from(c.g) / 255.0,
+            b: f64::from(c.b) / 255.0,
+            a: f64::from(c.a) / 255.0,
+        }
+    }
+}
+
+impl Cf {
+    /// `Color.withValues(alpha:)`: the alpha stays a float.
+    pub fn with_alpha(self, a: f64) -> Cf {
+        Cf { a, ..self }
+    }
+
+    /// `Color.lerp(a, b, t)`.
+    pub fn lerp(a: impl Into<Cf>, b: impl Into<Cf>, t: f64) -> Cf {
+        let (a, b) = (a.into(), b.into());
+        let l = |x: f64, y: f64| (x * (1.0 - t) + y * t).clamp(0.0, 1.0);
+        Cf { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }
+    }
+
+    /// `Color.computeLuminance`.
+    pub fn luminance(self) -> f64 {
+        fn lin(c: f64) -> f64 {
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        }
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    /// `Color.alphaBlend(self, bg)` for an opaque `bg`.
+    pub fn over(self, bg: Cf) -> Cf {
+        if self.a == 0.0 {
+            return bg;
+        }
+        let inv = 1.0 - self.a;
+        Cf {
+            r: self.a * self.r + inv * bg.r,
+            g: self.a * self.g + inv * bg.g,
+            b: self.a * self.b + inv * bg.b,
+            a: 1.0,
+        }
+    }
+
+    /// The 8-bit colour Flutter paints: `(x * 255).round()` per channel.
+    pub fn to_rgba8(self) -> Rgba8 {
+        let q = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        Rgba8 { r: q(self.r), g: q(self.g), b: q(self.b), a: q(self.a) }
+    }
 }
 
 impl Rgba8 {
@@ -47,13 +115,13 @@ impl Rgba8 {
         .into()
     }
 
-    /// `Color.withValues(alpha:)`; the alpha is quantised to 8 bits.
+    /// `Color.withValues(alpha:)`, painted: the alpha is quantised to 8 bits.
     pub fn with_alpha(self, a: f32) -> Rgba8 {
         self.with_alpha_f64(f64::from(a))
     }
 
     fn with_alpha_f64(self, a: f64) -> Rgba8 {
-        Rgba8 { a: (a.clamp(0.0, 1.0) * 255.0).round() as u8, ..self }
+        Cf::from(self).with_alpha(a).to_rgba8()
     }
 
     pub fn rgb_triple(self) -> Rgb {
@@ -62,50 +130,29 @@ impl Rgba8 {
 
     /// `Color.computeLuminance`.
     pub fn luminance(self) -> f64 {
-        fn lin(c: u8) -> f64 {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        }
-        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
-    }
-
-    /// `Color.lerp(a, b, t)`, per channel rounded to 8 bits.
-    pub fn lerp(a: Rgba8, b: Rgba8, t: f64) -> Rgba8 {
-        let l = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round() as u8;
-        Rgba8 { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }
-    }
-
-    /// `Color.alphaBlend(self, bg)` for an opaque `bg`.
-    pub fn over(self, bg: Rgba8) -> Rgba8 {
-        let a = u32::from(self.a);
-        if a == 255 {
-            return self;
-        }
-        if a == 0 {
-            return bg;
-        }
-        let m = |f: u8, b: u8| ((a * u32::from(f) + (255 - a) * u32::from(b)) / 255) as u8;
-        Rgba8 { r: m(self.r, bg.r), g: m(self.g, bg.g), b: m(self.b, bg.b), a: 255 }
+        Cf::from(self).luminance()
     }
 }
 
 /// WCAG contrast ratio between two opaque colours (1..21).
-pub fn ratio(a: Rgba8, b: Rgba8) -> f64 {
-    let (la, lb) = (a.luminance(), b.luminance());
+pub fn ratio(a: impl Into<Cf>, b: impl Into<Cf>) -> f64 {
+    let (la, lb) = (a.into().luminance(), b.into().luminance());
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Contrast of `fg` at its own alpha, drawn over opaque `bg`.
-pub fn ratio_over(fg: Rgba8, bg: Rgba8) -> f64 {
-    ratio(fg.over(bg), bg)
+pub fn ratio_over(fg: impl Into<Cf>, bg: impl Into<Cf>) -> f64 {
+    let bg = bg.into();
+    ratio(fg.into().over(bg), bg)
 }
 
 /// Smallest alpha (0.01 steps) at which `fg` reaches `minimum` on every
 /// background; 1.0 if even the opaque colour does not.
-pub fn min_alpha_for(fg: Rgba8, backgrounds: &[Rgba8], minimum: f64) -> f64 {
+pub fn min_alpha_for(fg: impl Into<Cf>, backgrounds: &[Cf], minimum: f64) -> f64 {
+    let fg = fg.into();
     for step in 0..=100 {
         let a = f64::from(step) / 100.0;
-        let c = fg.with_alpha_f64(a);
+        let c = fg.with_alpha(a);
         if backgrounds.iter().all(|bg| ratio_over(c, *bg) >= minimum) {
             return a;
         }
@@ -115,9 +162,10 @@ pub fn min_alpha_for(fg: Rgba8, backgrounds: &[Rgba8], minimum: f64) -> f64 {
 
 /// `from` blended toward `to` (2% steps) until it reaches `minimum` on every
 /// background; `to` itself if nothing closer does.
-pub fn toward_contrast(from: Rgba8, to: Rgba8, backgrounds: &[Rgba8], minimum: f64) -> Rgba8 {
+pub fn toward_contrast(from: impl Into<Cf>, to: impl Into<Cf>, backgrounds: &[Cf], minimum: f64) -> Cf {
+    let (from, to) = (from.into(), to.into());
     for step in 0..=50 {
-        let c = Rgba8::lerp(from, to, f64::from(step) / 50.0);
+        let c = Cf::lerp(from, to, f64::from(step) / 50.0);
         if backgrounds.iter().all(|bg| ratio(c, *bg) >= minimum) {
             return c;
         }
@@ -152,7 +200,8 @@ fn to_hsl(c: Rgba8) -> Hsl {
     Hsl { h, s, l }
 }
 
-fn from_hsl(c: &Hsl, alpha: u8) -> Rgba8 {
+/// `HSLColor.toColor`: rounds to bytes.
+fn from_hsl(c: &Hsl) -> Rgba8 {
     let chroma = (1.0 - (2.0 * c.l - 1.0).abs()) * c.s;
     let secondary = chroma * (1.0 - ((c.h / 60.0) % 2.0 - 1.0).abs());
     let m = c.l - chroma / 2.0;
@@ -165,7 +214,7 @@ fn from_hsl(c: &Hsl, alpha: u8) -> Rgba8 {
         _ => (chroma, 0.0, secondary),
     };
     let q = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Rgba8 { r: q(r), g: q(g), b: q(b), a: alpha }
+    Rgba8::rgb(q(r), q(g), q(b))
 }
 
 /// `AppTheme.adaptToLight`: a colour picked for a dark UI, carried over to a
@@ -175,15 +224,17 @@ pub fn adapt_to_light(c: Rgba8, background: Rgba8) -> Rgba8 {
     let l = hsl.l;
     if l < 0.5 {
         // Surface / border: 0.0 -> 1.0, 0.5 -> 0.75.
-        return from_hsl(&Hsl { l: 1.0 - l * 0.5, ..hsl }, c.a);
+        return Rgba8 { a: c.a, ..from_hsl(&Hsl { l: 1.0 - l * 0.5, ..hsl }) };
     }
-    let fg = from_hsl(&Hsl { l: (1.0 - l).clamp(0.08, 0.45), ..hsl }, 255);
-    let fg = toward_contrast(fg, Rgba8::BLACK, &[background], TEXT_MINIMUM);
-    Rgba8 { a: c.a, ..fg }
+    let fg = from_hsl(&Hsl { l: (1.0 - l).clamp(0.08, 0.45), ..hsl });
+    let fg = toward_contrast(fg, Rgba8::BLACK, &[background.into()], TEXT_MINIMUM);
+    Rgba8 { a: c.a, ..fg.to_rgba8() }
 }
 
 /// One app palette: the ten base colours plus every derived colour.
 pub struct AppPalette {
+    /// Which theme this is (Dart's `id`).
+    pub theme: AppTheme,
     pub background: Rgba8,
     pub surface: Rgba8,
     pub primary: Rgba8,
@@ -198,36 +249,58 @@ pub struct AppPalette {
     surface_secondary_override: Option<Rgba8>,
     muted_override: Option<Rgba8>,
     primary_text_override: Option<Rgba8>,
-    muted_cache: OnceLock<Rgba8>,
+    muted_cache: OnceLock<Cf>,
     min_alpha_cache: OnceLock<f64>,
-    outline_cache: OnceLock<Rgba8>,
+    outline_cache: OnceLock<Cf>,
 }
 
 impl AppPalette {
-    /// Neutral high-emphasis text.
+    pub fn is_antigravity(&self) -> bool {
+        self.theme == AppTheme::Antigravity
+    }
+
+    /// Neutral high-emphasis text, as the float colour Dart holds.
+    pub fn primary_text_f(&self) -> Cf {
+        match self.primary_text_override {
+            Some(c) => c.into(),
+            None if self.is_light => self.title.into(),
+            None => Cf::lerp(self.text, Rgba8::WHITE, 0.5),
+        }
+    }
+
     pub fn primary_text(&self) -> Rgba8 {
-        self.primary_text_override.unwrap_or_else(|| {
-            if self.is_light { self.title } else { Rgba8::lerp(self.text, Rgba8::WHITE, 0.5) }
-        })
+        self.primary_text_f().to_rgba8()
     }
 
-    /// Panel tone between background and surface.
+    /// Panel tone between background and surface (float).
+    pub fn surface_secondary_f(&self) -> Cf {
+        match self.surface_secondary_override {
+            Some(c) => c.into(),
+            None => Cf::lerp(self.background, self.surface, 0.5),
+        }
+    }
+
     pub fn surface_secondary(&self) -> Rgba8 {
-        self.surface_secondary_override.unwrap_or_else(|| Rgba8::lerp(self.background, self.surface, 0.5))
+        self.surface_secondary_f().to_rgba8()
     }
 
-    /// Opaque muted text that still meets 4.5:1 on all three surfaces.
-    pub fn muted(&self) -> Rgba8 {
-        self.muted_override.unwrap_or_else(|| {
-            *self.muted_cache.get_or_init(|| {
+    /// Opaque muted text that still meets 4.5:1 on all three surfaces (float).
+    pub fn muted_f(&self) -> Cf {
+        match self.muted_override {
+            Some(c) => c.into(),
+            None => *self.muted_cache.get_or_init(|| {
                 toward_contrast(
-                    Rgba8::lerp(self.text, self.background, 0.35),
+                    Cf::lerp(self.text, self.background, 0.35),
                     self.text,
-                    &[self.background, self.surface, self.surface_secondary()],
+                    &[self.background.into(), self.surface.into(), self.surface_secondary_f()],
                     TEXT_MINIMUM,
                 )
-            })
-        })
+            }),
+        }
+    }
+
+    pub fn muted(&self) -> Rgba8 {
+        self.muted_f().to_rgba8()
     }
 
     /// Foreground for text and icons on a primary fill.
@@ -239,29 +312,46 @@ impl AppPalette {
         }
     }
 
-    /// Text faded to `alpha`, never fainter than WCAG AA allows.
+    /// Text faded to `alpha`, never fainter than WCAG AA allows (float).
+    pub fn dim_text_f(&self, alpha: f64) -> Cf {
+        Cf::from(self.text).with_alpha(alpha.max(self.min_readable_text_alpha()))
+    }
+
     pub fn dim_text(&self, alpha: f64) -> Rgba8 {
-        self.text.with_alpha_f64(alpha.max(self.min_readable_text_alpha()))
+        self.dim_text_f(alpha).to_rgba8()
     }
 
     /// Text dimmed as far as it can go while still meeting 4.5:1.
+    pub fn muted_text_f(&self) -> Cf {
+        self.dim_text_f(0.0)
+    }
+
     pub fn muted_text(&self) -> Rgba8 {
-        self.dim_text(0.0)
+        self.muted_text_f().to_rgba8()
     }
 
     /// Lowest alpha at which text meets 4.5:1 on background and surface.
     pub fn min_readable_text_alpha(&self) -> f64 {
-        *self
-            .min_alpha_cache
-            .get_or_init(|| min_alpha_for(self.text, &[self.background, self.surface], TEXT_MINIMUM))
+        *self.min_alpha_cache.get_or_init(|| {
+            min_alpha_for(self.text, &[self.background.into(), self.surface.into()], TEXT_MINIMUM)
+        })
     }
 
     /// Outline for text fields: the input border moved toward the text colour
-    /// just far enough to reach 3:1 on background and surface.
-    pub fn input_outline(&self) -> Rgba8 {
+    /// just far enough to reach 3:1 on background and surface (float).
+    pub fn input_outline_f(&self) -> Cf {
         *self.outline_cache.get_or_init(|| {
-            toward_contrast(self.input_border, self.text, &[self.background, self.surface], NON_TEXT_MINIMUM)
+            toward_contrast(
+                self.input_border,
+                self.text,
+                &[self.background.into(), self.surface.into()],
+                NON_TEXT_MINIMUM,
+            )
         })
+    }
+
+    pub fn input_outline(&self) -> Rgba8 {
+        self.input_outline_f().to_rgba8()
     }
 
     /// High-contrast "ink" for overlays: white on dark, near-black on light.
@@ -274,6 +364,7 @@ impl AppPalette {
         if self.is_light { adapt_to_light(c, self.background) } else { c }
     }
 }
+
 
 /// Base colours: background, surface, primary, accent, text, title,
 /// input border, error, success, warning (`_palettes` in `app_theme.dart`).
@@ -306,6 +397,7 @@ fn build(theme: AppTheme) -> AppPalette {
         _ => (None, None, None),
     };
     AppPalette {
+        theme,
         background: c[0],
         surface: c[1],
         primary: c[2],
@@ -333,10 +425,9 @@ pub fn palette(theme: AppTheme) -> &'static AppPalette {
     CACHE[i].get_or_init(|| build(theme))
 }
 
-/// `TerminalThemeHelper.resolveTheme` for `followAppTheme`: `p` is the
-/// palette of `theme`.
-pub fn follow_app_terminal_colors(p: &AppPalette, theme: AppTheme) -> TerminalColors {
-    if theme == AppTheme::Antigravity {
+/// `TerminalThemeHelper.resolveTheme` for `followAppTheme`.
+pub fn follow_app_terminal_colors(p: &AppPalette) -> TerminalColors {
+    if p.is_antigravity() {
         return builtin_colors(nexus_core::settings::TerminalThemeMode::AntigravityDark)
             .expect("antigravity colours are built in");
     }
@@ -458,15 +549,15 @@ mod tests {
         for (theme, p) in all() {
             for bg in [p.background, p.surface] {
                 let fgs = [
-                    ("text", p.text),
-                    ("title", p.title),
-                    ("accent", p.accent),
-                    ("error", p.error),
-                    ("success", p.success),
-                    ("warning", p.warning),
-                    ("muted text", p.muted_text()),
-                    ("dimText(0.3)", p.dim_text(0.3)),
-                    ("hint", p.dim_text(0.5)),
+                    ("text", p.text.into()),
+                    ("title", p.title.into()),
+                    ("accent", p.accent.into()),
+                    ("error", p.error.into()),
+                    ("success", p.success.into()),
+                    ("warning", p.warning.into()),
+                    ("muted text", p.muted_text_f()),
+                    ("dimText(0.3)", p.dim_text_f(0.3)),
+                    ("hint", p.dim_text_f(0.5)),
                 ];
                 for (name, fg) in fgs {
                     let r = ratio_over(fg, bg);
@@ -474,7 +565,7 @@ mod tests {
                 }
                 let r = ratio(p.primary, bg);
                 assert!(r >= TEXT_MINIMUM, "{}: primary on {bg:?} is {r:.2}:1", theme.dart_name());
-                let r = ratio(p.input_outline(), bg);
+                let r = ratio(p.input_outline_f(), bg);
                 assert!(r >= NON_TEXT_MINIMUM, "{}: input outline on {bg:?} is {r:.2}:1", theme.dart_name());
             }
         }
@@ -483,9 +574,9 @@ mod tests {
     #[test]
     fn outline_moves_only_as_far_as_needed() {
         let fg = Rgba8::hex(0x808080);
-        assert_eq!(toward_contrast(fg, Rgba8::WHITE, &[Rgba8::BLACK], 3.0), fg);
+        assert_eq!(toward_contrast(fg, Rgba8::WHITE, &[Rgba8::BLACK.into()], 3.0).to_rgba8(), fg);
         let bg = Rgba8::hex(0x0D0E12);
-        let c = toward_contrast(Rgba8::hex(0x232630), Rgba8::WHITE, &[bg], 3.0);
+        let c = toward_contrast(Rgba8::hex(0x232630), Rgba8::WHITE, &[bg.into()], 3.0);
         let r = ratio(c, bg);
         assert!((3.0..=3.4).contains(&r), "{r}");
     }
@@ -494,6 +585,7 @@ mod tests {
     fn dim_text_keeps_brighter_levels_as_they_are() {
         let p = palette(AppTheme::Dracula);
         assert_eq!(p.dim_text(0.9), p.text.with_alpha_f64(0.9));
+        assert_eq!(p.dim_text_f(0.9).a, 0.9);
         // The alpha is 8-bit, so it matches the 0.01-step minimum within half a step.
         assert!((f64::from(p.dim_text(0.1).a) / 255.0 - p.min_readable_text_alpha()).abs() < 0.003);
     }
@@ -501,8 +593,8 @@ mod tests {
     #[test]
     fn default_colors_meet_aa_on_the_default_surfaces() {
         let p = palette(AppTheme::Antigravity);
-        for fg in [p.muted(), p.text, p.dim_text(0.3)] {
-            for bg in [p.background, p.surface, p.surface_secondary()] {
+        for fg in [p.muted_f(), p.text.into(), p.dim_text_f(0.3)] {
+            for bg in [p.background.into(), p.surface.into(), p.surface_secondary_f()] {
                 assert!(ratio_over(fg, bg) >= TEXT_MINIMUM, "{fg:?} on {bg:?}");
             }
         }
@@ -541,12 +633,33 @@ mod tests {
         assert_eq!(a.primary_text(), Rgba8::hex(0xE2E4E9));
     }
 
+    /// Expected values come from an independent float simulation of
+    /// Flutter 3.50's `Color.lerp` (`a*(1-t)+b*t`), `alphaBlend` and
+    /// `computeLuminance` (python, scratchpad `sim2.py`), rounded to bytes
+    /// only at the end with `(x*255).round()`.
+    #[test]
+    fn derived_colours_match_the_float_arithmetic_exactly() {
+        let cases = [
+            (AppTheme::Dracula, 0xAFB0B0, 0x81838E, 0x2E313E, 0xFCFCF9),
+            (AppTheme::Light, 0x68707C, 0x878F99, 0xF9FAFB, 0x111827),
+            (AppTheme::Nord, 0xABAFB6, 0x868D9C, 0x353B49, 0xF6F7FA),
+        ];
+        for (t, muted, outline, ss, pt) in cases {
+            let p = palette(t);
+            let n = t.dart_name();
+            assert_eq!(p.muted(), Rgba8::hex(muted), "{n} muted");
+            assert_eq!(p.input_outline(), Rgba8::hex(outline), "{n} outline");
+            assert_eq!(p.surface_secondary(), Rgba8::hex(ss), "{n} surface_secondary");
+            assert_eq!(p.primary_text(), Rgba8::hex(pt), "{n} primary_text");
+        }
+    }
+
     #[test]
     fn primary_text_stays_neutral_and_readable_on_every_palette() {
         for (t, p) in all() {
             assert!(hsl_chroma(p.primary_text()) < 0.15, "{}", t.dart_name());
             for bg in [p.background, p.surface] {
-                assert!(ratio(p.primary_text(), bg) >= TEXT_MINIMUM, "{}", t.dart_name());
+                assert!(ratio(p.primary_text_f(), bg) >= TEXT_MINIMUM, "{}", t.dart_name());
             }
         }
     }
@@ -554,8 +667,8 @@ mod tests {
     #[test]
     fn muted_text_meets_aa_on_every_palette_surface() {
         for (t, p) in all() {
-            for bg in [p.background, p.surface, p.surface_secondary()] {
-                assert!(ratio(p.muted(), bg) >= TEXT_MINIMUM, "{}", t.dart_name());
+            for bg in [p.background.into(), p.surface.into(), p.surface_secondary_f()] {
+                assert!(ratio(p.muted_f(), bg) >= TEXT_MINIMUM, "{}", t.dart_name());
             }
         }
     }
@@ -593,7 +706,7 @@ mod tests {
     #[test]
     fn terminal_following_a_light_app_theme_uses_readable_achromatic_colours() {
         let p = palette(AppTheme::Light);
-        let t = follow_app_terminal_colors(p, AppTheme::Light);
+        let t = follow_app_terminal_colors(p);
         assert_eq!(t.background, p.background.rgb_triple());
         let c = |r: Rgb| Rgba8::rgb(r.0, r.1, r.2);
         for fg in [t.foreground, t.ansi[7], t.ansi[8]] {
@@ -605,7 +718,7 @@ mod tests {
     #[test]
     fn terminal_following_antigravity_is_the_calibrated_dark_set() {
         let p = palette(AppTheme::Antigravity);
-        let t = follow_app_terminal_colors(p, AppTheme::Antigravity);
+        let t = follow_app_terminal_colors(p);
         assert_eq!(t, builtin_colors(TerminalThemeMode::AntigravityDark).unwrap());
         assert_eq!(t.background, Rgb(0x0D, 0x0E, 0x12));
         assert_eq!(t.foreground, Rgb(0xE2, 0xE5, 0xEB));
@@ -617,7 +730,7 @@ mod tests {
     #[test]
     fn terminal_following_a_dark_app_theme_uses_its_palette() {
         let p = palette(AppTheme::Dracula);
-        let t = follow_app_terminal_colors(p, AppTheme::Dracula);
+        let t = follow_app_terminal_colors(p);
         assert_eq!(t.foreground, p.title.rgb_triple());
         assert_eq!(t.ansi[1], p.error.rgb_triple());
         assert_eq!(t.ansi[6], p.accent.rgb_triple());
