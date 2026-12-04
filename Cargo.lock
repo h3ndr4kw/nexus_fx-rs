@@ -4205,6 +4205,7 @@ dependencies = [
  "gpui-pre-platform",
  "nexus-core",
  "raw-window-handle",
+ "tempfile",
  "tokio",
 ]
 
