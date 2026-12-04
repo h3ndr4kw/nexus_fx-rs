@@ -656,3 +656,46 @@ async fn close_while_a_server_never_sends_its_banner_ends_the_connection() {
         "{status:?}"
     );
 }
+
+#[tokio::test]
+async fn a_port_that_never_sends_a_banner_fails() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Accepts (the OS does it) and never says a word; keep it open.
+    let env = Env::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", port, "alice", password("pw")), &env.home()),
+        env.verifier(trust_always()),
+    );
+    let started = std::time::Instant::now();
+    match outcome(&mut s).await {
+        ConnectionStatus::Failed { message } => {
+            assert!(message.contains("timed out"), "{message}")
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(13),
+        "failed after {took:?}"
+    );
+    drop(listener);
+}
+
+#[tokio::test]
+async fn an_open_prompt_does_not_trip_the_banner_timeout() {
+    let server = TestServer::start(ServerOptions::password("pw")).await;
+    let env = Env::new();
+    let prompter = Holding::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
+        env.verifier(prompter.clone()),
+    );
+    assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+    eventually("the host-key question", || prompter.asked() == 1).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(s.status.try_recv().is_err(), "the attempt ended while the question was open");
+    prompter.release(HostKeyDecision::TrustOnce);
+    assert_eq!(next_status(&mut s).await, connected());
+    s.conn.close();
+}

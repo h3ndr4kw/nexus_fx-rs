@@ -27,6 +27,10 @@ use crate::sessions::manager::ResolvedRoute;
 use crate::sessions::model::AuthMethod;
 
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the SSH handshake may take to reach host-key verification after
+/// the TCP connection is up. The clock stands still while a host-key question
+/// is open, since that wait is the user's.
+pub const BANNER_TIMEOUT: Duration = Duration::from_secs(10);
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 /// Delay before a local resize is forwarded to the remote PTY (Dart `ptyResizeDebounce`).
 pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(800);
@@ -171,6 +175,8 @@ struct ClientHandler {
     port: u16,
     via: Option<String>,
     rejected: Arc<AtomicBool>,
+    /// True while a host-key question is open (pauses the banner clock).
+    prompting: watch::Sender<bool>,
 }
 
 impl client::Handler for ClientHandler {
@@ -183,6 +189,7 @@ impl client::Handler for ClientHandler {
         let key = server_public_key.public_key();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let check = &self.check;
+        self.prompting.send_replace(true);
         let allowed = check
             .verifier
             .verify(
@@ -195,6 +202,7 @@ impl client::Handler for ClientHandler {
                 check.cancel.clone(),
             )
             .await;
+        self.prompting.send_replace(false);
         if !allowed {
             self.rejected.store(true, Ordering::SeqCst);
         }
@@ -529,6 +537,32 @@ async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, AttemptError> {
     }
 }
 
+/// Runs `work`, giving up (`None`) when it has been running for
+/// `BANNER_TIMEOUT` without a pause. The clock is paused while `prompting` is
+/// true. The channel's sender must outlive this call.
+async fn with_banner_clock<T>(
+    work: impl std::future::Future<Output = T>,
+    mut prompting: watch::Receiver<bool>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut remaining = BANNER_TIMEOUT;
+    loop {
+        if *prompting.borrow_and_update() {
+            tokio::select! {
+                out = &mut work => return Some(out),
+                _ = prompting.changed() => {}
+            }
+        } else {
+            let since = tokio::time::Instant::now();
+            tokio::select! {
+                out = &mut work => return Some(out),
+                _ = prompting.changed() => remaining = remaining.saturating_sub(since.elapsed()),
+                _ = tokio::time::sleep(remaining) => return None,
+            }
+        }
+    }
+}
+
 /// Handshake (host key checked here, before anything else is sent) and login
 /// over any byte stream: a socket or a jump host's forwarded channel.
 async fn open_client<S>(
@@ -546,16 +580,25 @@ where
     let port = ep.port;
     let failed = |m: String| AttemptError::Failed(m);
     let rejected = Arc::new(AtomicBool::new(false));
+    let (prompting, prompting_rx) = watch::channel(false);
     let handler = ClientHandler {
         check: check.clone(),
         host: host.to_string(),
         port,
         via,
         rejected: rejected.clone(),
+        prompting: prompting.clone(),
     };
-    let mut handle = match client::connect_stream(config.clone(), stream, handler).await {
-        Ok(h) => h,
-        Err(e) => {
+    let connecting = client::connect_stream(config.clone(), stream, handler);
+    let mut handle = match with_banner_clock(connecting, prompting_rx).await {
+        None => {
+            return Err(failed(format!(
+                "Connection to {host}:{port} timed out after {} s",
+                BANNER_TIMEOUT.as_secs()
+            )));
+        }
+        Some(Ok(h)) => h,
+        Some(Err(e)) => {
             return Err(if rejected.load(Ordering::SeqCst) {
                 AttemptError::HostKeyRejected(format!("Host key for {host}:{port} was rejected."))
             } else {
