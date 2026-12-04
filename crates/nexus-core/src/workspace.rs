@@ -573,7 +573,7 @@ fn launch(
         spawn_local(local_shell, size, io)
     } else {
         let spec = SshSpec::from_route(route, inner.paths.home());
-        spawn_ssh(spec, size, io, inner.verifier.clone(), &inner.runtime)
+        spawn_ssh(spec, size, io, inner.verifier.clone(), Some(id.0), &inner.runtime)
     }
 }
 

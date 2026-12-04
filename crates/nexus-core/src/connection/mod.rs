@@ -6,7 +6,10 @@ pub mod keys;
 pub mod local;
 pub mod ssh;
 
+use std::sync::Arc;
+
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
 use crate::terminal::actor::TerminalHandle;
 
@@ -39,12 +42,21 @@ pub(crate) enum ConnCommand {
 #[derive(Clone)]
 pub struct ConnectionHandle {
     tx: UnboundedSender<ConnCommand>,
+    /// Turns `true` on `close`; a pending host-key question watches it. When
+    /// every handle is dropped the sender goes too, which also cancels.
+    cancel: Arc<watch::Sender<bool>>,
 }
 
 impl ConnectionHandle {
     pub(crate) fn channel() -> (ConnectionHandle, UnboundedReceiver<ConnCommand>) {
         let (tx, rx) = unbounded_channel();
-        (ConnectionHandle { tx }, rx)
+        let (cancel, _) = watch::channel(false);
+        (ConnectionHandle { tx, cancel: Arc::new(cancel) }, rx)
+    }
+
+    /// The signal `close` sets, for host-key questions of this connection.
+    pub(crate) fn cancel_signal(&self) -> watch::Receiver<bool> {
+        self.cancel.subscribe()
     }
 
     pub(crate) fn sender(&self) -> UnboundedSender<ConnCommand> {
@@ -66,6 +78,7 @@ impl ConnectionHandle {
     }
 
     pub fn close(&self) {
+        self.cancel.send_replace(true);
         let _ = self.tx.send(ConnCommand::Close);
     }
 }

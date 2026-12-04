@@ -114,6 +114,7 @@ fn start(spec: SshSpec, verifier: Arc<HostKeyVerifier>) -> Session {
         (100, 30),
         ConnectionIo { terminal: term.clone(), status: tx },
         verifier,
+        None,
         &tokio::runtime::Handle::current(),
     );
     let pump = conn.clone();

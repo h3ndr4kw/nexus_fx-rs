@@ -47,11 +47,16 @@ impl Prompter for Scripted {
 struct Holding {
     prompts: Mutex<Vec<HostKeyPrompt>>,
     waiting: Mutex<Vec<oneshot::Sender<HostKeyDecision>>>,
+    cancelled: Mutex<Vec<u64>>,
 }
 
 impl Holding {
     fn new() -> Arc<Holding> {
-        Arc::new(Holding { prompts: Mutex::new(Vec::new()), waiting: Mutex::new(Vec::new()) })
+        Arc::new(Holding {
+            prompts: Mutex::new(Vec::new()),
+            waiting: Mutex::new(Vec::new()),
+            cancelled: Mutex::new(Vec::new()),
+        })
     }
     fn asked(&self) -> usize {
         self.prompts.lock().unwrap().len()
@@ -69,6 +74,9 @@ impl Prompter for Holding {
         let (tx, rx) = oneshot::channel();
         self.waiting.lock().unwrap().push(tx);
         rx
+    }
+    fn cancel(&self, request: u64) {
+        self.cancelled.lock().unwrap().push(request);
     }
 }
 
@@ -129,6 +137,7 @@ fn start(spec: SshSpec, verifier: Arc<HostKeyVerifier>) -> Session {
         (100, 30),
         ConnectionIo { terminal: term.clone(), status: tx },
         verifier,
+        None,
         &tokio::runtime::Handle::current(),
     );
     let pump = conn.clone();
@@ -576,6 +585,30 @@ async fn close_while_the_host_key_question_is_open_cancels_the_connection() {
     prompter.release(HostKeyDecision::TrustAlways);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(server.auth_attempts().is_empty(), "{:?}", server.auth_attempts());
+}
+
+#[tokio::test]
+async fn closing_during_the_host_key_prompt_ends_the_attempt() {
+    let server = TestServer::start(ServerOptions::password("pw")).await;
+    let env = Env::new();
+    let prompter = Holding::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
+        env.verifier(prompter.clone()),
+    );
+    assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+    eventually("the host-key question", || prompter.asked() == 1).await;
+    s.conn.close();
+    match tokio::time::timeout(Duration::from_secs(2), s.status.recv()).await {
+        Ok(Some(ConnectionStatus::Failed { .. })) => {}
+        other => panic!("expected Failed within 2 s, got {other:?}"),
+    }
+    let request = prompter.prompts.lock().unwrap()[0].request;
+    eventually("the prompt cancelled", || *prompter.cancelled.lock().unwrap() == vec![request]).await;
+    // A late "Trust always" saves nothing.
+    prompter.release(HostKeyDecision::TrustAlways);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!env.home().join("known_hosts.json").exists());
 }
 
 #[tokio::test]

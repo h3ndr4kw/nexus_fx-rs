@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
@@ -41,12 +42,20 @@ pub struct HostKeyPrompt {
     pub previous_fingerprint: Option<String>,
     /// Human-readable route when the host is reached through a jump host.
     pub via: Option<String>,
+    /// Unique per prompt; `Prompter::cancel` names it.
+    pub request: u64,
+    /// The `SessionId.0` of the tab asking, `None` outside a workspace.
+    pub session: Option<u64>,
 }
 
 /// Asks the user about an unknown or changed key. A dropped sender counts as
 /// `Reject`.
 pub trait Prompter: Send + Sync + 'static {
     fn host_key(&self, prompt: HostKeyPrompt) -> oneshot::Receiver<HostKeyDecision>;
+
+    /// The prompt `request` is no longer wanted (every tab waiting on it was
+    /// closed): dismiss it. Any answer sent afterwards is ignored.
+    fn cancel(&self, _request: u64) {}
 }
 
 /// A prompter that refuses everything at once.
@@ -307,37 +316,78 @@ impl KnownHosts {
     }
 }
 
-type Pending = watch::Receiver<Option<bool>>;
+/// One open host-key question and the callers waiting on it.
+struct InFlight {
+    request: u64,
+    waiters: usize,
+    result: watch::Receiver<Option<bool>>,
+    /// Dropped to stop the task awaiting the prompter.
+    _stop: oneshot::Sender<()>,
+}
+
+type InFlightMap = Arc<Mutex<HashMap<String, InFlight>>>;
 
 /// Asks `KnownHosts` and, for unknown or changed keys, the `Prompter`.
 pub struct HostKeyVerifier {
     hosts: Arc<Mutex<KnownHosts>>,
     prompter: Arc<dyn Prompter>,
-    in_flight: Arc<Mutex<HashMap<String, Pending>>>,
+    in_flight: InFlightMap,
+    next_request: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Removes the in-flight entry when the asking caller finishes or is dropped.
-struct InFlightGuard {
-    map: Arc<Mutex<HashMap<String, Pending>>>,
+/// One caller waiting on an in-flight prompt. When it stops waiting before
+/// the answer (cancelled or dropped) and it was the last waiter, the prompt
+/// is withdrawn and cancelled with the prompter.
+struct Waiter {
+    map: InFlightMap,
+    prompter: Arc<dyn Prompter>,
     key: String,
+    request: u64,
 }
 
-impl Drop for InFlightGuard {
+impl Drop for Waiter {
     fn drop(&mut self) {
-        lock(&self.map).remove(&self.key);
+        let mut map = lock(&self.map);
+        let Some(entry) = map.get_mut(&self.key) else { return };
+        if entry.request != self.request {
+            return;
+        }
+        entry.waiters -= 1;
+        if entry.waiters == 0 {
+            map.remove(&self.key);
+            drop(map);
+            self.prompter.cancel(self.request);
+        }
     }
+}
+
+/// The key a trust decision is about.
+struct Subject {
+    host: String,
+    port: u16,
+    key_type: String,
+    fingerprint: String,
 }
 
 impl HostKeyVerifier {
     pub fn new(hosts: Arc<Mutex<KnownHosts>>, prompter: Arc<dyn Prompter>) -> HostKeyVerifier {
-        HostKeyVerifier { hosts, prompter, in_flight: Arc::new(Mutex::new(HashMap::new())) }
+        HostKeyVerifier {
+            hosts,
+            prompter,
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            next_request: AtomicU64::new(1),
+        }
     }
 
     /// Returns whether to proceed with `host`:`port` presenting `fingerprint`.
+    /// When `cancel` turns `true` (or its sender is dropped) while the user
+    /// is being asked, returns `false` at once; an answer arriving later is
+    /// ignored and nothing is saved. Must run inside a Tokio runtime.
+    #[allow(clippy::too_many_arguments)]
     pub async fn verify(
         &self,
         host: &str,
@@ -345,6 +395,8 @@ impl HostKeyVerifier {
         key_type: &str,
         fingerprint: &str,
         via: Option<String>,
+        session: Option<u64>,
+        mut cancel: watch::Receiver<bool>,
     ) -> bool {
         let (status, previous) = {
             let hosts = lock(&self.hosts);
@@ -359,67 +411,108 @@ impl HostKeyVerifier {
         if status == HostKeyStatus::Trusted {
             return true;
         }
+        if *cancel.borrow() {
+            return false;
+        }
 
         // Several tabs opening the same server at once get one dialog.
         let key = format!("{}:{}:{}", norm_host(host), port, fingerprint);
         // The lock is released before any await, so this future stays Send.
-        let existing = {
+        let (mut result, request) = {
             let mut map = lock(&self.in_flight);
-            match map.get(&key) {
-                Some(rx) => Ok(rx.clone()),
+            match map.get_mut(&key) {
+                Some(entry) => {
+                    entry.waiters += 1;
+                    (entry.result.clone(), entry.request)
+                }
                 None => {
+                    let request = self.next_request.fetch_add(1, Ordering::Relaxed);
                     let (tx, rx) = watch::channel(None);
-                    map.insert(key.clone(), rx);
-                    Err(tx)
+                    let (stop_tx, stop_rx) = oneshot::channel();
+                    let answer = self.prompter.host_key(HostKeyPrompt {
+                        host: host.to_string(),
+                        port,
+                        key_type: key_type.to_string(),
+                        fingerprint: fingerprint.to_string(),
+                        status,
+                        previous_fingerprint: previous,
+                        via,
+                        request,
+                        session,
+                    });
+                    map.insert(
+                        key.clone(),
+                        InFlight { request, waiters: 1, result: rx.clone(), _stop: stop_tx },
+                    );
+                    let subject = Subject {
+                        host: host.to_string(),
+                        port,
+                        key_type: key_type.to_string(),
+                        fingerprint: fingerprint.to_string(),
+                    };
+                    tokio::spawn(settle(
+                        self.in_flight.clone(),
+                        self.hosts.clone(),
+                        key.clone(),
+                        request,
+                        subject,
+                        answer,
+                        stop_rx,
+                        tx,
+                    ));
+                    (rx, request)
                 }
             }
         };
-        let tx = match existing {
-            Ok(mut rx) => {
-                return match rx.wait_for(|v| v.is_some()).await {
-                    Ok(v) => (*v).unwrap_or(false),
-                    Err(_) => false,
-                };
-            }
-            Err(tx) => tx,
-        };
-        let _guard = InFlightGuard { map: self.in_flight.clone(), key };
-
-        let allowed = self.ask(host, port, key_type, fingerprint, status, previous, via).await;
-        let _ = tx.send(Some(allowed));
-        allowed
+        let _waiter =
+            Waiter { map: self.in_flight.clone(), prompter: self.prompter.clone(), key, request };
+        tokio::select! {
+            r = result.wait_for(|v| v.is_some()) => match r {
+                Ok(v) => (*v).unwrap_or(false),
+                Err(_) => false,
+            },
+            _ = cancel.wait_for(|c| *c) => false,
+        }
     }
+}
 
-    async fn ask(
-        &self,
-        host: &str,
-        port: u16,
-        key_type: &str,
-        fingerprint: &str,
-        status: HostKeyStatus,
-        previous: Option<String>,
-        via: Option<String>,
-    ) -> bool {
-        let rx = self.prompter.host_key(HostKeyPrompt {
-            host: host.to_string(),
-            port,
-            key_type: key_type.to_string(),
-            fingerprint: fingerprint.to_string(),
-            status,
-            previous_fingerprint: previous,
-            via,
-        });
-        let decision = rx.await.unwrap_or(HostKeyDecision::Reject);
-        let persist = match decision {
-            HostKeyDecision::Reject => return false,
-            HostKeyDecision::TrustAlways => true,
-            HostKeyDecision::TrustOnce => false,
-        };
-        // A failed save still leaves the key trusted in memory; the user
-        // decided to proceed.
-        let _ = lock(&self.hosts).trust(host, port, key_type, fingerprint, persist);
-        true
+/// Awaits the user's answer and, if the prompt was not withdrawn meanwhile,
+/// records the trust and tells every waiter. The check and the save happen
+/// under the in-flight lock, so a cancelled prompt never saves.
+#[allow(clippy::too_many_arguments)]
+async fn settle(
+    map: InFlightMap,
+    hosts: Arc<Mutex<KnownHosts>>,
+    key: String,
+    request: u64,
+    subject: Subject,
+    answer: oneshot::Receiver<HostKeyDecision>,
+    stop: oneshot::Receiver<()>,
+    tx: watch::Sender<Option<bool>>,
+) {
+    let decision = tokio::select! {
+        d = answer => d.unwrap_or(HostKeyDecision::Reject),
+        _ = stop => return,
+    };
+    let mut map = lock(&map);
+    match map.get(&key) {
+        Some(entry) if entry.request == request => {}
+        _ => return,
     }
+    map.remove(&key);
+    let persist = match decision {
+        HostKeyDecision::Reject => {
+            let _ = tx.send(Some(false));
+            return;
+        }
+        HostKeyDecision::TrustAlways => true,
+        HostKeyDecision::TrustOnce => false,
+    };
+    // A failed save still leaves the key trusted in memory; the user
+    // decided to proceed.
+    let Subject { host, port, key_type, fingerprint } = subject;
+    let _ = lock(&hosts).trust(&host, port, &key_type, &fingerprint, persist);
+    let _ = tx.send(Some(true));
 }
 
 #[cfg(test)]
@@ -658,9 +751,9 @@ mod tests {
         let p = Scripted::new(HostKeyDecision::TrustAlways, 50);
         let v = HostKeyVerifier::new(hosts, p.clone());
         let (a, b, c) = tokio::join!(
-            v.verify("h", 22, ED, FP_A, None),
-            v.verify("h", 22, ED, FP_A, None),
-            v.verify("H", 22, ED, FP_A, None),
+            v.verify("h", 22, ED, FP_A, None, None, never()),
+            v.verify("h", 22, ED, FP_A, None, None, never()),
+            v.verify("H", 22, ED, FP_A, None, None, never()),
         );
         assert!(a && b && c);
         assert_eq!(p.calls.load(Ordering::SeqCst), 1);
@@ -671,10 +764,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hosts = shared(dir.path().join("k.json"));
         let v = HostKeyVerifier::new(hosts.clone(), Arc::new(RejectAll));
-        assert!(!v.verify("h", 22, ED, FP_A, None).await);
+        assert!(!v.verify("h", 22, ED, FP_A, None, None, never()).await);
         hosts.lock().unwrap().trust("h", 22, ED, FP_A, true).unwrap();
-        assert!(v.verify("h", 22, ED, FP_A, None).await);
-        assert!(!v.verify("h", 22, ED, FP_B, None).await);
+        assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
+        assert!(!v.verify("h", 22, ED, FP_B, None, None, never()).await);
     }
 
     #[tokio::test]
@@ -682,7 +775,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hosts = shared(dir.path().join("k.json"));
         let v = HostKeyVerifier::new(hosts.clone(), Arc::new(Dropper));
-        assert!(!v.verify("h", 22, ED, FP_A, None).await);
+        assert!(!v.verify("h", 22, ED, FP_A, None, None, never()).await);
         assert_eq!(hosts.lock().unwrap().check("h", 22, ED, FP_A), HostKeyStatus::Unknown);
     }
 
@@ -693,7 +786,7 @@ mod tests {
         hosts.lock().unwrap().trust("h", 22, ED, FP_A, true).unwrap();
         let p = Scripted::new(HostKeyDecision::Reject, 0);
         let v = HostKeyVerifier::new(hosts, p.clone());
-        assert!(v.verify("h", 22, ED, FP_A, None).await);
+        assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
         assert_eq!(p.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -703,7 +796,7 @@ mod tests {
         let path = dir.path().join("k.json");
         let p = Scripted::new(HostKeyDecision::TrustAlways, 0);
         let v = HostKeyVerifier::new(shared(path.clone()), p.clone());
-        assert!(v.verify("h", 22, ED, FP_A, Some("jump".into())).await);
+        assert!(v.verify("h", 22, ED, FP_A, Some("jump".into()), None, never()).await);
         {
             let seen = p.seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
@@ -719,8 +812,8 @@ mod tests {
         let path = dir.path().join("k.json");
         let p = Scripted::new(HostKeyDecision::TrustOnce, 0);
         let v = HostKeyVerifier::new(shared(path.clone()), p.clone());
-        assert!(v.verify("h", 22, ED, FP_A, None).await);
-        assert!(v.verify("h", 22, ED, FP_A, None).await);
+        assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
+        assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
         assert_eq!(p.calls.load(Ordering::SeqCst), 1);
         assert!(!path.exists());
     }
@@ -730,7 +823,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hosts = shared(dir.path().join("k.json"));
         let v = HostKeyVerifier::new(hosts.clone(), Scripted::new(HostKeyDecision::Reject, 0));
-        assert!(!v.verify("h", 22, ED, FP_A, None).await);
+        assert!(!v.verify("h", 22, ED, FP_A, None, None, never()).await);
         assert_eq!(hosts.lock().unwrap().check("h", 22, ED, FP_A), HostKeyStatus::Unknown);
     }
 
@@ -741,12 +834,117 @@ mod tests {
         hosts.lock().unwrap().trust("h", 22, ED, FP_A, true).unwrap();
         let p = Scripted::new(HostKeyDecision::TrustAlways, 0);
         let v = HostKeyVerifier::new(hosts.clone(), p.clone());
-        assert!(v.verify("h", 22, ED, FP_B, None).await);
+        assert!(v.verify("h", 22, ED, FP_B, None, None, never()).await);
         {
             let seen = p.seen.lock().unwrap();
             assert_eq!(seen[0].status, HostKeyStatus::Changed);
             assert_eq!(seen[0].previous_fingerprint.as_deref(), Some(FP_A));
         }
         assert_eq!(hosts.lock().unwrap().fingerprints_for("h", 22), vec![FP_B.to_string()]);
+    }
+
+    /// A cancel signal that never fires.
+    fn never() -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        std::mem::forget(tx);
+        rx
+    }
+
+    /// Holds every answer until told, and records cancellations.
+    #[derive(Default)]
+    struct Held {
+        seen: Mutex<Vec<HostKeyPrompt>>,
+        senders: Mutex<Vec<tokio::sync::oneshot::Sender<HostKeyDecision>>>,
+        cancelled: Mutex<Vec<u64>>,
+    }
+
+    impl Prompter for Held {
+        fn host_key(&self, prompt: HostKeyPrompt) -> tokio::sync::oneshot::Receiver<HostKeyDecision> {
+            self.seen.lock().unwrap().push(prompt);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.senders.lock().unwrap().push(tx);
+            rx
+        }
+        fn cancel(&self, request: u64) {
+            self.cancelled.lock().unwrap().push(request);
+        }
+    }
+
+    async fn until(mut cond: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("condition not reached");
+    }
+
+    #[tokio::test]
+    async fn cancel_while_prompting_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts.json");
+        let hosts = shared(path.clone());
+        let p = Arc::new(Held::default());
+        let v = Arc::new(HostKeyVerifier::new(hosts.clone(), p.clone()));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let task = {
+            let v = v.clone();
+            tokio::spawn(async move { v.verify("h", 22, ED, FP_A, None, Some(7), cancel_rx).await })
+        };
+        until(|| p.seen.lock().unwrap().len() == 1).await;
+        cancel_tx.send(true).unwrap();
+        let allowed = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        assert!(!allowed);
+        let request = p.seen.lock().unwrap()[0].request;
+        assert_eq!(*p.cancelled.lock().unwrap(), vec![request]);
+        for tx in p.senders.lock().unwrap().drain(..) {
+            let _ = tx.send(HostKeyDecision::TrustAlways);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!path.exists());
+        assert_eq!(hosts.lock().unwrap().check("h", 22, ED, FP_A), HostKeyStatus::Unknown);
+    }
+
+    #[tokio::test]
+    async fn cancel_of_one_joined_waiter_keeps_the_prompt_for_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = shared(dir.path().join("k.json"));
+        let p = Arc::new(Held::default());
+        let v = Arc::new(HostKeyVerifier::new(hosts, p.clone()));
+        let (c1, r1) = watch::channel(false);
+        let (_c2, r2) = watch::channel(false);
+        let first = {
+            let v = v.clone();
+            tokio::spawn(async move { v.verify("h", 22, ED, FP_A, None, Some(1), r1).await })
+        };
+        until(|| p.seen.lock().unwrap().len() == 1).await;
+        let second = {
+            let v = v.clone();
+            tokio::spawn(async move { v.verify("h", 22, ED, FP_A, None, Some(2), r2).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        c1.send(true).unwrap();
+        assert!(!first.await.unwrap());
+        assert!(p.cancelled.lock().unwrap().is_empty());
+        for tx in p.senders.lock().unwrap().drain(..) {
+            let _ = tx.send(HostKeyDecision::TrustOnce);
+        }
+        assert!(second.await.unwrap());
+        assert_eq!(p.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prompts_carry_the_session_and_distinct_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = shared(dir.path().join("k.json"));
+        let p = Scripted::new(HostKeyDecision::Reject, 0);
+        let v = HostKeyVerifier::new(hosts, p.clone());
+        assert!(!v.verify("h", 22, ED, FP_A, None, Some(3), never()).await);
+        assert!(!v.verify("h", 22, ED, FP_A, None, Some(3), never()).await);
+        let seen = p.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_ne!(seen[0].request, seen[1].request);
+        assert!(seen.iter().all(|s| s.session == Some(3)));
     }
 }

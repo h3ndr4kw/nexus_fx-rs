@@ -17,6 +17,7 @@ use russh::{Channel, ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 use super::algorithms::{AlgorithmPrefs, build_algorithms, to_russh};
 use super::keys::load_private_key;
@@ -134,11 +135,13 @@ pub fn spawn_ssh(
     size: (u16, u16),
     io: ConnectionIo,
     verifier: Arc<HostKeyVerifier>,
+    session: Option<u64>,
     runtime: &tokio::runtime::Handle,
 ) -> ConnectionHandle {
     let (handle, commands) = ConnectionHandle::channel();
     let _ = io.status.send(ConnectionStatus::Connecting);
-    runtime.spawn(run(spec, size, io, verifier, commands));
+    let check = HostCheck { verifier, session, cancel: handle.cancel_signal() };
+    runtime.spawn(run(spec, size, io, check, commands));
     handle
 }
 
@@ -153,8 +156,17 @@ enum AttemptError {
     AuthRefused(String),
 }
 
-struct ClientHandler {
+/// What every hop needs to ask about a host key: the verifier, the tab the
+/// question is for, and the connection's cancel signal (set by `close`).
+#[derive(Clone)]
+struct HostCheck {
     verifier: Arc<HostKeyVerifier>,
+    session: Option<u64>,
+    cancel: watch::Receiver<bool>,
+}
+
+struct ClientHandler {
+    check: HostCheck,
     host: String,
     port: u16,
     via: Option<String>,
@@ -170,9 +182,18 @@ impl client::Handler for ClientHandler {
     ) -> Result<bool, Self::Error> {
         let key = server_public_key.public_key();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-        let allowed = self
+        let check = &self.check;
+        let allowed = check
             .verifier
-            .verify(&self.host, self.port, key.algorithm().as_str(), &fingerprint, self.via.clone())
+            .verify(
+                &self.host,
+                self.port,
+                key.algorithm().as_str(),
+                &fingerprint,
+                self.via.clone(),
+                check.session,
+                check.cancel.clone(),
+            )
             .await;
         if !allowed {
             self.rejected.store(true, Ordering::SeqCst);
@@ -223,7 +244,7 @@ async fn run(
     spec: SshSpec,
     size: (u16, u16),
     io: ConnectionIo,
-    verifier: Arc<HostKeyVerifier>,
+    check: HostCheck,
     mut commands: UnboundedReceiver<ConnCommand>,
 ) {
     let key = match load_key(&spec.target.auth, &spec.home) {
@@ -259,11 +280,19 @@ async fn run(
     let size: SharedSize = Arc::new(std::sync::Mutex::new(size));
     let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
     let configs = Configs { target: &config, jump: &jump_config };
-    let connect = connect_any(&spec, configs, keys, &size, &verifier, &io);
+    let cancel = check.cancel.clone();
+    let connect = connect_any(&spec, configs, keys, &size, &check, &io);
     tokio::pin!(connect);
     let outcome = loop {
         tokio::select! {
-            outcome = &mut connect => break outcome,
+            outcome = &mut connect => match outcome {
+                // Close cancelled the host-key question, which ended the
+                // attempt before the Close command was read.
+                Outcome::Failed(_) if *cancel.borrow() => {
+                    break Outcome::Failed(CANCELLED.to_string())
+                }
+                outcome => break outcome,
+            },
             command = commands.recv() => match command {
                 Some(ConnCommand::Resize(cols, rows)) => {
                     *size.lock().unwrap_or_else(|e| e.into_inner()) = (cols, rows);
@@ -308,12 +337,12 @@ async fn connect_any(
     configs: Configs<'_>,
     keys: Keys<'_>,
     size: &SharedSize,
-    verifier: &Arc<HostKeyVerifier>,
+    check: &HostCheck,
     io: &ConnectionIo,
 ) -> Outcome {
     match &spec.jump {
-        None => connect_direct(spec, configs.target, keys.target, size, verifier, io).await,
-        Some(jump) => connect_via_jump(spec, jump, configs, keys, size, verifier, io).await,
+        None => connect_direct(spec, configs.target, keys.target, size, check, io).await,
+        Some(jump) => connect_via_jump(spec, jump, configs, keys, size, check, io).await,
     }
 }
 
@@ -322,7 +351,7 @@ async fn connect_direct(
     config: &Arc<client::Config>,
     key: Option<&Arc<PrivateKey>>,
     size: &SharedSize,
-    verifier: &Arc<HostKeyVerifier>,
+    check: &HostCheck,
     io: &ConnectionIo,
 ) -> Outcome {
     let hosts = candidate_hosts(&spec.target);
@@ -334,7 +363,7 @@ async fn connect_direct(
         let attempt = async {
             let stream = tcp_connect(host, spec.target.port).await?;
             let handle =
-                open_client(config, stream, &spec.target, key, host, None, verifier).await?;
+                open_client(config, stream, &spec.target, key, host, None, check).await?;
             open_shell(handle, host, spec.target.port, size).await
         };
         match attempt.await {
@@ -361,7 +390,7 @@ async fn connect_via_jump(
     configs: Configs<'_>,
     keys: Keys<'_>,
     size: &SharedSize,
-    verifier: &Arc<HostKeyVerifier>,
+    check: &HostCheck,
     io: &ConnectionIo,
 ) -> Outcome {
     let targets = candidate_hosts(&spec.target);
@@ -376,7 +405,7 @@ async fn connect_via_jump(
         }
         let jump_attempt = async {
             let stream = tcp_connect(jump_host, jump.port).await?;
-            open_client(configs.jump, stream, jump, keys.jump, jump_host, None, verifier).await
+            open_client(configs.jump, stream, jump, keys.jump, jump_host, None, check).await
         };
         let jump_handle = match jump_attempt.await {
             Ok(h) => h,
@@ -415,7 +444,7 @@ async fn connect_via_jump(
                     keys.target,
                     target_host,
                     Some(jump_host.clone()),
-                    verifier,
+                    check,
                 )
                 .await?;
                 let mut session = open_shell(handle, target_host, port, size).await?;
@@ -499,7 +528,7 @@ async fn open_client<S>(
     key: Option<&Arc<PrivateKey>>,
     host: &str,
     via: Option<String>,
-    verifier: &Arc<HostKeyVerifier>,
+    check: &HostCheck,
 ) -> Result<Handle<ClientHandler>, AttemptError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -508,7 +537,7 @@ where
     let failed = |m: String| AttemptError::Failed(m);
     let rejected = Arc::new(AtomicBool::new(false));
     let handler = ClientHandler {
-        verifier: verifier.clone(),
+        check: check.clone(),
         host: host.to_string(),
         port,
         via,
