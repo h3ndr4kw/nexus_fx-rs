@@ -36,17 +36,22 @@ macro_rules! icons {
 icons! {
     Bolt => "bolt.svg",
     Check => "check.svg",
+    CloudQueue => "cloud_queue.svg",
     Close => "close.svg",
     CropSquare => "crop_square.svg",
     FilterNoneOutlined => "filter_none_outlined.svg",
     FolderOpen => "folder_open.svg",
     Fullscreen => "fullscreen.svg",
     FullscreenExit => "fullscreen_exit.svg",
+    LightModeOutlined => "light_mode_outlined.svg",
+    PaletteOutlined => "palette_outlined.svg",
     Remove => "remove.svg",
+    Search => "search.svg",
     SettingsOutlined => "settings_outlined.svg",
     SidebarLeftOff => "sidebar_left_off.svg",
     SidebarLeftOn => "sidebar_left_on.svg",
     Terminal => "terminal.svg",
+    VerticalSplitOutlined => "vertical_split_outlined.svg",
 }
 
 pub struct Assets;

@@ -1,7 +1,9 @@
 //! NexusFX desktop app: the gpui shell on `nexus-core` (Stage 1B).
 
 mod assets;
+mod palette;
 mod shell;
+mod shortcuts;
 mod theme;
 mod widgets;
 
@@ -126,6 +128,8 @@ fn main() {
         let root_workspace = app_workspace.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let root = cx.new(|cx| Root::new(root_workspace, SharedString::from(APP_TITLE), cx));
+            let focus = root.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
             if sessions_at_startup && !smoke {
                 root.update(cx, |root, cx| root.on_startup_sessions_dialog(window, cx));
             }

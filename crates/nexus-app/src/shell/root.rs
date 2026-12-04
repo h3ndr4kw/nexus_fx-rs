@@ -11,15 +11,20 @@ use gpui::{
     div, point, prelude::FluentBuilder, px,
 };
 use nexus_core::paths::FirstRunImport;
-use nexus_core::settings::SettingsStore;
+use nexus_core::settings::{AppTheme, SettingsStore};
+use nexus_core::terminal::input::Mods;
 use nexus_core::workspace::Workspace;
 
+use crate::palette::items::{PaletteEntry, palette_entries};
+use crate::palette::view::CommandPalette;
 use crate::shell::placeholder::Placeholder;
 use crate::shell::sidebar::{self, render_sash, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
+use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
+use crate::widgets::confirm::confirm;
 use crate::widgets::dialog::{Backdrop, ModalOptions, ModalStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +101,16 @@ pub struct Root {
     nav: Nav,
     sidebar_visible: bool,
     sidebar_width: f32,
+    /// The window's key focus when nothing else holds it; global shortcuts
+    /// are caught on its element.
+    focus: FocusHandle,
+    /// Focus of the sidebar card (`_sidebarFocusNode`) and the item the
+    /// keyboard is on (`_sidebarIndex`).
+    sidebar_focus: FocusHandle,
+    sidebar_index: usize,
+    /// Alt+S asked for sidebar focus; applied on the next render, once the
+    /// sidebar is on screen.
+    sidebar_focus_pending: bool,
     /// Pointer x and width when the sash drag started.
     sash_drag: Option<(f32, f32)>,
     show_sash_dots: bool,
@@ -128,6 +143,10 @@ impl Root {
             // `MainScreen.initialSidebarVisible` defaults to false.
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
+            focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
+            sidebar_index: 0,
+            sidebar_focus_pending: false,
             sash_drag: None,
             show_sash_dots: false,
             sash_dots_timer: None,
@@ -192,6 +211,149 @@ impl Root {
     pub fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.nav.select(page);
         cx.notify();
+    }
+
+    /// The window's key focus holder: global shortcuts are caught on its
+    /// element, so the window gives it focus when it opens.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The sidebar items in order (`_sidebarTabs`).
+    const SIDEBAR_PAGES: [Page; 2] = [Page::Nexus, Page::FileExplorer];
+
+    /// Runs a global shortcut (`_handleKeyEvent`).
+    fn run_global(&mut self, action: GlobalAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            GlobalAction::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+                if !self.sidebar_visible && self.sidebar_focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+                cx.notify();
+            }
+            // TODO(Task 13): open the Sessions dialog.
+            GlobalAction::OpenSessionsManager => {}
+            // TODO(Task 18): quick connect lists the sessions and connects
+            // the chosen one on the Nexus page.
+            GlobalAction::QuickConnect => {}
+            GlobalAction::CommandPalette => self.open_command_palette(window, cx),
+            GlobalAction::ShowPage(page) => self.select_page(page, cx),
+            GlobalAction::ToggleSettings => self.toggle_settings(cx),
+            GlobalAction::FocusSidebar => {
+                self.sidebar_visible = true;
+                // The page open now; Settings is not a sidebar item (index 0).
+                self.sidebar_index = Self::SIDEBAR_PAGES.iter().position(|p| *p == self.nav.page).unwrap_or(0);
+                self.sidebar_focus_pending = true;
+                cx.notify();
+            }
+            GlobalAction::ShrinkSidebar | GlobalAction::GrowSidebar => {
+                self.sidebar_visible = true;
+                self.sidebar_width = step_sidebar_width(self.sidebar_width, action == GlobalAction::GrowSidebar);
+                self.save_sidebar_width(cx);
+                cx.notify();
+            }
+            GlobalAction::ToggleFullscreen => window.toggle_fullscreen(),
+            GlobalAction::Quit => self.confirm_quit(window, cx),
+            GlobalAction::SidebarUp | GlobalAction::SidebarDown => {
+                let n = Self::SIDEBAR_PAGES.len();
+                self.sidebar_index =
+                    if action == GlobalAction::SidebarDown { (self.sidebar_index + 1) % n } else { (self.sidebar_index + n - 1) % n };
+                // Moving opens the page at once; focus stays in the sidebar.
+                self.select_page(Self::SIDEBAR_PAGES[self.sidebar_index], cx);
+            }
+            GlobalAction::SidebarActivate => {
+                self.select_page(Self::SIDEBAR_PAGES[self.sidebar_index], cx);
+                window.focus(&self.focus, cx);
+            }
+            GlobalAction::SidebarBlur => {
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
+    fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Exit {}?", self.title);
+        let body = format!(
+            "Are you sure you want to exit {}? Any running terminal sessions will be terminated.",
+            self.title
+        );
+        let workspace = self.workspace.clone();
+        // Dialogs open through the root, which is being updated right now.
+        window.defer(cx, move |window, cx| {
+            confirm(window, cx, title, body, "Exit", true, move |_, cx| {
+                // TODO(Task 22): the full exit path (clipboard temp, window state).
+                let workspace = workspace.clone();
+                cx.spawn(async move |cx| {
+                    let flushed = workspace.clone();
+                    cx.background_executor()
+                        .spawn(async move { workspace.runtime().block_on(flushed.close_all_and_flush()) })
+                        .await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        });
+    }
+
+    /// Ctrl+Shift+P: the full command palette.
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = {
+            let sessions = self.workspace.sessions();
+            let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            palette_entries(&sessions, false)
+        };
+        window.defer(cx, move |window, cx| {
+            CommandPalette::open(window, cx, entries, |entry, window, cx| {
+                if let Some(Some(root)) = window.root::<Root>() {
+                    root.update(cx, |root, cx| root.run_palette_entry(entry, cx));
+                }
+            });
+        });
+    }
+
+    fn run_palette_entry(&mut self, entry: PaletteEntry, cx: &mut Context<Self>) {
+        match entry {
+            PaletteEntry::SetTheme(theme) => self.set_app_theme(theme, cx),
+            // TODO(Task 18): connect the session on the Nexus page.
+            PaletteEntry::Session { .. } => {}
+            // TODO(Task 13): open the Sessions dialog.
+            PaletteEntry::OpenSessionsManager => {}
+            // TODO(Task 18): toggle split view on the Nexus page.
+            PaletteEntry::ToggleSplitView => {}
+        }
+    }
+
+    /// `SettingsService.setAppTheme`: the new theme shows at once and is
+    /// saved off the UI thread.
+    fn set_app_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
+        let terminal_mode = cx.global::<Theme>().terminal_mode;
+        cx.set_global(Theme { app: theme, terminal_mode });
+        crate::widgets::field::sync_component_theme(cx);
+        let store = self.workspace.settings();
+        cx.background_executor()
+            .spawn(async move {
+                // A store that failed to load is read-only; its banner says so.
+                let _ = SettingsStore::update_blocking(&store, move |s| s.app_theme = theme);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn on_key_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, meta: m.platform };
+        let ctx = RouteContext {
+            modal_open: self.modals.is_open(),
+            sidebar_focused: self.sidebar_visible && self.sidebar_focus.is_focused(window),
+            page: self.nav.page,
+        };
+        if let Some(action) = route_global(&e.keystroke.key, mods, ctx) {
+            self.run_global(action, window, cx);
+            cx.stop_propagation();
+        }
     }
 
     /// Pointer over or down on the sidebar or sash: the body loses its
@@ -284,7 +446,10 @@ impl Root {
         crate::widgets::field::sync_component_theme(cx);
     }
 
-    fn select_main(&mut self, cx: &mut Context<Self>) {
+    fn select_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         if !self.main_selected || self.show_sash_dots {
             self.main_selected = true;
             self.show_sash_dots = false;
@@ -412,7 +577,10 @@ impl Render for Root {
         let p = cx.global::<Theme>().palette();
         if let Some(focus) = self.modals.take_focus_request() {
             window.focus(&focus, cx);
+        } else if self.sidebar_focus_pending && !self.modals.is_open() {
+            window.focus(&self.sidebar_focus, cx);
         }
+        self.sidebar_focus_pending = false;
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
@@ -452,7 +620,7 @@ impl Render for Root {
                     inset: false,
                 }])
             })
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.select_main(cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.select_main(window, cx)))
             .child(self.render_banners(cx))
             .child(
                 // Every page stays alive; only the current one is shown.
@@ -467,7 +635,14 @@ impl Render for Root {
         let mut row = div().flex_1().min_h_0().flex().flex_row();
         if self.sidebar_visible {
             row = row
-                .child(render_sidebar(self.sidebar_width, page, p, cx))
+                .child(render_sidebar(
+                    self.sidebar_width,
+                    page,
+                    self.sidebar_focus.is_focused(window).then_some(self.sidebar_index),
+                    &self.sidebar_focus,
+                    p,
+                    cx,
+                ))
                 .child(render_sash(self.sash_drag.is_some(), self.show_sash_dots && !self.main_selected, p, cx));
         }
 
@@ -476,6 +651,8 @@ impl Render for Root {
             .relative()
             .flex()
             .flex_col()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key_capture(e, window, cx)))
             .bg(p.background.hsla())
             .text_color(p.text.hsla())
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_mouse_move(e, cx)))
@@ -643,5 +820,150 @@ mod tests {
         root.update_in(cx, |r, _, cx| r.pop_modal(cx));
         cx.run_until_parked();
         assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(before));
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::settings::TerminalThemeMode;
+    use nexus_core::workspace::WorkspaceConfig;
+
+    fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("nexus-shortcut-test-{}", std::process::id()));
+        let workspace = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(&home, &home.join("Documents")),
+            prompter: Arc::new(nexus_core::known_hosts::RejectAll),
+            runtime: None,
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
+        });
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let focus = root.read_with(cx, |r, _| r.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        (root, cx)
+    }
+
+    fn page(root: &Entity<Root>, cx: &mut VisualTestContext) -> Page {
+        root.read_with(cx, |r, _| r.nav.page)
+    }
+
+    fn modal_open(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
+        root.read_with(cx, |r, _| r.modals.is_open())
+    }
+
+    #[gpui::test]
+    fn ctrl_b_toggles_the_sidebar(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        assert!(!root.read_with(cx, |r, _| r.sidebar_visible));
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(root.read_with(cx, |r, _| r.sidebar_visible));
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(!root.read_with(cx, |r, _| r.sidebar_visible));
+    }
+
+    #[gpui::test]
+    fn alt_digits_switch_pages_and_alt_4_toggles_settings(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("alt-3");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        cx.simulate_keystrokes("alt-4");
+        assert_eq!(page(&root, cx), Page::Settings);
+        cx.simulate_keystrokes("alt-4");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        cx.simulate_keystrokes("alt-2");
+        assert_eq!(page(&root, cx), Page::Nexus);
+        cx.simulate_keystrokes("ctrl-shift-e");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        cx.simulate_keystrokes("ctrl-shift-x");
+        assert_eq!(page(&root, cx), Page::Nexus);
+    }
+
+    #[gpui::test]
+    fn alt_arrows_step_the_sidebar_width(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let width = |root: &Entity<Root>, cx: &mut VisualTestContext| root.read_with(cx, |r, _| r.sidebar_width);
+        let before = width(&root, cx);
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(width(&root, cx), before + 30.0);
+        assert!(root.read_with(cx, |r, _| r.sidebar_visible), "resizing shows the sidebar");
+        cx.simulate_keystrokes("alt-left alt-left");
+        assert_eq!(width(&root, cx), before - 30.0);
+    }
+
+    #[gpui::test]
+    fn alt_s_focuses_the_sidebar_and_its_keys_navigate(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("alt-s");
+        assert!(root.read_with(cx, |r, _| r.sidebar_visible));
+        assert!(cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)));
+        cx.simulate_keystrokes("j");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        cx.simulate_keystrokes("down");
+        assert_eq!(page(&root, cx), Page::Nexus, "wraps around");
+        cx.simulate_keystrokes("k");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        assert!(cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "focus stays while moving");
+        cx.simulate_keystrokes("enter");
+        assert!(!cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "Enter hands focus back");
+        // The sidebar keys no longer apply.
+        cx.simulate_keystrokes("j");
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        cx.simulate_keystrokes("alt-s escape");
+        assert!(!cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "Escape leaves the sidebar");
+    }
+
+    #[gpui::test]
+    fn ctrl_shift_p_opens_the_palette_and_a_theme_row_applies(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert!(modal_open(&root, cx));
+        // Global shortcuts do not apply while it is open.
+        cx.simulate_keystrokes("ctrl-b");
+        assert!(!root.read_with(cx, |r, _| r.sidebar_visible));
+        cx.simulate_input("nord");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!modal_open(&root, cx));
+        assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Nord);
+    }
+
+    #[gpui::test]
+    fn arrows_move_the_palette_selection_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        // Second theme entry: Light.
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Light);
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert!(modal_open(&root, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!modal_open(&root, cx));
+    }
+
+    #[gpui::test]
+    fn ctrl_q_asks_before_exiting(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        assert!(modal_open(&root, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!modal_open(&root, cx), "cancelling keeps the app running");
+    }
+
+    #[gpui::test]
+    fn quick_connect_and_the_sessions_manager_do_nothing_until_their_pages_exist(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-space alt-1");
+        cx.run_until_parked();
+        assert!(!modal_open(&root, cx));
     }
 }

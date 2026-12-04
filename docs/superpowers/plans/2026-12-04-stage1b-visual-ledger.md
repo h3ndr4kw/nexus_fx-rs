@@ -71,3 +71,37 @@ of this has been seen on screen: all "to check" once reachable.
   colours are mapped from the palette: to check.
 - Checkbox 18 px, radius 4, `input_border` outline, primary fill, white check
   (on_primary on light themes): to check.
+
+## Task 10: global shortcuts, command palette, quick connect
+
+- Palette card: 620 wide, 60 px from the top, radius 10, `input_border` 1 px,
+  shadow black 0.5 blur 20 y 10, transparent barrier; header 16 x 14 with a
+  20 px search icon in primary and a 14 px borderless field; row 53 px
+  (3 px accent bar when selected, 32 px icon box, label 13 semibold, subtitle
+  11, badge 10 bold): to check. The gpui-component input may add its own
+  inner padding or focus ring around the text: to check.
+- Rows scroll with the arrow keys (`scroll_to_item`, Dart `jumpTo`): to check
+  the scroll keeps the selected row fully visible.
+- Palette lists only the 13 `Set Theme` rows for now. Session rows and
+  Toggle Split View wait for Task 18, Open Sessions Manager for Task 13
+  (`TODO` in `palette/items.rs`); Ctrl+Space and Alt+1 do nothing yet.
+  Dart shows them: differs until those tasks land.
+- Palette session label is the session name (Dart `s.name`), not the folder
+  path label the brief named.
+- Alt+1...4 on the Nexus page: `main_screen.dart` handles them in a
+  `HardwareKeyboard` handler that returns true, so the focus tree (the Nexus
+  tab view's own Alt+1...9) never sees them there. Implemented that way (global
+  only). Could not observe the running Dart app: to observe.
+- Ctrl+0: Dart's global handler focuses the sidebar on every page, so the
+  terminal's Ctrl+0 zoom reset (`ssh_tab_view.dart`) is shadowed in Dart.
+  Implemented as Dart (`FocusSidebar`, no `ResetZoom` action): to observe in
+  the running app, and Task 19 must decide.
+- Ctrl+Space is not routed on the File Explorer page (Dart skips it there).
+- Alt+Left/Right (and Alt+[ / ]) resize the sidebar in 30 px steps, saved as
+  `left_sidebar_width`; sidebar focus ring (surface 0.4 + accent 0.2 border)
+  on the keyboard item: to check.
+- Ctrl+Q: confirm "Exit NexusFX?" / "Are you sure you want to exit NexusFX?
+  Any running terminal sessions will be terminated." (transfer note not
+  applicable yet), Exit in the error colour: to check against Dart.
+- Set Theme: the whole shell repaints at once and `app_theme` is saved:
+  to check the Light theme switch leaves no stale colours.

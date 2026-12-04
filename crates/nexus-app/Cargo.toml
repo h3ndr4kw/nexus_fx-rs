@@ -12,4 +12,5 @@ gpui-component.workspace = true
 raw-window-handle = "0.6"
 
 [dev-dependencies]
+chrono.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

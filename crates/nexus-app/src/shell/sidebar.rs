@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
@@ -48,10 +48,19 @@ pub fn double_click_width(w: f32) -> f32 {
 pub const SASH_WIDTH: f32 = 5.0;
 
 /// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
-pub fn render_sidebar(width: f32, current: Page, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+/// `focused` is the keyboard-focused item while the sidebar has focus.
+pub fn render_sidebar(
+    width: f32,
+    current: Page,
+    focused: Option<usize>,
+    focus: &FocusHandle,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> impl IntoElement + use<> {
     let compact = is_compact(width);
     div()
         .id("sidebar")
+        .track_focus(focus)
         .w(px(width))
         .flex_shrink_0()
         .ml(px(3.0))
@@ -66,16 +75,18 @@ pub fn render_sidebar(width: f32, current: Page, p: &AppPalette, cx: &mut Contex
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Page::Nexus, "Nexus", IconName::Terminal, compact, current, p, cx))
-        .child(nav_item(Page::FileExplorer, "File Explorer", IconName::FolderOpen, compact, current, p, cx))
+        .child(nav_item(Page::Nexus, "Nexus", IconName::Terminal, compact, current, focused == Some(0), p, cx))
+        .child(nav_item(Page::FileExplorer, "File Explorer", IconName::FolderOpen, compact, current, focused == Some(1), p, cx))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn nav_item(
     page: Page,
     label: &'static str,
     icon: IconName,
     compact: bool,
     current: Page,
+    focused: bool,
     p: &AppPalette,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
@@ -96,6 +107,8 @@ fn nav_item(
         .when(selected, |d| {
             d.bg(p.primary.with_alpha(0.15).hsla()).border_1().border_color(p.primary.with_alpha(0.4).hsla())
         })
+        // Keyboard focus: `surface` at 0.4 and a faint accent border.
+        .when(!selected && focused, |d| d.bg(hover_bg).border_1().border_color(p.primary.with_alpha(0.2).hsla()))
         .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
         // Activates on pointer-down, as Dart's `onTapDown`.
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.select_page(page, cx)));
