@@ -4,13 +4,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, BoxShadow, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, Styled, Window, div, point, px,
+    AnyView, App, AppContext, BoxShadow, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, point, px,
 };
 
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
-use crate::widgets::dialog::{close_modal, open_modal};
+use crate::widgets::dialog::{close_modal, open_modal, swallow_mouse_down};
 use crate::widgets::field::{ButtonKind, dialog_button};
 
 struct ConfirmDialog {
@@ -27,7 +26,7 @@ impl Render for ConfirmDialog {
         let p = cx.global::<Theme>().palette();
         let on_confirm = self.on_confirm.clone();
         let kind = if self.destructive { ButtonKind::Danger } else { ButtonKind::Primary };
-        div().size_full().flex().items_center().justify_center().child(
+        div().size_full().flex().items_center().justify_center().child(swallow_mouse_down(
             div()
                 .id("confirm-dialog")
                 .track_focus(&self.focus)
@@ -45,8 +44,6 @@ impl Render for ConfirmDialog {
                     spread_radius: px(0.0),
                     inset: false,
                 }])
-                // Clicks inside never reach the barrier.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 // `headlineSmall`: 24 px on `onSurface`.
                 .child(div().text_size(px(24.0)).text_color(p.ink().hsla()).child(self.title.clone()))
                 .child(div().mt(px(16.0)).text_size(px(13.0)).text_color(p.text.hsla()).child(self.body.clone()))
@@ -63,7 +60,7 @@ impl Render for ConfirmDialog {
                             on_confirm(window, cx);
                         })),
                 ),
-        )
+        ))
     }
 }
 

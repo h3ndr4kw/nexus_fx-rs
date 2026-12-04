@@ -5,14 +5,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, BoxShadow, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyView, App, AppContext, BoxShadow, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Point, Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
     div, point, prelude::FluentBuilder, px, svg,
 };
 
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
-use crate::widgets::dialog::{close_modal, open_clear_modal};
+use crate::widgets::dialog::{close_modal, open_clear_modal, swallow_mouse_down};
 
 /// `PaletteMenuColors`: fixed whatever the theme.
 const BACKGROUND: Rgba8 = Rgba8::hex(0x22252C);
@@ -160,8 +160,7 @@ impl RenderOnce for PopupMenu {
 
         let key_state = selected.clone();
         let key_items = items.clone();
-        div()
-            .id("popup-menu")
+        swallow_mouse_down(div().id("popup-menu"))
             .when_some(self.focus.as_ref(), |d, focus| d.track_focus(focus))
             .min_w(px(260.0))
             .max_w(px(400.0))
@@ -181,9 +180,6 @@ impl RenderOnce for PopupMenu {
                 spread_radius: px(0.0),
                 inset: false,
             }])
-            // Clicks on the card never reach the barrier behind it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let current = *key_state.read(cx);
                 match e.keystroke.key.as_str() {

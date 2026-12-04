@@ -63,11 +63,36 @@ fn dialog_size(viewport: Size<f32>, min: Size<f32>, max: Size<f32>) -> Size<f32>
     )
 }
 
+/// What is behind an open modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Black at 0.54 (`Colors.black54`), for dialogs.
+    Dim,
+    /// Nothing drawn, for popup menus.
+    Clear,
+}
+
+/// How a modal behaves; the default is Dart's `showDialog`.
+#[derive(Clone, Debug)]
+pub struct ModalOptions {
+    pub backdrop: Backdrop,
+    /// A click on the barrier closes the modal (`barrierDismissible`).
+    pub dismiss_on_barrier: bool,
+    /// Focus to give back when the modal closes; `open_modal_with` fills in
+    /// the focus at the time it opened.
+    pub restore_focus: Option<FocusHandle>,
+}
+
+impl Default for ModalOptions {
+    fn default() -> Self {
+        ModalOptions { backdrop: Backdrop::Dim, dismiss_on_barrier: true, restore_focus: None }
+    }
+}
+
 struct ModalEntry {
     view: AnyView,
     focus: FocusHandle,
-    /// Dims what is behind (a dialog); menus leave it clear.
-    dim: bool,
+    options: ModalOptions,
 }
 
 /// The dialogs open over the window, newest last. Held by `Root`, which
@@ -75,25 +100,24 @@ struct ModalEntry {
 #[derive(Default)]
 pub struct ModalStack {
     entries: Vec<ModalEntry>,
-    focus_pending: bool,
+    pending_focus: Option<FocusHandle>,
 }
 
 impl ModalStack {
     pub fn push(&mut self, view: AnyView, focus: FocusHandle) {
-        self.entries.push(ModalEntry { view, focus, dim: true });
-        self.focus_pending = true;
+        self.push_with(view, focus, ModalOptions::default());
     }
 
-    /// A modal without the dimmed barrier (popup menus).
-    pub fn push_clear(&mut self, view: AnyView, focus: FocusHandle) {
-        self.entries.push(ModalEntry { view, focus, dim: false });
-        self.focus_pending = true;
+    pub fn push_with(&mut self, view: AnyView, focus: FocusHandle, options: ModalOptions) {
+        self.pending_focus = Some(focus.clone());
+        self.entries.push(ModalEntry { view, focus, options });
     }
 
+    /// Closes the top modal; focus goes back to where it was when that modal
+    /// opened, or to the modal below.
     pub fn pop(&mut self) {
-        if self.entries.pop().is_some() {
-            // The dialog below gets its focus back.
-            self.focus_pending = true;
+        if let Some(popped) = self.entries.pop() {
+            self.pending_focus = popped.options.restore_focus.or_else(|| self.entries.last().map(|e| e.focus.clone()));
         }
     }
 
@@ -101,30 +125,37 @@ impl ModalStack {
         !self.entries.is_empty()
     }
 
-    /// The top modal and whether it dims the window.
-    pub fn top(&self) -> Option<(&AnyView, bool)> {
-        self.entries.last().map(|e| (&e.view, e.dim))
+    pub fn top(&self) -> Option<(&AnyView, &ModalOptions)> {
+        self.entries.last().map(|e| (&e.view, &e.options))
     }
 
     /// The handle to focus once, after a push or pop.
     pub fn take_focus_request(&mut self) -> Option<FocusHandle> {
-        if std::mem::take(&mut self.focus_pending) { self.entries.last().map(|e| e.focus.clone()) } else { None }
+        self.pending_focus.take()
     }
 }
 
 /// Opens `view` as a dialog on the window's modal stack and focuses `focus`.
 pub fn open_modal(window: &mut Window, cx: &mut App, view: impl Into<AnyView>, focus: FocusHandle) {
-    let view = view.into();
-    if let Some(Some(root)) = window.root::<Root>() {
-        root.update(cx, |root, cx| root.push_modal(view, focus, false, cx));
-    }
+    open_modal_with(window, cx, view, focus, ModalOptions::default());
 }
 
 /// Like [`open_modal`] without dimming the window (popup menus).
 pub fn open_clear_modal(window: &mut Window, cx: &mut App, view: impl Into<AnyView>, focus: FocusHandle) {
+    open_modal_with(window, cx, view, focus, ModalOptions { backdrop: Backdrop::Clear, ..Default::default() });
+}
+
+pub fn open_modal_with(
+    window: &mut Window,
+    cx: &mut App,
+    view: impl Into<AnyView>,
+    focus: FocusHandle,
+    mut options: ModalOptions,
+) {
     let view = view.into();
+    options.restore_focus = options.restore_focus.or_else(|| window.focused(cx));
     if let Some(Some(root)) = window.root::<Root>() {
-        root.update(cx, |root, cx| root.push_modal(view, focus, true, cx));
+        root.update(cx, |root, cx| root.push_modal(view, focus, options, cx));
     }
 }
 
@@ -133,6 +164,15 @@ pub fn close_modal(window: &mut Window, cx: &mut App) {
     if let Some(Some(root)) = window.root::<Root>() {
         root.update(cx, |root, cx| root.pop_modal(cx));
     }
+}
+
+/// Keeps every mouse button press inside a card from reaching the barrier
+/// behind it (which would close the modal).
+pub fn swallow_mouse_down<E: InteractiveElement>(element: E) -> E {
+    element
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
 }
 
 type Action = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -372,10 +412,10 @@ impl Render for DraggableDialog {
                 spread_radius: px(2.0),
                 inset: false,
             }])
-            // Clicks inside never reach the barrier.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_header(focused, window, cx))
             .child(div().flex_1().min_h_0().child(self.content.clone()));
+        // Clicks inside never reach the barrier.
+        let card = swallow_mouse_down(card);
 
         div()
             .size_full()
@@ -486,23 +526,26 @@ mod tests {
     #[gpui::test]
     fn the_stack_tracks_open_dialogs_and_asks_for_focus_once(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Blank);
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             let mut stack = ModalStack::default();
             assert!(!stack.is_open());
             let (view, focus) = (cx.new(|_| Blank), cx.focus_handle());
             stack.push(view.into(), focus.clone());
             assert!(stack.is_open());
-            assert!(matches!(stack.top(), Some((_, true))));
+            assert!(stack.top().map(|(_, o)| o.backdrop) == Some(Backdrop::Dim));
             assert_eq!(stack.take_focus_request(), Some(focus.clone()));
             assert!(stack.take_focus_request().is_none());
-            stack.push_clear(cx.new(|_| Blank).into(), cx.focus_handle());
-            assert!(matches!(stack.top(), Some((_, false))));
+            stack.push_with(
+                cx.new(|_| Blank).into(),
+                cx.focus_handle(),
+                ModalOptions { backdrop: Backdrop::Clear, ..Default::default() },
+            );
+            assert!(stack.top().map(|(_, o)| o.backdrop) == Some(Backdrop::Clear));
             stack.pop();
             // The dialog below gets its focus back.
             assert_eq!(stack.take_focus_request(), Some(focus.clone()));
             stack.pop();
             assert!(!stack.is_open());
-            let _ = window;
         });
     }
 }

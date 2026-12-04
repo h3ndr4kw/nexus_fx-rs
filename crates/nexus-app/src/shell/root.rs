@@ -20,7 +20,7 @@ use crate::shell::title_bar::{TitleBarState, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
-use crate::widgets::dialog::ModalStack;
+use crate::widgets::dialog::{Backdrop, ModalOptions, ModalStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -169,12 +169,8 @@ impl Root {
 
     /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
     /// above the body and focuses `focus`.
-    pub fn push_modal(&mut self, view: AnyView, focus: FocusHandle, clear: bool, cx: &mut Context<Self>) {
-        if clear {
-            self.modals.push_clear(view, focus);
-        } else {
-            self.modals.push(view, focus);
-        }
+    pub fn push_modal(&mut self, view: AnyView, focus: FocusHandle, options: ModalOptions, cx: &mut Context<Self>) {
+        self.modals.push_with(view, focus, options);
         cx.notify();
     }
 
@@ -389,15 +385,18 @@ impl Root {
     /// The top modal over everything: a barrier (Flutter's `Colors.black54`
     /// for dialogs, clear for menus) that closes it when clicked, and Escape
     /// closes it unless the dialog handled the key itself.
-    fn render_modal_layer(view: AnyView, dim: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_modal_layer(view: AnyView, options: &ModalOptions, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("modal-layer")
             .absolute()
             .inset_0()
             .occlude()
-            .when(dim, |d| d.bg(Rgba8 { r: 0, g: 0, b: 0, a: 0x8A }.hsla()))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+            .when(options.backdrop == Backdrop::Dim, |d| d.bg(Rgba8 { r: 0, g: 0, b: 0, a: 0x8A }.hsla()))
+            // Cards swallow their own clicks, so only the barrier gets here.
+            .when(options.dismiss_on_barrier, |d| {
+                d.on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
                     this.pop_modal(cx);
@@ -483,7 +482,7 @@ impl Render for Root {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)
             .child(row.child(body))
-            .when_some(self.modals.top(), |d, (view, dim)| d.child(Self::render_modal_layer(view.clone(), dim, cx)))
+            .when_some(self.modals.top(), |d, (view, options)| d.child(Self::render_modal_layer(view.clone(), options, cx)))
             .when_some(self.toasts.current(), |d, toast| d.child(render_toast(toast, p)))
     }
 }
@@ -522,5 +521,127 @@ mod tests {
         assert!(!banners[0].retry);
         assert!(banners[0].text.contains(r"C:\u\.nexus_fx-rs\sessions.json"));
         assert!(banners[0].text.contains("expected value at line 1"));
+    }
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::settings::{AppTheme, TerminalThemeMode};
+    use nexus_core::workspace::WorkspaceConfig;
+
+    use crate::widgets::dialog::{open_modal, swallow_mouse_down};
+
+    /// A modal with a 200 x 100 card in the middle of the (1920 x 1080) test window.
+    struct TestModal {
+        focus: FocusHandle,
+        handles_escape: bool,
+    }
+
+    impl Render for TestModal {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let handles_escape = self.handles_escape;
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(move |_, e: &KeyDownEvent, _, cx| {
+                    if handles_escape && e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(swallow_mouse_down(div().id("card").w(px(200.0)).h(px(100.0))))
+        }
+    }
+
+    const CENTRE: gpui::Point<gpui::Pixels> = point(px(960.0), px(540.0));
+    const OUTSIDE: gpui::Point<gpui::Pixels> = point(px(20.0), px(300.0));
+
+    fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("nexus-root-test-{}", std::process::id()));
+        let workspace = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(&home, &home.join("Documents")),
+            prompter: Arc::new(nexus_core::known_hosts::RejectAll),
+            runtime: None,
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
+        });
+        cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx))
+    }
+
+    fn open_test_modal(cx: &mut VisualTestContext, handles_escape: bool) -> FocusHandle {
+        let focus = cx.update(|_, cx| cx.focus_handle());
+        let view = cx.update(|_, cx| cx.new(|_| TestModal { focus: focus.clone(), handles_escape }));
+        cx.update(|window, cx| open_modal(window, cx, view, focus.clone()));
+        cx.run_until_parked();
+        focus
+    }
+
+    fn is_open(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
+        root.read_with(cx, |r, _| r.modals.is_open())
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_top_modal(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_test_modal(cx, false);
+        assert!(is_open(&root, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(&root, cx));
+    }
+
+    #[gpui::test]
+    fn a_modal_that_handles_escape_stays_open(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_test_modal(cx, true);
+        cx.simulate_keystrokes("escape");
+        assert!(is_open(&root, cx));
+    }
+
+    #[gpui::test]
+    fn a_barrier_click_closes_but_clicks_in_the_card_do_not(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_test_modal(cx, false);
+        cx.simulate_mouse_down(CENTRE, MouseButton::Right, Modifiers::default());
+        assert!(is_open(&root, cx), "a right click inside the card must not close it");
+        cx.simulate_click(CENTRE, Modifiers::default());
+        assert!(is_open(&root, cx), "clicks inside the card must not close it");
+        cx.simulate_click(OUTSIDE, Modifiers::default());
+        assert!(!is_open(&root, cx));
+        open_test_modal(cx, false);
+        cx.simulate_mouse_down(OUTSIDE, MouseButton::Right, Modifiers::default());
+        assert!(!is_open(&root, cx), "a right click on the barrier closes it too");
+    }
+
+    #[gpui::test]
+    fn a_barrier_that_does_not_dismiss_keeps_the_modal(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let focus = cx.update(|_, cx| cx.focus_handle());
+        let view = cx.update(|_, cx| cx.new(|_| TestModal { focus: focus.clone(), handles_escape: false }));
+        let options = ModalOptions { dismiss_on_barrier: false, ..Default::default() };
+        cx.update(|window, cx| crate::widgets::dialog::open_modal_with(window, cx, view, focus, options));
+        cx.run_until_parked();
+        cx.simulate_click(OUTSIDE, Modifiers::default());
+        assert!(is_open(&root, cx));
+    }
+
+    #[gpui::test]
+    fn focus_moves_to_the_modal_and_back(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let before = cx.update(|_, cx| cx.focus_handle());
+        cx.update(|window, cx| window.focus(&before, cx));
+        let first = open_test_modal(cx, false);
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(first.clone()));
+        // A second modal (a menu opened from a dialog) hands focus back to the first.
+        let second = open_test_modal(cx, false);
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(second));
+        root.update_in(cx, |r, _, cx| r.pop_modal(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(first));
+        root.update_in(cx, |r, _, cx| r.pop_modal(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(before));
     }
 }
