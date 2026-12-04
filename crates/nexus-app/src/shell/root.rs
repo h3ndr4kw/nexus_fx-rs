@@ -1,0 +1,445 @@
+//! The root view: title bar, sidebar, the body card with the pages, startup
+//! banners and toasts (`main_screen.dart` `build`).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, BoxShadow, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, point, prelude::FluentBuilder, px,
+};
+use nexus_core::paths::FirstRunImport;
+use nexus_core::settings::SettingsStore;
+use nexus_core::workspace::Workspace;
+
+use crate::shell::placeholder::Placeholder;
+use crate::shell::sidebar::{self, render_sash, render_sidebar};
+use crate::shell::title_bar::{TitleBarState, render_title_bar};
+use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
+use crate::theme::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Nexus,
+    FileExplorer,
+    Settings,
+}
+
+/// The current page, and the page Settings returns to (`_toggleSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nav {
+    pub page: Page,
+    previous: Page,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Nav { page: Page::Nexus, previous: Page::Nexus }
+    }
+}
+
+impl Nav {
+    pub fn select(&mut self, page: Page) {
+        self.page = page;
+        self.previous = page;
+    }
+
+    pub fn toggle_settings(&mut self) {
+        if self.page == Page::Settings {
+            self.page = self.previous;
+        } else {
+            self.previous = self.page;
+            self.page = Page::Settings;
+        }
+    }
+}
+
+/// A problem found at startup, shown above the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub text: SharedString,
+    /// Offers Retry (the failed first-run import).
+    pub retry: bool,
+}
+
+/// Banners for a failed first-run import and for each store that could not
+/// be read (`(file, load_error)`).
+pub fn startup_banners(import: &FirstRunImport, load_errors: &[(PathBuf, Option<String>)]) -> Vec<Banner> {
+    let mut banners = Vec::new();
+    if let FirstRunImport::Failed(reason) = import {
+        banners.push(Banner {
+            text: format!("Could not import the data from NexusFX (Dart): {reason}").into(),
+            retry: true,
+        });
+    }
+    for (file, error) in load_errors {
+        if let Some(error) = error {
+            banners.push(Banner {
+                text: format!("Could not read {}: {error}. Changes to it are not saved.", file.display()).into(),
+                retry: false,
+            });
+        }
+    }
+    banners
+}
+
+/// How long the sash dots stay after the pointer leaves the sidebar.
+const SASH_DOTS_FADE: Duration = Duration::from_secs(3);
+
+pub struct Root {
+    workspace: Workspace,
+    title: SharedString,
+    nav: Nav,
+    sidebar_visible: bool,
+    sidebar_width: f32,
+    /// Pointer x and width when the sash drag started.
+    sash_drag: Option<(f32, f32)>,
+    show_sash_dots: bool,
+    /// Hides the sash dots after the fade delay; replacing it cancels it.
+    sash_dots_timer: Option<Task<()>>,
+    /// The body card was clicked last (Dart `_isMainWidgetSelected`).
+    main_selected: bool,
+    banners: Vec<Banner>,
+    retrying: bool,
+    toasts: ToastQueue,
+    nexus_page: Entity<Placeholder>,
+    file_explorer_page: Entity<Placeholder>,
+    settings_page: Entity<Placeholder>,
+}
+
+impl Root {
+    pub fn new(workspace: Workspace, title: SharedString, cx: &mut Context<Self>) -> Self {
+        let saved_width = {
+            let settings = workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.get().left_sidebar_width
+        };
+        let banners = Self::current_banners(&workspace);
+        Root {
+            title,
+            nav: Nav::default(),
+            // `MainScreen.initialSidebarVisible` defaults to false.
+            sidebar_visible: false,
+            sidebar_width: sidebar::initial_width(saved_width),
+            sash_drag: None,
+            show_sash_dots: false,
+            sash_dots_timer: None,
+            main_selected: false,
+            banners,
+            retrying: false,
+            toasts: ToastQueue::default(),
+            nexus_page: cx.new(|_| Placeholder::new("Nexus")),
+            file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
+            settings_page: cx.new(|_| Placeholder::new("Settings")),
+            workspace,
+        }
+    }
+
+    fn current_banners(workspace: &Workspace) -> Vec<Banner> {
+        let paths = workspace.paths();
+        let settings = workspace.settings();
+        let sessions = workspace.sessions();
+        let known_hosts = workspace.known_hosts();
+        let errors = [
+            (paths.settings_file(), settings.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned)),
+            (paths.sessions_file(), sessions.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned)),
+            (
+                paths.known_hosts_file(),
+                known_hosts.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned),
+            ),
+        ];
+        startup_banners(&workspace.first_run_import(), &errors)
+    }
+
+    /// Called once after the window opens when `show_session_dialog_at_startup`
+    /// is on. The Sessions dialog arrives in Task 13; until then this does
+    /// nothing.
+    pub fn on_startup_sessions_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sessions_dialog(window, cx);
+    }
+
+    /// The Session Manager button. Task 13 opens the Sessions dialog here.
+    pub fn open_sessions_dialog(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.nav.toggle_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+    }
+
+    pub fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.nav.select(page);
+        cx.notify();
+    }
+
+    /// Pointer over or down on the sidebar or sash: the body loses its
+    /// highlight and the sash dots show for 3 s.
+    pub fn on_sidebar_pointer(&mut self, cx: &mut Context<Self>) {
+        if self.main_selected || !self.show_sash_dots {
+            self.main_selected = false;
+            self.show_sash_dots = true;
+            cx.notify();
+        }
+        self.sash_dots_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SASH_DOTS_FADE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sash_drag.is_none() {
+                    this.show_sash_dots = false;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn start_sash_drag(&mut self, x: f32, cx: &mut Context<Self>) {
+        self.main_selected = false;
+        self.sash_drag = Some((x, self.sidebar_width));
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((start_x, start_width)) = self.sash_drag {
+            let width = sidebar::clamp_sidebar_width(start_width + f32::from(e.position.x) - start_x);
+            if width != self.sidebar_width {
+                self.sidebar_width = width;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.sash_drag.take().is_some() {
+            self.save_sidebar_width(cx);
+            self.on_sidebar_pointer(cx);
+        }
+    }
+
+    pub fn sash_double_click(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_width = sidebar::double_click_width(self.sidebar_width);
+        self.save_sidebar_width(cx);
+        cx.notify();
+    }
+
+    /// Writes `left_sidebar_width` off the UI thread.
+    fn save_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        let store = self.workspace.settings();
+        let width = f64::from(self.sidebar_width);
+        cx.background_executor()
+            .spawn(async move {
+                // A store that failed to load is read-only; its banner says so.
+                let _ = SettingsStore::update_blocking(&store, move |s| s.left_sidebar_width = width);
+            })
+            .detach();
+    }
+
+    fn select_main(&mut self, cx: &mut Context<Self>) {
+        if !self.main_selected || self.show_sash_dots {
+            self.main_selected = true;
+            self.show_sash_dots = false;
+            self.sash_dots_timer = None;
+            cx.notify();
+        }
+    }
+
+    fn retry_import(&mut self, cx: &mut Context<Self>) {
+        if self.retrying {
+            return;
+        }
+        self.retrying = true;
+        cx.notify();
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx.background_executor().spawn(async move { workspace.retry_first_run_import() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.retrying = false;
+                this.banners = Self::current_banners(&this.workspace);
+                match outcome {
+                    FirstRunImport::Failed(reason) => this.show_toast(
+                        format!("Import failed again: {reason}").into(),
+                        ToastKind::Error,
+                        Duration::from_secs(4),
+                        cx,
+                    ),
+                    _ => this.show_toast("Import finished".into(), ToastKind::Success, Duration::from_secs(4), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Shows a floating toast for `duration`; toasts queue one at a time.
+    pub fn show_toast(&mut self, text: SharedString, kind: ToastKind, duration: Duration, cx: &mut Context<Self>) {
+        if self.toasts.push(Toast { text, kind, duration }) {
+            self.schedule_toast_end(duration, cx);
+        }
+        cx.notify();
+    }
+
+    fn schedule_toast_end(&mut self, duration: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(next) = this.toasts.pop().map(|t| t.duration) {
+                    this.schedule_toast_end(next, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_banners(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.global::<Theme>().palette();
+        let retrying = self.retrying;
+        div().flex().flex_col().children(self.banners.iter().enumerate().map(|(i, banner)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .m(px(8.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(4.0))
+                .bg(p.error.with_alpha(0.15).hsla())
+                .border_1()
+                .border_color(p.error.with_alpha(0.6).hsla())
+                .child(div().flex_1().text_size(px(12.0)).text_color(p.primary_text().hsla()).child(banner.text.clone()))
+                .when(banner.retry, |row| {
+                    row.child(
+                        div()
+                            .id(("banner-retry", i))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .text_size(px(12.0))
+                            .bg(p.primary.hsla())
+                            .text_color(p.on_primary().hsla())
+                            .when(retrying, |b| b.opacity(0.6))
+                            .when(!retrying, |b| b.cursor_pointer())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry_import(cx)))
+                            .child("Retry"),
+                    )
+                })
+        }))
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let title_bar = render_title_bar(
+            TitleBarState {
+                title: self.title.clone(),
+                settings_selected: self.nav.page == Page::Settings,
+                sidebar_visible: self.sidebar_visible,
+                maximized: window.is_maximized(),
+                fullscreen: window.is_fullscreen(),
+            },
+            p,
+            cx,
+        );
+        let border = if self.main_selected { p.primary.with_alpha(0.45) } else { p.input_border.with_alpha(0.6) };
+        let page = self.nav.page;
+        let page_layer = |entity: &Entity<Placeholder>, shown: bool| {
+            div().absolute().inset_0().when(!shown, |d| d.hidden()).child(entity.clone())
+        };
+        let body = div()
+            .id("body")
+            .flex_1()
+            .min_w_0()
+            .ml(px(if self.sidebar_visible { 0.0 } else { 3.0 }))
+            .mr(px(3.0))
+            .my(px(3.0))
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .bg(p.surface.hsla())
+            .border_1()
+            .border_color(border.hsla())
+            .when(self.main_selected, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: p.primary.with_alpha(0.08).hsla(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(1.0),
+                    inset: false,
+                }])
+            })
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.select_main(cx)))
+            .child(self.render_banners(cx))
+            .child(
+                // Every page stays alive; only the current one is shown.
+                div()
+                    .flex_1()
+                    .relative()
+                    .child(page_layer(&self.nexus_page, page == Page::Nexus))
+                    .child(page_layer(&self.file_explorer_page, page == Page::FileExplorer))
+                    .child(page_layer(&self.settings_page, page == Page::Settings)),
+            );
+
+        let mut row = div().flex_1().min_h_0().flex().flex_row();
+        if self.sidebar_visible {
+            row = row
+                .child(render_sidebar(self.sidebar_width, page, p, cx))
+                .child(render_sash(self.sash_drag.is_some(), self.show_sash_dots && !self.main_selected, p, cx));
+        }
+
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(p.background.hsla())
+            .text_color(p.text.hsla())
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_mouse_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
+            .child(title_bar)
+            .child(row.child(body))
+            .when_some(self.toasts.current(), |d, toast| d.child(render_toast(toast, p)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_toggles_back_to_the_previous_page() {
+        let mut nav = Nav::default();
+        nav.select(Page::FileExplorer);
+        nav.toggle_settings();
+        assert_eq!(nav.page, Page::Settings);
+        nav.toggle_settings();
+        assert_eq!(nav.page, Page::FileExplorer);
+    }
+
+    #[test]
+    fn failed_import_gets_a_retry_banner() {
+        let banners = startup_banners(&FirstRunImport::Failed("disk full".into()), &[]);
+        assert_eq!(banners.len(), 1);
+        assert!(banners[0].retry);
+        assert!(banners[0].text.contains("disk full"));
+        assert!(startup_banners(&FirstRunImport::NothingToCopy, &[]).is_empty());
+    }
+
+    #[test]
+    fn load_error_banner_names_the_file() {
+        let errors = [
+            (PathBuf::from(r"C:\u\.nexus_fx-rs\sessions.json"), Some("expected value at line 1".to_string())),
+            (PathBuf::from(r"C:\u\.nexus_fx-rs\known_hosts.json"), None),
+        ];
+        let banners = startup_banners(&FirstRunImport::AlreadyInitialised, &errors);
+        assert_eq!(banners.len(), 1);
+        assert!(!banners[0].retry);
+        assert!(banners[0].text.contains(r"C:\u\.nexus_fx-rs\sessions.json"));
+        assert!(banners[0].text.contains("expected value at line 1"));
+    }
+}

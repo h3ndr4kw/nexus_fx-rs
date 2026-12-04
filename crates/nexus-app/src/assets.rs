@@ -1,0 +1,75 @@
+//! Bundled assets: the icons the shell uses, compiled into the binary.
+//!
+//! Material Icons SVGs come from github.com/google/material-design-icons
+//! (`src/<category>/<name>/<style>/24px.svg`, Apache-2.0, see
+//! `assets/icons/LICENSE`). `sidebar_left_on/off.svg` are not Material icons:
+//! they redraw the geometry of Dart's `SidebarIconPainter`.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, SharedString};
+
+macro_rules! icons {
+    ($($variant:ident => $file:literal),* $(,)?) => {
+        /// An icon from `assets/icons`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum IconName { $($variant),* }
+
+        impl IconName {
+            pub const ALL: &[IconName] = &[$(IconName::$variant),*];
+
+            /// The asset path gpui's `svg()` loads.
+            pub fn path(self) -> SharedString {
+                match self { $(IconName::$variant => concat!("icons/", $file).into()),* }
+            }
+        }
+
+        fn icon_bytes(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $(concat!("icons/", $file) => Some(include_bytes!(concat!("../assets/icons/", $file)))),*,
+                _ => None,
+            }
+        }
+    };
+}
+
+icons! {
+    Bolt => "bolt.svg",
+    Close => "close.svg",
+    CropSquare => "crop_square.svg",
+    DnsOutlined => "dns_outlined.svg",
+    FilterNoneOutlined => "filter_none_outlined.svg",
+    FolderOpen => "folder_open.svg",
+    Fullscreen => "fullscreen.svg",
+    FullscreenExit => "fullscreen_exit.svg",
+    Remove => "remove.svg",
+    SettingsOutlined => "settings_outlined.svg",
+    SidebarLeftOff => "sidebar_left_off.svg",
+    SidebarLeftOn => "sidebar_left_on.svg",
+    Terminal => "terminal.svg",
+}
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(icon_bytes(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(IconName::ALL.iter().map(|i| i.path()).filter(|p| p.starts_with(path)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_bundled_svg() {
+        for icon in IconName::ALL {
+            let bytes = Assets.load(&icon.path()).unwrap().unwrap_or_else(|| panic!("{icon:?} missing"));
+            assert!(std::str::from_utf8(&bytes).unwrap().starts_with("<svg"), "{icon:?}");
+        }
+    }
+}

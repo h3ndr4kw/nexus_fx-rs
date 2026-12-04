@@ -1,8 +1,8 @@
 //! App theme: the Dart palettes and the global that selects one.
-// Task 8 wires this into the app shell; until then nothing outside the tests
-// uses it.
-#![allow(dead_code)]
 
+// Later tasks paint with the rest of the derived colours and contrast
+// helpers; until then not every one is used outside the tests.
+#[allow(dead_code)]
 pub mod palette;
 
 use nexus_core::settings::{AppTheme, TerminalThemeMode};
@@ -25,6 +25,7 @@ impl Theme {
 
     /// Fixed colour sets for the built-in modes; `FollowAppTheme` derives
     /// them from the active palette.
+    #[allow(dead_code)] // used by the terminal view (Task 19)
     pub fn terminal_colors(&self) -> TerminalColors {
         builtin_colors(self.terminal_mode)
             .unwrap_or_else(|| palette::follow_app_terminal_colors(self.palette()))

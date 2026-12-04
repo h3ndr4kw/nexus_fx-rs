@@ -28,13 +28,25 @@ pub enum FirstRunImport {
 }
 
 impl AppPaths {
+    /// Home from `USERPROFILE` (or `HOME`), documents from the system.
+    ///
+    /// `NEXUS_DOCUMENTS_DIR`, when set and non-empty, replaces the documents
+    /// folder. It is for tests only (so a test run never writes logs into the
+    /// user's real Documents); the app itself never sets it.
     pub fn from_env() -> AppPaths {
-        let non_empty = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        AppPaths::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn from_vars(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> AppPaths {
+        let non_empty = |name: &str| var(name).filter(|v| !v.is_empty());
         let home = non_empty("USERPROFILE")
             .or_else(|| non_empty("HOME"))
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let documents = dirs::document_dir().unwrap_or_else(|| home.join("Documents"));
+        let documents = non_empty("NEXUS_DOCUMENTS_DIR")
+            .map(PathBuf::from)
+            .or_else(dirs::document_dir)
+            .unwrap_or_else(|| home.join("Documents"));
         AppPaths { home, documents }
     }
 
@@ -181,6 +193,24 @@ mod tests {
         assert_eq!(p.default_logs_dir(), PathBuf::from(r"D:\Docs\NexusFX\logs"));
         assert_eq!(p.default_runbook_dir(), PathBuf::from(r"D:\Docs\NexusFX\nxnb"));
         assert_eq!(p.app_log_file(), PathBuf::from(r"D:\Docs\NexusFX\logs\app-rs.log"));
+    }
+
+    #[test]
+    fn documents_override_is_read_only_when_non_empty() {
+        use std::ffi::OsString;
+        let vars = |docs: Option<&'static str>| {
+            move |name: &str| match name {
+                "USERPROFILE" => Some(OsString::from(r"C:\Users\u")),
+                "NEXUS_DOCUMENTS_DIR" => docs.map(OsString::from),
+                _ => None,
+            }
+        };
+        let p = AppPaths::from_vars(vars(Some(r"E:\TestDocs")));
+        assert_eq!(p.default_logs_dir(), PathBuf::from(r"E:\TestDocs\NexusFX\logs"));
+        // Empty means unset: the real documents folder is used.
+        let p = AppPaths::from_vars(vars(Some("")));
+        assert_ne!(p.default_logs_dir(), PathBuf::from(r"NexusFX\logs"));
+        assert_eq!(p.home(), Path::new(r"C:\Users\u"));
     }
 
     fn temp_paths() -> (tempfile::TempDir, AppPaths) {

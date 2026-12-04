@@ -1,0 +1,215 @@
+//! Left sidebar: Nexus and File Explorer items, resizable by its sash
+//! (`main_screen.dart`).
+
+use std::time::Duration;
+
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
+};
+
+use crate::assets::IconName;
+use crate::shell::root::{Page, Root};
+use crate::shell::title_bar::dart_tooltip;
+use crate::theme::palette::{AppPalette, Rgba8};
+
+// `_MainScreenState` constants.
+pub const MIN_COMPACT_WIDTH: f32 = 50.0;
+pub const MIN_EXPANDED_WIDTH: f32 = 110.0;
+pub const MAX_WIDTH: f32 = 350.0;
+pub const DEFAULT_WIDTH: f32 = 170.0;
+/// A dragged width below this snaps to compact (`onHorizontalDragUpdate`).
+const SNAP_TO_COMPACT_BELOW: f32 = 85.0;
+/// At or below this the sidebar shows icons only (`_buildSidebar`).
+const COMPACT_AT_OR_BELOW: f32 = 70.0;
+
+/// The width a sash drag lands on: compact below 85, else 110..=350.
+pub fn clamp_sidebar_width(w: f32) -> f32 {
+    if w < SNAP_TO_COMPACT_BELOW { MIN_COMPACT_WIDTH } else { w.clamp(MIN_EXPANDED_WIDTH, MAX_WIDTH) }
+}
+
+pub fn is_compact(w: f32) -> bool {
+    w <= COMPACT_AT_OR_BELOW
+}
+
+/// The saved `left_sidebar_width` when it lies in 50..=350, else 170
+/// (`initState`).
+pub fn initial_width(saved: f64) -> f32 {
+    let saved = saved as f32;
+    if (MIN_COMPACT_WIDTH..=MAX_WIDTH).contains(&saved) { saved } else { DEFAULT_WIDTH }
+}
+
+/// Sash double-click: near-compact (<= 60) opens to 170, otherwise compact.
+pub fn double_click_width(w: f32) -> f32 {
+    if w <= MIN_COMPACT_WIDTH + 10.0 { DEFAULT_WIDTH } else { MIN_COMPACT_WIDTH }
+}
+
+/// Width of the sash between the sidebar and the body.
+pub const SASH_WIDTH: f32 = 5.0;
+
+/// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
+pub fn render_sidebar(width: f32, current: Page, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let compact = is_compact(width);
+    div()
+        .id("sidebar")
+        .w(px(width))
+        .flex_shrink_0()
+        .ml(px(3.0))
+        .my(px(3.0))
+        .flex()
+        .flex_col()
+        .pt(px(8.0))
+        .rounded(px(8.0))
+        .overflow_hidden()
+        .bg(p.surface_secondary().hsla())
+        .border_1()
+        .border_color(p.input_border.with_alpha(0.6).hsla())
+        .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
+        .child(nav_item(Page::Nexus, "Nexus", IconName::Terminal, compact, current, p, cx))
+        .child(nav_item(Page::FileExplorer, "File Explorer", IconName::FolderOpen, compact, current, p, cx))
+}
+
+fn nav_item(
+    page: Page,
+    label: &'static str,
+    icon: IconName,
+    compact: bool,
+    current: Page,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> impl IntoElement + use<> {
+    let selected = current == page;
+    let fg = if selected { p.primary } else { p.text };
+    let hover_bg = p.surface.with_alpha(0.4).hsla();
+    let item = div()
+        .id(label)
+        .h(px(36.0))
+        .mx(px(if compact { 6.0 } else { 8.0 }))
+        .my(px(2.0))
+        .px(px(if compact { 0.0 } else { 12.0 }))
+        .py(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.0))
+        .when(selected, |d| {
+            d.bg(p.primary.with_alpha(0.15).hsla()).border_1().border_color(p.primary.with_alpha(0.4).hsla())
+        })
+        .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+        // Activates on pointer-down, as Dart's `onTapDown`.
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.select_page(page, cx)));
+    if compact {
+        item.justify_center()
+            .tooltip(dart_tooltip(label))
+            .tooltip_show_delay(Duration::from_millis(300))
+            .child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
+    } else {
+        let label_color = if selected { p.primary } else { p.primary_text() };
+        item.gap(px(10.0))
+            .child(svg().path(icon.path()).size(px(16.0)).flex_shrink_0().text_color(fg.hsla()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(label_color.hsla())
+                    .child(label),
+            )
+    }
+}
+
+/// The resize sash (`_buildResizeHandle`): 5 px, a 1 px accent line and
+/// accent dots while hovered or dragged; muted dots for 3 s after the
+/// pointer touches the sidebar.
+pub fn render_sash(dragging: bool, show_dots: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let accent = p.primary;
+    let idle_dot = if show_dots { p.muted().with_alpha(0.6) } else { Rgba8 { a: 0, ..accent } };
+    let dot_color = if dragging { accent } else { idle_dot };
+    let line_color = if dragging { accent.with_alpha(0.5) } else { Rgba8 { a: 0, ..accent } };
+    let dot = move || {
+        div()
+            .size(px(3.0))
+            .rounded_full()
+            .bg(dot_color.hsla())
+            .group_hover("sash", move |s| s.bg(accent.hsla()))
+    };
+    div()
+        .id("sidebar-sash")
+        .group("sash")
+        .w(px(SASH_WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_col_resize()
+        .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if e.click_count == 2 {
+                    this.sash_double_click(cx);
+                } else {
+                    this.start_sash_drag(f32::from(e.position.x), cx);
+                }
+            }),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(2.0))
+                .w(px(1.0))
+                .bg(line_color.hsla())
+                .group_hover("sash", move |s| s.bg(accent.with_alpha(0.5).hsla())),
+        )
+        .child(div().flex().flex_col().gap(px(3.0)).child(dot()).child(dot()).child(dot()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_width_clamps_to_dart_bounds() {
+        // main_screen.dart onHorizontalDragUpdate: below 85 snaps to the
+        // compact 50, otherwise clamp(110, 350).
+        assert_eq!(clamp_sidebar_width(-20.0), 50.0);
+        assert_eq!(clamp_sidebar_width(84.9), 50.0);
+        assert_eq!(clamp_sidebar_width(85.0), 110.0);
+        assert_eq!(clamp_sidebar_width(200.0), 200.0);
+        assert_eq!(clamp_sidebar_width(351.0), 350.0);
+    }
+
+    #[test]
+    fn compact_mode_below_dart_threshold() {
+        // _buildSidebar: isCompact = _sidebarWidth <= 70.
+        assert!(is_compact(50.0));
+        assert!(is_compact(70.0));
+        assert!(!is_compact(70.5));
+        assert!(!is_compact(DEFAULT_WIDTH));
+    }
+
+    #[test]
+    fn saved_width_is_used_only_inside_dart_bounds() {
+        assert_eq!(initial_width(60.0), 60.0);
+        assert_eq!(initial_width(350.0), 350.0);
+        assert_eq!(initial_width(49.0), DEFAULT_WIDTH);
+        assert_eq!(initial_width(351.0), DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn sash_double_click_toggles_compact_and_default() {
+        assert_eq!(double_click_width(50.0), DEFAULT_WIDTH);
+        assert_eq!(double_click_width(60.0), DEFAULT_WIDTH);
+        assert_eq!(double_click_width(61.0), MIN_COMPACT_WIDTH);
+        assert_eq!(double_click_width(300.0), MIN_COMPACT_WIDTH);
+    }
+}

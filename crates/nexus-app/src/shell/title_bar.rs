@@ -1,0 +1,283 @@
+//! The 38 px title bar with caption buttons (`main_screen.dart`
+//! `_buildTitleBar`, `window_caption_buttons.dart`, `sidebar_icon.dart`).
+
+use std::time::Duration;
+
+use gpui::{
+    AnyView, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px, svg,
+};
+use gpui_component::tooltip::Tooltip;
+
+use crate::assets::IconName;
+use crate::shell::root::Root;
+use crate::theme::Theme;
+use crate::theme::palette::{AppPalette, Rgba8};
+
+pub const HEIGHT: f32 = 38.0;
+pub const MINIMIZE_TOOLTIP: &str = "Minimize";
+pub const CLOSE_TOOLTIP: &str = "Close";
+pub const SETTINGS_TOOLTIP: &str = "Settings";
+pub const SESSION_MANAGER_TOOLTIP: &str = "Session Manager";
+/// Dart's `Color(0xFFC42B1C)`, the close button hover fill.
+const CLOSE_HOVER: Rgba8 = Rgba8::hex(0xC42B1C);
+/// Tooltip `waitDuration` of the title bar buttons.
+const TOOLTIP_WAIT: Duration = Duration::from_millis(500);
+
+pub fn maximize_button(maximized: bool) -> (IconName, &'static str) {
+    if maximized {
+        (IconName::FilterNoneOutlined, "Restore")
+    } else {
+        (IconName::CropSquare, "Maximize")
+    }
+}
+
+pub fn fullscreen_button(fullscreen: bool) -> (IconName, &'static str) {
+    if fullscreen {
+        (IconName::FullscreenExit, "Exit Full Screen (F11)")
+    } else {
+        (IconName::Fullscreen, "Full Screen (F11)")
+    }
+}
+
+pub fn sidebar_toggle_tooltip(visible: bool) -> &'static str {
+    if visible { "Hide Sidebar (Ctrl+B)" } else { "Show Sidebar (Ctrl+B)" }
+}
+
+/// A Material `Tooltip` with Flutter's desktop defaults: white at 0.9 with
+/// black text on dark themes, grey[700] at 0.9 with white text on light
+/// ones; 12 px text, padding 8 x 4, min height 24, radius 4.
+pub fn dart_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| {
+        let light = cx.global::<Theme>().palette().is_light;
+        let (bg, fg) = if light {
+            (Rgba8::hex(0x616161).with_alpha(0.9), Rgba8::WHITE)
+        } else {
+            (Rgba8::WHITE.with_alpha(0.9), Rgba8::BLACK)
+        };
+        Tooltip::new(text.clone())
+            .bg(bg.hsla())
+            .text_color(fg.hsla())
+            .border_0()
+            .shadow_none()
+            .rounded(px(4.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .min_h(px(24.0))
+            .text_size(px(12.0))
+            .build(window, cx)
+    }
+}
+
+/// What the title bar shows; read from the root and the window each frame.
+pub struct TitleBarState {
+    pub title: SharedString,
+    pub settings_selected: bool,
+    pub sidebar_visible: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+/// The common hover button: transparent, `ink` at 0.1 on hover, radius 4;
+/// the icon turns `ink` on hover.
+fn hover_button(
+    id: &'static str,
+    p: &AppPalette,
+    width: f32,
+    icon: IconName,
+    icon_size: f32,
+    icon_color: Rgba8,
+    tooltip: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    let ink = p.ink();
+    div()
+        .id(id)
+        .group(id)
+        .w(px(width))
+        .h(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .hover(|s| s.bg(ink.with_alpha(0.1).hsla()))
+        .tooltip(dart_tooltip(tooltip))
+        .tooltip_show_delay(TOOLTIP_WAIT)
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(icon_size))
+                .text_color(icon_color.hsla())
+                .group_hover(id, |s| s.text_color(ink.hsla())),
+        )
+}
+
+fn divider(color: Rgba8) -> gpui::Div {
+    div().w(px(1.0)).h(px(16.0)).bg(color.hsla())
+}
+
+pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let text = p.text;
+    let (fs_icon, fs_tip) = fullscreen_button(state.fullscreen);
+    let (max_icon, max_tip) = maximize_button(state.maximized);
+    let sidebar_icon = if state.sidebar_visible { IconName::SidebarLeftOn } else { IconName::SidebarLeftOff };
+
+    let settings_icon_color = if state.settings_selected { p.primary } else { text };
+    let settings = hover_button("title-settings", p, 30.0, IconName::SettingsOutlined, 16.0, settings_icon_color, SETTINGS_TOOLTIP)
+        .when(state.settings_selected, |b| {
+            b.bg(p.primary.with_alpha(0.15).hsla()).border_1().border_color(p.primary.with_alpha(0.4).hsla())
+        })
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx)));
+
+    let close_id = "title-close";
+    let close = div()
+        .id(close_id)
+        .group(close_id)
+        .w(px(32.0))
+        .h(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .hover(|s| s.bg(CLOSE_HOVER.hsla()))
+        .tooltip(dart_tooltip(CLOSE_TOOLTIP))
+        .tooltip_show_delay(TOOLTIP_WAIT)
+        .on_click(|_, window, _| window.remove_window())
+        .child(
+            svg()
+                .path(IconName::Close.path())
+                .size(px(14.0))
+                .text_color(text.with_alpha(0.8).hsla())
+                .group_hover(close_id, |s| s.text_color(Rgba8::WHITE.hsla())),
+        );
+
+    div()
+        .h(px(HEIGHT))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .bg(p.background.hsla())
+        .pr(px(12.0))
+        .child(
+            // Drag area: icon, title and the space up to the buttons. The
+            // platform moves the window and toggles maximize on double-click.
+            div()
+                .id("title-drag")
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .px(px(12.0))
+                .gap(px(6.0))
+                .window_control_area(WindowControlArea::Drag)
+                .child(svg().path(IconName::Bolt.path()).size(px(18.0)).flex_shrink_0().text_color(p.primary.hsla()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.primary_text().hsla())
+                        .child(state.title),
+                ),
+        )
+        .child(
+            hover_button("title-sessions", p, 30.0, IconName::DnsOutlined, 16.0, text, SESSION_MANAGER_TOOLTIP)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_sessions_dialog(window, cx))),
+        )
+        .child(div().w(px(4.0)))
+        .child(settings)
+        .child(divider(p.input_border).mx(px(4.0)))
+        .child(
+            hover_button("title-sidebar", p, 32.0, sidebar_icon, 16.0, text, sidebar_toggle_tooltip(state.sidebar_visible))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
+        )
+        .child(div().w(px(8.0)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    hover_button("title-fullscreen", p, 32.0, fs_icon, 18.0, text, fs_tip)
+                        .on_click(|_, window, _| window.toggle_fullscreen()),
+                )
+                .child(divider(p.input_border.with_alpha(0.7)))
+                .child(
+                    hover_button("title-minimize", p, 32.0, IconName::Remove, 14.0, text, MINIMIZE_TOOLTIP)
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    hover_button("title-maximize", p, 32.0, max_icon, 12.0, text, max_tip)
+                        .on_click(|_, window, _| toggle_maximize(window)),
+                )
+                .child(close),
+        )
+}
+
+/// Maximize, or restore when maximized. gpui's `zoom_window` only
+/// maximizes on Windows, so restore goes through Win32 (the fix from the
+/// pre-rebuild app, commit a1af8ca).
+pub fn toggle_maximize(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn ShowWindowAsync(hwnd: isize, n_cmd_show: i32) -> i32;
+        }
+        const SW_MAXIMIZE: i32 = 3;
+        const SW_RESTORE: i32 = 9;
+        let maximized = window.is_maximized();
+        if let Ok(handle) = HasWindowHandle::window_handle(&*window)
+            && let RawWindowHandle::Win32(h) = handle.as_raw()
+        {
+            let cmd = if maximized { SW_RESTORE } else { SW_MAXIMIZE };
+            // SAFETY: the handle is this live window's HWND.
+            unsafe { ShowWindowAsync(h.hwnd.get(), cmd) };
+            return;
+        }
+    }
+    window.zoom_window();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // window_caption_buttons_test.dart: "Tapping maximize button toggles
+    // maximize and restore icons".
+    #[test]
+    fn maximize_button_shows_restore_when_maximized() {
+        assert_eq!(maximize_button(false), (IconName::CropSquare, "Maximize"));
+        assert_eq!(maximize_button(true), (IconName::FilterNoneOutlined, "Restore"));
+    }
+
+    // window_caption_buttons_test.dart / sidebar_icon_test.dart fullscreen cases.
+    #[test]
+    fn fullscreen_button_follows_state() {
+        assert_eq!(fullscreen_button(false), (IconName::Fullscreen, "Full Screen (F11)"));
+        assert_eq!(fullscreen_button(true), (IconName::FullscreenExit, "Exit Full Screen (F11)"));
+    }
+
+    #[test]
+    fn sidebar_toggle_tooltip_follows_visibility() {
+        assert_eq!(sidebar_toggle_tooltip(true), "Hide Sidebar (Ctrl+B)");
+        assert_eq!(sidebar_toggle_tooltip(false), "Show Sidebar (Ctrl+B)");
+    }
+
+    #[test]
+    fn caption_tooltips_match_dart() {
+        assert_eq!(MINIMIZE_TOOLTIP, "Minimize");
+        assert_eq!(CLOSE_TOOLTIP, "Close");
+        assert_eq!(SETTINGS_TOOLTIP, "Settings");
+        assert_eq!(SESSION_MANAGER_TOOLTIP, "Session Manager");
+    }
+}

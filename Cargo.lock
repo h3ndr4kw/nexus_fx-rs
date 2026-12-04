@@ -4203,6 +4203,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "nexus-core",
+ "raw-window-handle",
  "tokio",
 ]
 
