@@ -3,14 +3,14 @@
 //! `nexus_screen_tab_strip.dart`, commit 313ba7f).
 //!
 //! Every tab owns a workspace session: closing a tab closes its session.
-//! The terminal view arrives in Task 19; until then a tab's body is one
-//! centred line.
+//! A tab's body is its `TerminalView`.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     WeakEntity, div, prelude::FluentBuilder, px, svg,
 };
@@ -26,12 +26,13 @@ use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
+use crate::terminal::view::TerminalView;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::confirm::confirm;
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
-/// The grid a session opens with; the terminal view (Task 19) resizes it.
+/// The grid a session opens with; its terminal view resizes it to fit.
 const OPEN_GRID: (u16, u16) = (80, 24);
 
 /// What the page asks the root to do.
@@ -43,9 +44,12 @@ pub enum NexusEvent {
 pub struct NexusView {
     workspace: Workspace,
     tabs: Tabs,
-    /// Key focus of the page; Alt+H puts it here until the terminal view
-    /// (Task 19) takes it.
+    /// Key focus of the page when no terminal can take it.
     focus: FocusHandle,
+    /// Each tab's terminal, made when the page first renders the tab.
+    terminals: HashMap<SessionId, Entity<TerminalView>>,
+    /// Focus the active terminal once it exists (`autofocus: true`).
+    focus_pending: bool,
     /// The tab under the pointer (pill shows its close button).
     hovered: Option<SessionId>,
     _events: Task<()>,
@@ -64,7 +68,15 @@ impl NexusView {
                 }
             }
         });
-        NexusView { workspace, tabs: Tabs::default(), focus: cx.focus_handle(), hovered: None, _events: task }
+        NexusView {
+            workspace,
+            tabs: Tabs::default(),
+            focus: cx.focus_handle(),
+            terminals: HashMap::new(),
+            focus_pending: false,
+            hovered: None,
+            _events: task,
+        }
     }
 
     #[cfg(test)]
@@ -80,6 +92,7 @@ impl NexusView {
             WorkspaceEvent::Closed { id } => {
                 if let Some((pane, index)) = self.tabs.position(id) {
                     self.tabs.close(pane, index);
+                    self.terminals.remove(&id);
                     cx.notify();
                 }
             }
@@ -111,6 +124,7 @@ impl NexusView {
         match self.workspace.open_session(profile_id, OPEN_GRID) {
             Ok(session) => {
                 self.tabs.open_at(pane, at, Tab { session, profile_id: profile_id.to_string(), title });
+                self.focus_pending = true;
                 cx.notify();
                 Some(session)
             }
@@ -141,6 +155,7 @@ impl NexusView {
         if let Some((pane, index)) = self.tabs.position(session)
             && let Some(tab) = self.tabs.close(pane, index)
         {
+            self.terminals.remove(&tab.session);
             self.workspace.close_session(tab.session);
             cx.notify();
         }
@@ -163,6 +178,7 @@ impl NexusView {
     pub fn close_others(&mut self, session: SessionId, cx: &mut Context<Self>) {
         if let Some((pane, index)) = self.tabs.position(session) {
             for tab in self.tabs.close_others(pane, index) {
+                self.terminals.remove(&tab.session);
                 self.workspace.close_session(tab.session);
             }
             cx.notify();
@@ -172,6 +188,7 @@ impl NexusView {
     /// `_closeAllTabs`.
     pub fn close_all(&mut self, cx: &mut Context<Self>) {
         for tab in self.tabs.close_all() {
+            self.terminals.remove(&tab.session);
             self.workspace.close_session(tab.session);
         }
         cx.notify();
@@ -208,22 +225,78 @@ impl NexusView {
 
     pub fn next_tab(&mut self, cx: &mut Context<Self>) {
         self.tabs.next();
+        self.focus_pending = true;
         cx.notify();
     }
 
     pub fn prev_tab(&mut self, cx: &mut Context<Self>) {
         self.tabs.prev();
+        self.focus_pending = true;
         cx.notify();
     }
 
     pub fn select_number(&mut self, n: usize, cx: &mut Context<Self>) {
         self.tabs.select_number(n);
+        self.focus_pending = true;
         cx.notify();
     }
 
-    /// Alt+H (`_focusActiveTerminal`).
+    /// The tab its pane shows, if any.
+    fn shown(&self, pane: Pane) -> Option<SessionId> {
+        let tabs = self.tabs.tabs(pane);
+        if tabs.is_empty() {
+            return None;
+        }
+        Some(tabs[self.tabs.active(pane).unwrap_or(0).min(tabs.len() - 1)].session)
+    }
+
+    /// The terminal of the focused pane's shown tab.
+    pub fn active_terminal(&self) -> Option<&Entity<TerminalView>> {
+        let session = self.shown(self.tabs.effective_pane()).or_else(|| self.shown(Pane::Right))?;
+        self.terminals.get(&session)
+    }
+
+    #[cfg(test)]
+    pub fn terminal(&self, session: SessionId) -> Option<&Entity<TerminalView>> {
+        self.terminals.get(&session)
+    }
+
+    /// Alt+H (`_focusActiveTerminal`): the active tab's terminal.
     pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        match self.active_terminal() {
+            Some(t) => {
+                let handle = t.read(cx).focus_handle().clone();
+                window.focus(&handle, cx);
+            }
+            None => {
+                // Not rendered yet: focus it when it is.
+                self.focus_pending = true;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Makes the shown tabs' terminals, marks only them foreground and
+    /// hands focus to the active one when asked.
+    fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<SessionId> = [Pane::Left, Pane::Right].into_iter().filter_map(|p| self.shown(p)).collect();
+        for &session in &shown {
+            if !self.terminals.contains_key(&session) && self.workspace.terminal(session).is_some() {
+                let workspace = self.workspace.clone();
+                let view = cx.new(|cx| TerminalView::new(workspace, session, window, cx));
+                self.terminals.insert(session, view);
+            }
+        }
+        for (session, view) in &self.terminals {
+            let active = shown.contains(session);
+            view.update(cx, |v, _| v.set_active(active));
+        }
+        if self.focus_pending
+            && let Some(handle) = self.active_terminal().map(|t| t.read(cx).focus_handle().clone())
+        {
+            self.focus_pending = false;
+            window.focus(&handle, cx);
+        }
     }
 
     fn select(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -577,17 +650,10 @@ impl NexusView {
             };
             empty_pane_state(message, p).into_any_element()
         } else {
-            let tab = &tabs[self.tabs.active(pane).unwrap_or(0).min(tabs.len() - 1)];
-            // TODO(Task 19): the tab's TerminalView.
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.0))
-                .text_color(p.muted().hsla())
-                .child(format!("{}: the terminal view is not built yet.", tab.title))
-                .into_any_element()
+            match self.shown(pane).and_then(|s| self.terminals.get(&s)) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            }
         };
         div()
             .id(if pane == Pane::Right { "nexus-pane-right" } else { "nexus-pane-left" })
@@ -666,7 +732,8 @@ fn empty_state(p: &AppPalette) -> Div {
 }
 
 impl Render for NexusView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_terminals(window, cx);
         let theme = cx.global::<Theme>();
         let p = theme.palette();
         let t = theme.terminal_colors().background;
@@ -894,6 +961,83 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(modals(&root, cx), 0);
         assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        cleanup(&root, cx);
+    }
+
+    fn terminal(view: &Entity<NexusView>, id: SessionId, cx: &mut VisualTestContext) -> Entity<TerminalView> {
+        view.read_with(cx, |v, _| v.terminal(id).cloned()).expect("the tab has a terminal")
+    }
+
+    /// `ssh_tab_view_foreground_test.dart`: only the shown tab is foreground.
+    #[gpui::test]
+    fn only_the_shown_tab_is_a_foreground_terminal(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let b = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let active = |id, cx: &mut VisualTestContext| terminal(&view, id, cx).read_with(cx, |t, _| t.is_active());
+        assert!(!active(a, cx));
+        assert!(active(b, cx));
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.run_until_parked();
+        assert!(active(a, cx));
+        assert!(!active(b, cx));
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn alt_h_focuses_the_active_terminal(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
+        cx.simulate_keystrokes("alt-h");
+        cx.run_until_parked();
+        let t = terminal(&view, a, cx);
+        assert!(cx.update(|window, cx| t.read(cx).focus_handle().is_focused(window)));
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn the_terminal_resizes_its_session_to_the_grid(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let size = root.read_with(cx, |r, _| r.workspace().terminal(a).unwrap().size());
+        assert_ne!(size, OPEN_GRID, "the session takes the real grid");
+        cleanup(&root, cx);
+    }
+
+    /// `terminal_font_size_settings_test.dart`: the terminal follows the
+    /// font size setting, and a settings change resets the tab's zoom.
+    #[gpui::test]
+    fn terminal_font_size_follows_settings_and_zoom_is_per_tab(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, a, cx);
+        let size = |cx: &mut VisualTestContext| t.read_with(cx, |t, _| t.font_size());
+        assert_eq!(size(cx), 14.0);
+        cx.simulate_keystrokes("ctrl-shift-=");
+        assert_eq!(size(cx), 15.0);
+        cx.simulate_keystrokes("ctrl--");
+        cx.simulate_keystrokes("ctrl--");
+        assert_eq!(size(cx), 13.0);
+        // Ctrl+0 belongs to the global handler (focus sidebar): no reset.
+        cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(size(cx), 13.0);
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_terminal_font_size = 18.0).ok();
+        t.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(size(cx), 18.0);
         cleanup(&root, cx);
     }
 }

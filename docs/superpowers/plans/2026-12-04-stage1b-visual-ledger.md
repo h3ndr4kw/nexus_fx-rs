@@ -284,3 +284,32 @@ To check (open LOCAL a few times, then each Tab Style in settings.yaml
   `src/communication/clear_all/materialicons`,
   `src/device/splitscreen/materialiconsoutlined`,
   `src/action/delete_outline/materialiconsround` (24px.svg).
+
+## Task 19: Terminal view (to check)
+
+Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
+
+- Tab body is now the terminal (replaces the Task 18 placeholder line).
+- Padding 8 px on all sides (`EdgeInsets.fromLTRB(8, 8, 8, 8 + bottomInset)`,
+  inset 0 here), background = terminal theme background: to check.
+- Font: setting family with the Stage 1A fallback (Cascadia Mono, then
+  Consolas; "monospace" = Consolas). Dart shows `JetBrains Mono` by default;
+  this machine has only the JetBrainsMono NF variants, so we draw Cascadia
+  Mono. Face against the running Dart app (spec 9): to check.
+- Font size = setting, clamped 8-36; line height clamped 0.8-2.0; rows are
+  whole pixels (round(size x height)): to check.
+- Zoom (Dart: per tab, font size +/-1 pt, clamp 8-36, not a factor):
+  Ctrl+Shift+= / Ctrl+(numpad)+ in, Ctrl+- / Ctrl+Shift+- out,
+  Ctrl+Shift+wheel one step per wheel event. Plain Ctrl+= is NOT a zoom key
+  in Dart (goes to the program). Ctrl+0 focuses the sidebar (global handler
+  wins), so there is no reset key; the context-menu Reset Zoom is a later
+  task. Any settings change resets the tab's zoom to the setting
+  (`_onSettingsChanged`).
+- Scrollbar: 8 px thumb, radius 4, `inputBorder` at 0.8, right edge, shown
+  only while the terminal has focus (`thumbVisibility: _isFocused`), min
+  thumb 18 px. Not draggable yet: to check.
+- Wheel: 20 px per wheel line (Flutter Windows), turned into whole rows by
+  row height (3-line notch at 18 px rows = 3 rows): to check feel.
+- Cursor: block, filled when focused, 1 px outline when not (1A painter).
+- Split divider drag with htop running: remote keeps its size when the pane
+  is narrower than one cell (no resize sent): to check in the app.

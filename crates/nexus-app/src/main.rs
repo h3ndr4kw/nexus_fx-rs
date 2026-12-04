@@ -8,15 +8,9 @@ mod properties;
 mod sessions;
 mod shell;
 mod shortcuts;
+mod terminal;
 mod theme;
 mod widgets;
-
-// The Stage 1A terminal painter and key mapping. Unused until the terminal
-// view moves into the Nexus page (Task 19); kept compiling until then.
-#[allow(dead_code)]
-mod key_map;
-#[allow(dead_code)]
-mod terminal_element;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};

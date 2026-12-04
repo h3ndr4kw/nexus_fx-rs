@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, Rgba, SharedString, Size,
+    App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, Rgba, SharedString,
     StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, fill, outline, point, px,
     size,
 };
@@ -36,17 +36,6 @@ pub fn measure_cell(window: &mut Window, font_family: &str, font_size: f32, line
         .map(|s| s.width)
         .unwrap_or(px(font_size * 0.6));
     TerminalMetrics { cell_width, cell_height: row_height(font_size, line_height) }
-}
-
-/// Columns and rows that fit in `bounds` inside `padding` on every side;
-/// at least 1 x 1.
-pub fn grid_size(bounds: Size<Pixels>, padding: Pixels, metrics: &TerminalMetrics) -> (u16, u16) {
-    let fit = |avail: Pixels, cell: Pixels| -> u16 {
-        let avail = (f32::from(avail) - 2.0 * f32::from(padding)).max(0.0);
-        let cell = f32::from(cell).max(1.0);
-        ((avail / cell).floor() as u32).clamp(1, u16::MAX as u32) as u16
-    };
-    (fit(bounds.width, metrics.cell_width), fit(bounds.height, metrics.cell_height))
 }
 
 fn hsla(c: Rgb, alpha: f32) -> Hsla {
@@ -207,15 +196,7 @@ fn paint_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{px, size};
-
-    #[test]
-    fn grid_size_subtracts_padding_and_never_returns_zero() {
-        let m = TerminalMetrics { cell_width: px(8.0), cell_height: px(17.5) };
-        assert_eq!(grid_size(size(px(816.0), px(366.0)), px(8.0), &m), (100, 20));
-        assert_eq!(grid_size(size(px(0.0), px(0.0)), px(8.0), &m), (1, 1));
-        assert_eq!(grid_size(size(px(823.9), px(373.0)), px(8.0), &m), (100, 20), "partial cells are dropped");
-    }
+    use gpui::px;
 
     #[test]
     fn row_height_is_a_whole_number_of_pixels() {
