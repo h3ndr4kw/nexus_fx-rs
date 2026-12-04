@@ -1030,8 +1030,15 @@ mod tests {
         cx.simulate_keystrokes("ctrl--");
         cx.simulate_keystrokes("ctrl--");
         assert_eq!(size(cx), 13.0);
-        // Ctrl+0 belongs to the global handler (focus sidebar): no reset.
+        // Plain Ctrl+0 belongs to the global handler (focus sidebar).
         cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(size(cx), 13.0);
+        // Ctrl+Shift+0 does reach the terminal and resets (`_zoomReset`);
+        // Ctrl+0 moved focus to the sidebar, so take it back first.
+        cx.simulate_keystrokes("alt-h");
+        cx.simulate_keystrokes("ctrl-shift-0");
+        assert_eq!(size(cx), 14.0);
+        cx.simulate_keystrokes("ctrl--");
         assert_eq!(size(cx), 13.0);
         let store = root.read_with(cx, |r, _| r.workspace().settings());
         nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_terminal_font_size = 18.0).ok();

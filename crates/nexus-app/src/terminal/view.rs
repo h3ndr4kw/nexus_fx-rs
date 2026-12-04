@@ -13,7 +13,7 @@ use nexus_core::settings::TerminalFontFamily;
 use nexus_core::terminal::actor::TerminalHandle;
 use nexus_core::terminal::frame::Scrollbar;
 use nexus_core::terminal::input::Mods;
-use nexus_core::terminal::{GridPoint, TerminalColors};
+use nexus_core::terminal::{GridPoint, Scroll, TerminalColors};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
@@ -71,6 +71,8 @@ pub fn clamp_line_height(h: f64) -> f64 {
 pub enum KeyAction {
     ZoomIn,
     ZoomOut,
+    /// Back to the font size setting (`_zoomReset`).
+    ZoomReset,
     Paste,
     /// Taken by the view, never sent (`_handleKeyEvent` returns handled).
     Swallow,
@@ -78,8 +80,10 @@ pub enum KeyAction {
 }
 
 /// `_SshTabViewState._handleKeyEvent` minus copy, find, select-all and the
-/// session-stopped prompt (later tasks). Ctrl+0 never reaches here: the
-/// global handler takes it for the sidebar first.
+/// session-stopped prompt (later tasks). Plain Ctrl+0 never reaches here:
+/// the global handler takes it for the sidebar first (main_screen.dart
+/// 312-314 only when Shift and Alt are up), so Ctrl+Shift+0 and Ctrl+Alt+0
+/// reset the zoom.
 pub fn terminal_key_action(key: &str, mods: Mods) -> KeyAction {
     let ctrl = mods.ctrl || mods.meta;
     let (shift, alt) = (mods.shift, mods.alt);
@@ -97,7 +101,10 @@ pub fn terminal_key_action(key: &str, mods: Mods) -> KeyAction {
     if ctrl && shift && matches!(key, "c" | "space") {
         return KeyAction::Swallow;
     }
-    if (ctrl && key == "v") || (shift && !ctrl && !alt && key == "insert") {
+    if ctrl && matches!(key, "0" | ")") {
+        return KeyAction::ZoomReset;
+    }
+    if (ctrl && key == "v") || (shift && key == "insert") {
         return KeyAction::Paste;
     }
     // Zoom in: Ctrl+Shift+(= or +), Ctrl+(numpad)+. Zoom out: Ctrl(+Shift)+-.
@@ -128,6 +135,25 @@ pub fn scrollbar_thumb(sb: &Scrollbar, track: f32) -> Option<(f32, f32)> {
     let max_offset = (sb.total_rows - sb.viewport_rows) as f32;
     let top = (track - height) * (sb.offset as f32).min(max_offset) / max_offset;
     Some((top, height))
+}
+
+/// Scroll offset (rows from the top) after dragging the thumb `dy` px from
+/// where it was grabbed at `start_offset`.
+pub fn thumb_drag_offset(sb: &Scrollbar, track: f32, start_offset: usize, dy: f32) -> usize {
+    let Some((_, height)) = scrollbar_thumb(sb, track) else { return 0 };
+    let max_offset = sb.total_rows - sb.viewport_rows;
+    let travel = (track - height).max(1.0);
+    let next = start_offset as f32 + dy * max_offset as f32 / travel;
+    (next.round().max(0.0) as usize).min(max_offset)
+}
+
+/// Rows a click on the track at `y` scrolls: Flutter's
+/// `handleTrackTapDown` pages towards the click by
+/// `ScrollIncrementType.page` (0.8 of the viewport). Negative is up.
+pub fn track_click_rows(sb: &Scrollbar, track: f32, y: f32) -> i32 {
+    let Some((top, _)) = scrollbar_thumb(sb, track) else { return 0 };
+    let page = ((sb.viewport_rows as f32 * 0.8).trunc() as i32).max(1);
+    if y > top { page } else { -page }
 }
 
 /// The font family for the terminal setting, falling back to a monospace
@@ -172,6 +198,8 @@ pub struct TerminalView {
     grid: Rc<Cell<Option<(u16, u16)>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     wheel_rest: f32,
+    /// Thumb drag in progress: pointer y where it started and the offset then.
+    drag: Option<(f32, usize)>,
     active: bool,
     _events: Task<()>,
 }
@@ -222,6 +250,7 @@ impl TerminalView {
             grid: Rc::new(Cell::new(None)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             wheel_rest: 0.0,
+            drag: None,
             active: true,
             _events: task,
         }
@@ -258,6 +287,46 @@ impl TerminalView {
         }
     }
 
+    pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        let next = clamp_font_size(self.settings.size);
+        if next != self.font_size {
+            self.font_size = next;
+            cx.notify();
+        }
+    }
+
+    fn track_height(&self) -> f32 {
+        f32::from(self.bounds.get().size.height)
+    }
+
+    /// Mouse down on the scrollbar track: grab the thumb or page.
+    fn on_track_down(&mut self, e: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        let sb = self.terminal.frame().scrollbar;
+        let track = self.track_height();
+        let y = f32::from(e.position.y - self.bounds.get().origin.y);
+        let Some((top, height)) = scrollbar_thumb(&sb, track) else { return };
+        if (top..=top + height).contains(&y) {
+            self.drag = Some((f32::from(e.position.y), sb.offset));
+        } else {
+            self.terminal.scroll(Scroll::Lines(track_click_rows(&sb, track, y)));
+            window.refresh();
+        }
+    }
+
+    fn on_drag_move(&mut self, e: &gpui::MouseMoveEvent, window: &mut Window) {
+        let Some((start_y, start_offset)) = self.drag else { return };
+        if e.pressed_button != Some(gpui::MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let sb = self.terminal.frame().scrollbar;
+        let row = thumb_drag_offset(&sb, self.track_height(), start_offset, f32::from(e.position.y) - start_y);
+        self.terminal.scroll(Scroll::ToRow(row));
+        window.refresh();
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = &k.modifiers;
@@ -265,6 +334,7 @@ impl TerminalView {
         match terminal_key_action(&k.key, mods) {
             KeyAction::ZoomIn => self.zoom(1, cx),
             KeyAction::ZoomOut => self.zoom(-1, cx),
+            KeyAction::ZoomReset => self.reset_zoom(cx),
             KeyAction::Swallow => {}
             KeyAction::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -374,7 +444,7 @@ impl Render for TerminalView {
                         next.0,
                         next.1,
                         f32::from(metrics.cell_width).round() as u32,
-                        f32::from(metrics.cell_height) as u32,
+                        f32::from(metrics.cell_height).round() as u32,
                     );
                 }
             },
@@ -393,6 +463,8 @@ impl Render for TerminalView {
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key(e, cx)))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| this.on_scroll(e, window, cx)))
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, _| this.on_drag_move(e, window)))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .child(sizer)
             .child(div().size_full().p(px(PADDING)).child(terminal_element(
                 frame,
@@ -403,16 +475,26 @@ impl Render for TerminalView {
                 px(self.font_size as f32),
             )))
             // `thumbVisibility: _isFocused`.
+            // `interactive: true`: the track takes drags and page clicks.
             .when_some(thumb.filter(|_| focused), |d, (top, height)| {
                 d.child(
                     div()
+                        .id(("terminal-scrollbar", self.id.0))
                         .absolute()
                         .right_0()
-                        .top(px(top))
+                        .top_0()
+                        .bottom_0()
                         .w(px(SCROLLBAR_WIDTH))
-                        .h(px(height))
-                        .rounded(px(SCROLLBAR_RADIUS))
-                        .bg(thumb_color),
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, e, window, cx| this.on_track_down(e, window, cx)))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(top))
+                                .w(px(SCROLLBAR_WIDTH))
+                                .h(px(height))
+                                .rounded(px(SCROLLBAR_RADIUS))
+                                .bg(thumb_color),
+                        ),
                 )
             })
     }
@@ -473,6 +555,13 @@ mod tests {
         assert_eq!(terminal_key_action("-", mods(true, true, false)), KeyAction::ZoomOut);
         assert_eq!(terminal_key_action("v", mods(true, false, false)), KeyAction::Paste);
         assert_eq!(terminal_key_action("insert", mods(false, true, false)), KeyAction::Paste);
+        // Shift+Insert pastes whatever Ctrl and Alt are doing.
+        assert_eq!(terminal_key_action("insert", mods(true, true, false)), KeyAction::Paste);
+        assert_eq!(terminal_key_action("insert", mods(false, true, true)), KeyAction::Paste);
+        // Ctrl+Shift+0 / Ctrl+Alt+0 reset (plain Ctrl+0 is taken globally).
+        assert_eq!(terminal_key_action("0", mods(true, true, false)), KeyAction::ZoomReset);
+        assert_eq!(terminal_key_action(")", mods(true, true, false)), KeyAction::ZoomReset);
+        assert_eq!(terminal_key_action("0", mods(true, false, true)), KeyAction::ZoomReset);
         for (k, m) in [
             ("tab", mods(true, false, false)),
             ("w", mods(true, false, false)),
@@ -505,6 +594,27 @@ mod tests {
         assert_eq!(scrollbar_thumb(&sb(100, 25, 0), 400.0), Some((0.0, 100.0)));
         // Very long scrollback: the thumb keeps its minimum length.
         assert_eq!(scrollbar_thumb(&sb(100_000, 20, 0), 400.0).unwrap().1, 18.0);
+    }
+
+    #[test]
+    fn thumb_drag_maps_to_the_offset() {
+        let sb = Scrollbar { total_rows: 100, viewport_rows: 25, offset: 0 };
+        // Track 400, thumb 100: 300 px of travel for 75 rows.
+        assert_eq!(thumb_drag_offset(&sb, 400.0, 0, 150.0), 38);
+        assert_eq!(thumb_drag_offset(&sb, 400.0, 0, 300.0), 75);
+        assert_eq!(thumb_drag_offset(&sb, 400.0, 0, 9999.0), 75, "clamped at the bottom");
+        assert_eq!(thumb_drag_offset(&sb, 400.0, 40, -9999.0), 0, "clamped at the top");
+        assert_eq!(thumb_drag_offset(&sb, 400.0, 40, 4.0), 41);
+    }
+
+    #[test]
+    fn track_clicks_page_towards_the_click() {
+        let sb = Scrollbar { total_rows: 100, viewport_rows: 25, offset: 0 };
+        // Thumb at 0..100; 0.8 x 25 rows = 20.
+        assert_eq!(track_click_rows(&sb, 400.0, 300.0), 20);
+        let sb = Scrollbar { offset: 75, ..sb };
+        assert_eq!(track_click_rows(&sb, 400.0, 50.0), -20);
+        assert_eq!(track_click_rows(&Scrollbar { total_rows: 10, viewport_rows: 10, offset: 0 }, 400.0, 50.0), 0);
     }
 
     #[test]

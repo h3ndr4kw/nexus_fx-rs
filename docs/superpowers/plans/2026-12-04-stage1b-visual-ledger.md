@@ -301,13 +301,13 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
 - Zoom (Dart: per tab, font size +/-1 pt, clamp 8-36, not a factor):
   Ctrl+Shift+= / Ctrl+(numpad)+ in, Ctrl+- / Ctrl+Shift+- out,
   Ctrl+Shift+wheel one step per wheel event. Plain Ctrl+= is NOT a zoom key
-  in Dart (goes to the program). Ctrl+0 focuses the sidebar (global handler
-  wins), so there is no reset key; the context-menu Reset Zoom is a later
-  task. Any settings change resets the tab's zoom to the setting
+  in Dart (goes to the program). plain Ctrl+0 focuses the sidebar (global handler
+  wins); Ctrl+Shift+0 and Ctrl+Alt+0 reset to the setting. Any settings change resets the tab's zoom to the setting
   (`_onSettingsChanged`).
 - Scrollbar: 8 px thumb, radius 4, `inputBorder` at 0.8, right edge, shown
   only while the terminal has focus (`thumbVisibility: _isFocused`), min
-  thumb 18 px. Not draggable yet: to check.
+  thumb 18 px. Thumb drags; a track click pages 0.8 of the viewport towards
+  the click (Flutter `handleTrackTapDown`, no 100 ms animation): to check.
 - Wheel: 20 px per wheel line (Flutter Windows), turned into whole rows by
   row height (3-line notch at 18 px rows = 3 rows): to check feel.
 - Cursor: block, filled when focused, 1 px outline when not (1A painter).
