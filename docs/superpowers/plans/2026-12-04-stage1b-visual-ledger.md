@@ -175,10 +175,9 @@ of this has been seen on screen: all "to check" once reachable.
   muted, items 12 px with 14 px icons (`cable`, `lock_outline`, `alt_route`,
   `palette_outlined`, `description_outlined`), Authentication and Tunneling
   indented 16, selected primary 0.15 fill and 0.4 border: to check.
-- Action column 115 wide: OK (filled accent), Connect (accent outline),
-  Cancel (subtle outline), 34 px high, radius 4, 12 px: to check. Connect
-  saves and emits `SessionsEvent::Connect`; nothing opens a tab until Task 18
-  and the Sessions dialog stays open.
+- Action column 115 wide: OK (filled accent) and Cancel (subtle outline),
+  34 px high, radius 4, 12 px: to check. Dart's Connect button (accent
+  outline, between them) is hidden until Task 18.
 - Pages for an SSH session and for a local one (Authentication and
   Tunneling show the centred "not applicable" text for local): labels 110
   wide (Tunneling 130), 12 px fields with 10 x 8 padding and a 1.5 px
@@ -200,5 +199,5 @@ of this has been seen on screen: all "to check" once reachable.
   the dialog open with the toast `Cannot save the session: ...`.
 - Folder Properties (Properties on a folder): the folder `AlertDialog` with
   `Folder Properties`, `Folder Name`, `Description`, Cancel / Save.
-- The eight new icons were written from the Material Icons path data, not
-  copied from a package: to check they draw correctly.
+- The eight new icons are byte copies of google/material-design-icons
+  `src/<category>/<name>/materialicons[outlined]/24px.svg`.

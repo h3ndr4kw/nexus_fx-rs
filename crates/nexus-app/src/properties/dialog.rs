@@ -730,14 +730,17 @@ impl PropertiesDialog {
                     .hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(false, window, cx))),
             )
-            .child(
+            // TODO(Task 18): show Connect (Dart's accent-outline button
+            // between OK and Cancel) once it opens a tab; `save(true, ..)`
+            // already saves and reports `connect`.
+            .when(false, |d| d.child(
                 button("properties-connect", "Connect")
                     .border_1()
                     .border_color(primary.hsla())
                     .text_color(primary.hsla())
                     .hover(move |s| s.bg(primary.with_alpha(0.08).hsla()))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(true, window, cx))),
-            )
+            ))
             .child(
                 button("properties-cancel", "Cancel")
                     .border_1()
@@ -947,6 +950,7 @@ mod tests {
             }
         }
         assert!(cx.debug_bounds("properties-ok").is_some());
+        assert!(cx.debug_bounds("properties-connect").is_none(), "Connect is hidden until Task 18");
     }
 
     #[gpui::test]

@@ -226,7 +226,9 @@ impl RenderOnce for DialogButton {
         let enabled = self.enabled;
         let click = self.on_click.clone();
         let key = self.on_click;
+        let selector = self.id.to_string();
         div()
+            .debug_selector(|| selector)
             .id(self.id)
             .track_focus(&handle)
             .h(px(40.0))

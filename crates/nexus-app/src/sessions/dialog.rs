@@ -447,6 +447,8 @@ impl SessionsDialog {
                         if let Err(e) = result {
                             toast(format!("Cannot save the folder: {e}"), ToastKind::Error, 4, window, cx);
                         }
+                        let sessions = d.sessions.clone();
+                        d.list.refresh(&lock(&sessions));
                         cx.notify();
                     });
                 });
@@ -1393,5 +1395,26 @@ mod view_tests {
         cx.simulate_click(button, gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(modal_count(&root, cx), 2);
+    }
+
+    #[gpui::test]
+    fn folder_properties_saves_and_keeps_a_selection(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let folder = lock(&sessions).create_folder(None, "Lab", "").unwrap();
+        open_sessions(&root, cx);
+        // Folders sort first: the new folder is the selected first row.
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "Folder Properties is open");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Bench");
+        let save = cx.debug_bounds("new-folder-create").expect("Save").center();
+        cx.simulate_click(save, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert_eq!(lock(&sessions).folders().iter().find(|f| f.id == folder.id).unwrap().name, "Bench");
+        // The toolbar still acts on a selection after the refresh.
+        assert!(cx.debug_bounds("sessions-properties").is_some());
     }
 }
