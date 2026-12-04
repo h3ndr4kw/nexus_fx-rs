@@ -2,6 +2,7 @@
 
 mod assets;
 mod palette;
+mod properties;
 mod sessions;
 mod shell;
 mod shortcuts;
