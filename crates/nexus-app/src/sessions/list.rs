@@ -56,7 +56,8 @@ pub struct SessionList {
     folder: Option<String>,
     /// Trimmed and lowercased, as Dart stores it.
     query: String,
-    selected: Option<usize>,
+    /// The selected row by identity, as Dart keeps ids (`_selectedFolderId`..).
+    selected: Option<Row>,
     search_focused: bool,
 }
 
@@ -64,7 +65,7 @@ impl SessionList {
     /// At the root, first row selected (Dart's post-frame auto-selection).
     pub fn new(m: &SessionManager) -> SessionList {
         let mut l = SessionList::default();
-        l.selected = if l.rows(m).is_empty() { None } else { Some(0) };
+        l.selected = l.rows(m).into_iter().next();
         l
     }
 
@@ -76,8 +77,10 @@ impl SessionList {
         &self.query
     }
 
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
+    /// Index of the selected row in `rows` (None when it is not visible).
+    pub fn selected(&self, m: &SessionManager) -> Option<usize> {
+        let sel = self.selected.as_ref()?;
+        self.rows(m).iter().position(|r| r == sel)
     }
 
     pub fn search_focused(&self) -> bool {
@@ -89,12 +92,24 @@ impl SessionList {
     }
 
     pub fn selected_row(&self, m: &SessionManager) -> Option<Row> {
-        self.rows(m).get(self.selected?).cloned()
+        let sel = self.selected.as_ref()?;
+        self.rows(m).into_iter().find(|r| r == sel)
     }
 
-    /// The search text changed (`val.trim().toLowerCase()`).
-    pub fn set_search(&mut self, text: &str) {
+    /// The search text changed (`onChanged`): select row 0, or nothing when
+    /// there are no results.
+    pub fn set_search(&mut self, text: &str, m: &SessionManager) {
         self.query = text.trim().to_lowercase();
+        self.selected = self.rows(m).into_iter().next();
+    }
+
+    /// The search box's clear button (and Escape): empty the query, select
+    /// row 0 if there is one.
+    pub fn clear_search(&mut self, m: &SessionManager) {
+        self.query.clear();
+        if let Some(first) = self.rows(m).into_iter().next() {
+            self.selected = Some(first);
+        }
     }
 
     /// The `Up to ...` label of the `..` row.
@@ -138,29 +153,26 @@ impl SessionList {
     /// After the manager changed: keep the selection if it is valid, else
     /// select the first row (`_onManagerChanged`).
     pub fn refresh(&mut self, m: &SessionManager) {
-        let n = self.rows(m).len();
-        match self.selected {
-            Some(i) if i < n => {}
-            _ if n > 0 => self.selected = Some(0),
-            _ => self.selected = None,
+        if self.selected_row(m).is_none() {
+            self.selected = self.rows(m).into_iter().next();
         }
     }
 
     /// Select a row by identity (after create or paste), if it is visible.
     pub fn select_row(&mut self, row: &Row, m: &SessionManager) {
-        if let Some(i) = self.rows(m).iter().position(|r| r == row) {
-            self.selected = Some(i);
+        if self.rows(m).contains(row) {
+            self.selected = Some(row.clone());
         }
     }
 
     fn select_index(&mut self, index: usize, m: &SessionManager) -> ListCommand {
-        let n = self.rows(m).len();
-        if n == 0 {
+        let rows = self.rows(m);
+        if rows.is_empty() {
             self.selected = None;
             return ListCommand::None;
         }
-        let i = index.min(n - 1);
-        self.selected = Some(i);
+        let i = index.min(rows.len() - 1);
+        self.selected = Some(rows[i].clone());
         ListCommand::Select(i)
     }
 
@@ -169,7 +181,7 @@ impl SessionList {
         if n == 0 {
             return ListCommand::None;
         }
-        let next = match self.selected {
+        let next = match self.selected(m) {
             None if delta > 0 => 0,
             None => n - 1,
             Some(c) => (c as i64 + delta).clamp(0, n as i64 - 1) as usize,
@@ -194,7 +206,7 @@ impl SessionList {
                 })
             }
         };
-        self.selected = target;
+        self.selected = target.map(|i| rows[i].clone());
     }
 
     fn navigate_up(&mut self, m: &SessionManager) -> ListCommand {
@@ -229,19 +241,24 @@ impl SessionList {
         }
     }
 
-    /// One key press (down or repeat). `key` is the gpui key name.
-    pub fn key(&mut self, key: &str, mods: Mods, m: &SessionManager) -> ListCommand {
+    /// One key press; `repeat` is an auto-repeat of a held key. `key` is the
+    /// gpui key name.
+    pub fn key(&mut self, key: &str, mods: Mods, repeat: bool, m: &SessionManager) -> ListCommand {
         let ctrl = mods.ctrl || mods.meta;
         let (shift, alt) = (mods.shift, mods.alt);
         let plain = !ctrl && !shift && !alt;
+
+        // Dart acts on key repeats only for the cursor keys; everything else
+        // needs a KeyDownEvent.
+        if repeat && !matches!(key, "down" | "up" | "j" | "k" | "pagedown" | "pageup") {
+            return ListCommand::None;
+        }
 
         if self.search_focused {
             return match key {
                 "escape" => {
                     if !self.query.is_empty() {
-                        self.query.clear();
-                        self.selected = None;
-                        self.select_index(0, m);
+                        self.clear_search(m);
                     }
                     self.search_focused = false;
                     ListCommand::None
@@ -415,27 +432,27 @@ mod tests {
         );
         assert_eq!(l.selected_row(&m), Some(Row::Folder(fa.clone())));
         // l enters FolderA.
-        assert_eq!(l.key("l", none(), &m), ListCommand::Open(Row::Folder(fa.clone())));
+        assert_eq!(l.key("l", none(), false, &m), ListCommand::Open(Row::Folder(fa.clone())));
         assert_eq!(l.rows(&m), vec![Row::Parent, Row::Session("s_inside_a".into())]);
         // First content row auto-selected; Enter connects.
-        assert_eq!(l.key("enter", none(), &m), ListCommand::Connect("s_inside_a".into()));
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Connect("s_inside_a".into()));
         // h goes back; FolderA remembered.
-        assert_eq!(l.key("h", none(), &m), ListCommand::Up);
+        assert_eq!(l.key("h", none(), false, &m), ListCommand::Up);
         assert_eq!(l.selected_row(&m), Some(Row::Folder(fa.clone())));
         // j to LOCAL, Enter connects.
-        assert_eq!(l.key("j", none(), &m), ListCommand::Select(1));
+        assert_eq!(l.key("j", none(), false, &m), ListCommand::Select(1));
         assert_eq!(
-            l.key("enter", none(), &m),
+            l.key("enter", none(), false, &m),
             ListCommand::Connect("sess_local_default".into())
         );
         // k back to FolderA, Enter enters, Backspace leaves.
-        assert_eq!(l.key("k", none(), &m), ListCommand::Select(0));
-        l.key("enter", none(), &m);
+        assert_eq!(l.key("k", none(), false, &m), ListCommand::Select(0));
+        l.key("enter", none(), false, &m);
         assert_eq!(l.folder(), Some(fa.as_str()));
-        assert_eq!(l.key("backspace", none(), &m), ListCommand::Up);
+        assert_eq!(l.key("backspace", none(), false, &m), ListCommand::Up);
         assert_eq!(l.folder(), None);
         // Backspace at the root does nothing.
-        assert_eq!(l.key("backspace", none(), &m), ListCommand::None);
+        assert_eq!(l.key("backspace", none(), false, &m), ListCommand::None);
     }
 
     #[test]
@@ -443,10 +460,10 @@ mod tests {
         let (_d, mut m) = setup();
         let f = m.create_folder(None, "Empty", "").unwrap();
         let mut l = SessionList::new(&m);
-        l.key("l", none(), &m);
+        l.key("l", none(), false, &m);
         assert_eq!(l.folder(), Some(f.id.as_str()));
         assert_eq!(l.selected_row(&m), Some(Row::Parent));
-        assert_eq!(l.key("enter", none(), &m), ListCommand::Up);
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Up);
         assert_eq!(l.folder(), None);
     }
 
@@ -455,23 +472,23 @@ mod tests {
         let (_d, mut m) = setup();
         m.create_folder(None, "JavaDev", "").unwrap();
         let mut l = SessionList::new(&m);
-        assert_eq!(l.key("/", none(), &m), ListCommand::FocusSearch);
+        assert_eq!(l.key("/", none(), false, &m), ListCommand::FocusSearch);
         l.set_search_focused(true);
-        l.set_search("  JAVA ");
+        l.set_search("  JAVA ", &m);
         assert_eq!(l.query(), "java");
         assert_eq!(l.rows(&m).len(), 1);
         // j/k/l/h are text while the search box has focus.
         for k in ["j", "k", "l", "h", "backspace", "delete"] {
-            assert_eq!(l.key(k, none(), &m), ListCommand::None, "{k}");
+            assert_eq!(l.key(k, none(), false, &m), ListCommand::None, "{k}");
         }
         // Escape clears, unfocuses and selects the first row; no Close.
-        assert_eq!(l.key("escape", none(), &m), ListCommand::None);
+        assert_eq!(l.key("escape", none(), false, &m), ListCommand::None);
         assert!(!l.search_focused());
         assert_eq!(l.query(), "");
-        assert_eq!(l.selected(), Some(0));
+        assert_eq!(l.selected(&m), Some(0));
         assert_eq!(l.rows(&m).len(), 2);
         // Now Escape closes the dialog.
-        assert_eq!(l.key("escape", none(), &m), ListCommand::Close);
+        assert_eq!(l.key("escape", none(), false, &m), ListCommand::Close);
     }
 
     #[test]
@@ -479,10 +496,10 @@ mod tests {
         let (_d, m, _fa) = with_folder_a();
         let mut l = SessionList::new(&m);
         l.set_search_focused(true);
-        l.set_search("server");
-        l.key("down", none(), &m);
-        assert_eq!(l.key("enter", none(), &m), ListCommand::Connect("s_inside_a".into()));
-        assert_eq!(l.key("enter", ctrl(), &m), ListCommand::None);
+        l.set_search("server", &m);
+        l.key("down", none(), false, &m);
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Connect("s_inside_a".into()));
+        assert_eq!(l.key("enter", ctrl(), false, &m), ListCommand::None);
     }
 
     #[test]
@@ -490,8 +507,8 @@ mod tests {
         let (_d, m, fa) = with_folder_a();
         let mut l = SessionList::new(&m);
         l.set_search_focused(true);
-        l.set_search("foldera");
-        assert_eq!(l.key("enter", none(), &m), ListCommand::Open(Row::Folder(fa.clone())));
+        l.set_search("foldera", &m);
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Open(Row::Folder(fa.clone())));
         assert_eq!(l.query(), "");
         assert!(!l.search_focused());
         assert_eq!(l.folder(), Some(fa.as_str()));
@@ -501,14 +518,14 @@ mod tests {
     fn search_ignores_case_and_spans_folders() {
         let (_d, m, fa) = with_folder_a();
         let mut l = SessionList::new(&m);
-        l.set_search("SERVERINFOLDER");
+        l.set_search("SERVERINFOLDER", &m);
         assert_eq!(l.rows(&m), vec![Row::Session("s_inside_a".into())]);
-        l.set_search("10.0.0");
+        l.set_search("10.0.0", &m);
         assert_eq!(l.rows(&m), vec![Row::Session("s_inside_a".into())]);
         // The folder by name, and the session whose name contains it.
-        l.set_search("foldera");
+        l.set_search("foldera", &m);
         assert_eq!(l.rows(&m), vec![Row::Folder(fa), Row::Session("s_inside_a".into())]);
-        l.set_search("   ");
+        l.set_search("   ", &m);
         assert_eq!(l.rows(&m).len(), 2);
     }
 
@@ -517,11 +534,11 @@ mod tests {
         let (_d, m, _fa) = with_folder_a();
         let mut l = SessionList::new(&m);
         assert!(!l.rows(&m).contains(&Row::Parent));
-        l.key("l", none(), &m);
+        l.key("l", none(), false, &m);
         assert_eq!(l.rows(&m)[0], Row::Parent);
         assert_eq!(l.parent_name(&m), "All Sessions (Root)");
         // Not while searching, even inside a folder.
-        l.set_search("server");
+        l.set_search("server", &m);
         assert!(!l.rows(&m).contains(&Row::Parent));
     }
 
@@ -534,14 +551,14 @@ mod tests {
         }
         // 16 rows (LOCAL + 15).
         let mut l = SessionList::new(&m);
-        assert_eq!(l.key("up", none(), &m), ListCommand::Select(0));
-        assert_eq!(l.key("pagedown", none(), &m), ListCommand::Select(10));
-        assert_eq!(l.key("pagedown", none(), &m), ListCommand::Select(15));
-        assert_eq!(l.key("pageup", none(), &m), ListCommand::Select(5));
-        assert_eq!(l.key("home", none(), &m), ListCommand::Select(0));
-        assert_eq!(l.key("end", none(), &m), ListCommand::Select(15));
-        assert_eq!(l.key("down", none(), &m), ListCommand::Select(15));
-        assert_eq!(l.key("j", ctrl(), &m), ListCommand::None);
+        assert_eq!(l.key("up", none(), false, &m), ListCommand::Select(0));
+        assert_eq!(l.key("pagedown", none(), false, &m), ListCommand::Select(10));
+        assert_eq!(l.key("pagedown", none(), false, &m), ListCommand::Select(15));
+        assert_eq!(l.key("pageup", none(), false, &m), ListCommand::Select(5));
+        assert_eq!(l.key("home", none(), false, &m), ListCommand::Select(0));
+        assert_eq!(l.key("end", none(), false, &m), ListCommand::Select(15));
+        assert_eq!(l.key("down", none(), false, &m), ListCommand::Select(15));
+        assert_eq!(l.key("j", ctrl(), false, &m), ListCommand::None);
     }
 
     #[test]
@@ -552,21 +569,21 @@ mod tests {
         let cs = Mods { ctrl: true, shift: true, ..Mods::default() };
         let alt = Mods { alt: true, ..Mods::default() };
         let meta = Mods { meta: true, ..Mods::default() };
-        assert_eq!(l.key("n", ctrl(), &m), ListCommand::NewSession);
-        assert_eq!(l.key("n", meta, &m), ListCommand::NewSession);
-        assert_eq!(l.key("n", cs, &m), ListCommand::NewFolder);
-        assert_eq!(l.key("n", none(), &m), ListCommand::None);
-        assert_eq!(l.key("d", ctrl(), &m), ListCommand::Duplicate);
-        assert_eq!(l.key("d", cs, &m), ListCommand::None);
-        assert_eq!(l.key("c", ctrl(), &m), ListCommand::Copy);
-        assert_eq!(l.key("x", ctrl(), &m), ListCommand::Cut);
-        assert_eq!(l.key("v", ctrl(), &m), ListCommand::Paste);
-        assert_eq!(l.key("delete", none(), &m), ListCommand::Delete);
-        assert_eq!(l.key("delete", shift, &m), ListCommand::None);
-        assert_eq!(l.key("enter", alt, &m), ListCommand::Properties);
-        assert_eq!(l.key("f", ctrl(), &m), ListCommand::FocusSearch);
-        assert_eq!(l.key("/", none(), &m), ListCommand::FocusSearch);
-        assert_eq!(l.key("/", ctrl(), &m), ListCommand::None);
+        assert_eq!(l.key("n", ctrl(), false, &m), ListCommand::NewSession);
+        assert_eq!(l.key("n", meta, false, &m), ListCommand::NewSession);
+        assert_eq!(l.key("n", cs, false, &m), ListCommand::NewFolder);
+        assert_eq!(l.key("n", none(), false, &m), ListCommand::None);
+        assert_eq!(l.key("d", ctrl(), false, &m), ListCommand::Duplicate);
+        assert_eq!(l.key("d", cs, false, &m), ListCommand::None);
+        assert_eq!(l.key("c", ctrl(), false, &m), ListCommand::Copy);
+        assert_eq!(l.key("x", ctrl(), false, &m), ListCommand::Cut);
+        assert_eq!(l.key("v", ctrl(), false, &m), ListCommand::Paste);
+        assert_eq!(l.key("delete", none(), false, &m), ListCommand::Delete);
+        assert_eq!(l.key("delete", shift, false, &m), ListCommand::None);
+        assert_eq!(l.key("enter", alt, false, &m), ListCommand::Properties);
+        assert_eq!(l.key("f", ctrl(), false, &m), ListCommand::FocusSearch);
+        assert_eq!(l.key("/", none(), false, &m), ListCommand::FocusSearch);
+        assert_eq!(l.key("/", ctrl(), false, &m), ListCommand::None);
     }
 
     #[test]
@@ -607,6 +624,63 @@ mod tests {
         assert_eq!(fv[..7], ["Prod", "-", "-", "-", "-", "-", "all prod"]);
         assert_eq!(column_values(&Row::Parent, &m)[0], "..");
         assert_eq!(COLUMNS[2], "User Name");
+    }
+
+    #[test]
+    fn typing_in_search_selects_row_zero_or_nothing() {
+        let (_d, mut m) = setup();
+        for i in 0..5 {
+            m.create_session(ssh(&format!("s{i}"), None, &format!("Srv{i}"), "h")).unwrap();
+        }
+        let mut l = SessionList::new(&m);
+        l.key("j", none(), false, &m);
+        l.key("j", none(), false, &m);
+        l.key("j", none(), false, &m);
+        assert_eq!(l.selected(&m), Some(3));
+        m.create_session(ssh("x", None, "Srv10", "h")).unwrap();
+        l.set_search("srv1", &m);
+        assert_eq!(l.rows(&m).len(), 2);
+        assert_eq!(l.selected(&m), Some(0));
+        l.set_search("nomatch", &m);
+        assert_eq!(l.selected(&m), None);
+        assert_eq!(l.selected_row(&m), None);
+        l.clear_search(&m);
+        assert_eq!(l.selected(&m), Some(0));
+    }
+
+    #[test]
+    fn refresh_keeps_the_selected_row_by_identity() {
+        let (_d, mut m) = setup();
+        for i in 0..4 {
+            m.create_session(ssh(&format!("s{i}"), None, &format!("Srv{i}"), "h")).unwrap();
+        }
+        let mut l = SessionList::new(&m);
+        l.select_row(&Row::Session("s2".into()), &m);
+        let before = l.selected(&m).unwrap();
+        m.delete_session("s0").unwrap();
+        l.refresh(&m);
+        assert_eq!(l.selected_row(&m), Some(Row::Session("s2".into())));
+        assert_eq!(l.selected(&m), Some(before - 1));
+        m.delete_session("s2").unwrap();
+        l.refresh(&m);
+        assert_eq!(l.selected(&m), Some(0));
+    }
+
+    #[test]
+    fn key_repeats_only_move_the_cursor() {
+        let (_d, m, _fa) = with_folder_a();
+        let mut l = SessionList::new(&m);
+        assert_eq!(l.key("enter", none(), true, &m), ListCommand::None);
+        assert_eq!(l.key("escape", none(), true, &m), ListCommand::None);
+        assert_eq!(l.key("delete", none(), true, &m), ListCommand::None);
+        assert_eq!(l.key("n", ctrl(), true, &m), ListCommand::None);
+        assert_eq!(l.key("/", none(), true, &m), ListCommand::None);
+        assert_eq!(l.key("home", none(), true, &m), ListCommand::None);
+        assert_eq!(l.key("down", none(), true, &m), ListCommand::Select(1));
+        assert_eq!(l.key("k", none(), true, &m), ListCommand::Select(0));
+        l.set_search_focused(true);
+        assert_eq!(l.key("down", none(), true, &m), ListCommand::Select(1));
+        assert_eq!(l.key("enter", none(), true, &m), ListCommand::None);
     }
 
     #[test]
