@@ -854,6 +854,9 @@ async fn dropped_subscriber_is_removed() {
     drop(a);
     ws.send_bytes(&[id], b"echo after-drop-\"\"1\r");
     recv_until(&mut b, "after-drop-1").await;
+    let terminal = ws.terminal(id).unwrap();
+    // The log tap and b's tap remain; a's was removed on the first send.
+    eventually("a's tap removed", || terminal.output_tap_count() == 2).await;
     ws.send_bytes(&[id], b"echo after-drop-\"\"2\r");
     recv_until(&mut b, "after-drop-2").await;
     ws.close_session_and_flush(id).await;

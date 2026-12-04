@@ -490,8 +490,7 @@ impl Workspace {
         for id in ids {
             let Some(session) = self.inner.session(*id) else { continue };
             if let Some(conn) = lock(&session.connection).clone() {
-                conn.send(format!("{command}
-").into_bytes());
+                conn.send(command_bytes(command));
             }
             if let Some(logger) = &session.logger {
                 logger.write_command(command);
@@ -640,6 +639,11 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     true
 }
 
+/// The bytes for a command: the text and Enter (a carriage return).
+fn command_bytes(command: &str) -> Vec<u8> {
+    format!("{command}\r").into_bytes()
+}
+
 /// Decodes `chunk` after the bytes left in `carry`, keeping an incomplete
 /// trailing character for the next call. Invalid bytes become U+FFFD.
 fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
@@ -676,6 +680,11 @@ fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_sent_with_a_carriage_return_not_a_line_feed() {
+        assert_eq!(command_bytes("ls"), vec![b'l', b's', 13]);
+    }
 
     fn local_workspace() -> (tempfile::TempDir, Workspace) {
         let dir = tempfile::tempdir().unwrap();

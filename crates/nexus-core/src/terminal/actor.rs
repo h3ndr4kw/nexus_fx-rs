@@ -267,6 +267,11 @@ impl TerminalHandle {
         TapId(id)
     }
 
+    #[doc(hidden)]
+    pub fn output_tap_count(&self) -> usize {
+        self.shared.taps.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Removes a tap; a chunk already being delivered may still reach it.
     pub fn remove_output_tap(&self, id: TapId) {
         self.shared.taps.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != id.0);
