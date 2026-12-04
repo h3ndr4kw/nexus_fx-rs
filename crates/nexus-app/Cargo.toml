@@ -8,3 +8,7 @@ nexus-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 tokio.workspace = true
+gpui-component.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

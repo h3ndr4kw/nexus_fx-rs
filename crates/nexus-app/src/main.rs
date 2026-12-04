@@ -4,6 +4,7 @@
 
 mod key_map;
 mod terminal_element;
+mod theme;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
