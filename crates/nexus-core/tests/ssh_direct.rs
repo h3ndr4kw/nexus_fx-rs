@@ -469,6 +469,25 @@ async fn the_server_closing_reports_stopped_not_failed() {
 }
 
 #[tokio::test]
+async fn stopped_message_has_the_exit_status() {
+    let server = TestServer::start(ServerOptions::password("pw")).await;
+    let env = Env::new();
+    let mut s = start(
+        spec(endpoint("127.0.0.1", server.port, "alice", password("pw")), &env.home()),
+        env.verifier(trust_always()),
+    );
+    assert_eq!(outcome(&mut s).await, connected());
+    wait_for_text(&s, "READY").await;
+    server.exit_shell(3).await;
+    match next_status(&mut s).await {
+        ConnectionStatus::Stopped { message } => {
+            assert_eq!(message, "Process terminated with code 3");
+        }
+        other => panic!("expected Stopped, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn close_ends_the_connection() {
     let server = TestServer::start(ServerOptions::password("pw")).await;
     let env = Env::new();

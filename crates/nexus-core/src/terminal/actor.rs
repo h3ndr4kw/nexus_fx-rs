@@ -426,12 +426,14 @@ impl Worker {
             Msg::Key(key) => {
                 let bytes = self.engine.encode_key(&key);
                 self.send_out(bytes);
-                self.engine.scroll(Scroll::Bottom);
+                self.scroll_to_bottom_for_input();
+                return;
             }
             Msg::Paste(text) => {
                 let bytes = self.engine.encode_paste(&text);
                 self.send_out(bytes);
-                self.engine.scroll(Scroll::Bottom);
+                self.scroll_to_bottom_for_input();
+                return;
             }
             Msg::Mouse(event) => {
                 let bytes = self.engine.encode_mouse(&event);
@@ -478,6 +480,15 @@ impl Worker {
             }
         }
         self.dirty = true;
+    }
+
+    /// Typing jumps back to the bottom. Only a viewport that was elsewhere
+    /// changes the screen, so only then is a new frame due.
+    fn scroll_to_bottom_for_input(&mut self) {
+        if !self.engine.at_bottom() {
+            self.engine.scroll(Scroll::Bottom);
+            self.dirty = true;
+        }
     }
 
     /// Publishes a new frame when something changed and the terminal is
@@ -729,6 +740,50 @@ mod tests {
         settle(&h).await;
         assert_eq!(wakes.load(Ordering::SeqCst), 3, "showing a changed terminal publishes it");
         assert!(h.frame().lines[0].runs.iter().any(|r| r.text.contains("hidden-output")));
+    }
+
+    #[tokio::test]
+    async fn key_press_without_screen_change_publishes_no_frame() {
+        let (h, _rx) = spawn_terminal(cfg(40, 5));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        {
+            let wakes = wakes.clone();
+            h.on_frame(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        h.feed(b"prompt$ ".to_vec()).await;
+        settle(&h).await;
+        let _ = h.frame();
+        let before = wakes.load(Ordering::SeqCst);
+        h.key(key(Key::F(24), None));
+        settle(&h).await;
+        assert_eq!(wakes.load(Ordering::SeqCst), before, "an ignored key must not wake the UI");
+    }
+
+    #[tokio::test]
+    async fn key_press_while_scrolled_back_still_publishes_the_jump_to_bottom() {
+        let (h, _rx) = spawn_terminal(cfg(40, 3));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        {
+            let wakes = wakes.clone();
+            h.on_frame(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!("line {i}\r\n"));
+        }
+        h.feed(text.into_bytes()).await;
+        h.scroll(Scroll::Top);
+        settle(&h).await;
+        assert!(!h.frame().at_bottom);
+        let before = wakes.load(Ordering::SeqCst);
+        h.key(key(Key::F(24), None));
+        settle(&h).await;
+        assert!(wakes.load(Ordering::SeqCst) > before);
+        assert!(h.frame().at_bottom);
     }
 
     #[tokio::test]

@@ -54,6 +54,8 @@ pub trait TerminalEngine {
     fn mouse_reporting(&self) -> bool;
     /// Whether the alternate screen is active (cheaper than `frame`).
     fn alt_screen(&self) -> bool;
+    /// Whether the viewport shows the bottom of the scrollback.
+    fn at_bottom(&self) -> bool;
 }
 
 /// Creates a terminal. Call it on the thread that will use the engine: the

@@ -4,6 +4,7 @@ mod model;
 mod yaml;
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use model::{AppTheme, Settings, TabStyle, TerminalFontFamily, TerminalThemeMode};
 pub use yaml::{parse_settings, render_settings};
@@ -22,6 +23,8 @@ pub struct SettingsStore {
     path: PathBuf,
     settings: Settings,
     load_error: Option<String>,
+    /// Lets one `update_shared` at a time run from reading to committing.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SettingsStore {
@@ -36,7 +39,7 @@ impl SettingsStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
-        SettingsStore { path, settings, load_error }
+        SettingsStore { path, settings, load_error, gate: Arc::default() }
     }
 
     pub fn get(&self) -> &Settings {
@@ -63,6 +66,44 @@ impl SettingsStore {
         self.settings = next;
         Ok(())
     }
+
+    /// `update` for a store behind a mutex, for callers on the runtime: the
+    /// fsync happens on a blocking thread with the mutex released. The lock
+    /// is held only to read and to commit, and in-memory settings change
+    /// only after the write succeeded. Concurrent calls run one after the
+    /// other.
+    pub async fn update_shared(
+        store: &Arc<Mutex<SettingsStore>>,
+        change: impl FnOnce(&mut Settings) + Send,
+    ) -> Result<(), SettingsError> {
+        let gate = lock(store).gate.clone();
+        let _turn = gate.lock_owned().await;
+        let (path, next, text) = {
+            let this = lock(store);
+            if this.load_error.is_some() {
+                return Err(SettingsError::ReadOnly);
+            }
+            let mut next = this.settings.clone();
+            change(&mut next);
+            next.clamp();
+            let text = render_settings(&next);
+            (this.path.clone(), next, text)
+        };
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::fsio::write_atomic(&path, text.as_bytes())
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        lock(store).settings = next;
+        Ok(())
+    }
+}
+
+fn lock(store: &Mutex<SettingsStore>) -> MutexGuard<'_, SettingsStore> {
+    store.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -118,6 +159,42 @@ mod tests {
         assert!(text.contains("left_sidebar_width: 195\n"));
         assert!(text.starts_with("# Smart-E HE Application Settings\n"));
         assert_eq!(SettingsStore::load(path).get().left_sidebar_width, 195.0);
+    }
+
+    #[tokio::test]
+    async fn update_shared_writes_and_then_changes_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
+        SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 195.4).await.unwrap();
+        assert_eq!(store.lock().unwrap().get().left_sidebar_width, 195.4);
+        assert_eq!(SettingsStore::load(path).get().left_sidebar_width, 195.0);
+    }
+
+    #[tokio::test]
+    async fn update_shared_leaves_memory_alone_when_the_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        // The parent folder is a file, so the write cannot succeed.
+        let store = Arc::new(Mutex::new(SettingsStore::load(blocker.join("settings.yaml"))));
+        let before = store.lock().unwrap().get().clone();
+        let r = SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 195.0).await;
+        assert!(matches!(r, Err(SettingsError::Io(_))));
+        assert_eq!(store.lock().unwrap().get(), &before);
+    }
+
+    #[tokio::test]
+    async fn update_shared_refuses_a_store_that_failed_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        std::fs::write(&path, ":
+  - [").unwrap();
+        let store = Arc::new(Mutex::new(SettingsStore::load(path.clone())));
+        let r = SettingsStore::update_shared(&store, |s| s.show_nodes_tab = true).await;
+        assert!(matches!(r, Err(SettingsError::ReadOnly)));
+        assert_eq!(std::fs::read(&path).unwrap(), b":
+  - [");
     }
 
     #[test]

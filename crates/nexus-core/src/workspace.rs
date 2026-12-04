@@ -549,10 +549,16 @@ impl Workspace {
         let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
         let text = session.terminal.text(TextScope::ScreenAndScrollback).await;
         let path = saved_output_path(&self.inner.logs_dir(), &session.label, chrono::Local::now().naive_local());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, text)?;
+        let target = path.clone();
+        // The caller may not be on a Tokio runtime, so go through the workspace's own.
+        self.inner.runtime.spawn_blocking(move || -> std::io::Result<()> {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&target, text)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         Ok(path)
     }
 

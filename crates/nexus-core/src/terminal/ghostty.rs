@@ -482,4 +482,11 @@ impl TerminalEngine for GhosttyEngine {
     fn alt_screen(&self) -> bool {
         matches!(self.term.active_screen(), Ok(Screen::Alternate))
     }
+
+    fn at_bottom(&self) -> bool {
+        match self.term.scrollbar() {
+            Ok(sb) => sb.offset + sb.len >= sb.total,
+            Err(_) => true,
+        }
+    }
 }

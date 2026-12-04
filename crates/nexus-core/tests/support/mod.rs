@@ -186,6 +186,18 @@ impl TestServer {
             let _ = handle.close(id).await;
         }
     }
+
+    /// Ends the shell like a program that exited with `code`: EOF first,
+    /// then the exit status, then the close (the order OpenSSH uses).
+    pub async fn exit_shell(&self, code: u32) {
+        let shell = self.recorded.shell.lock().unwrap().as_ref().map(|(h, c)| (h.clone(), *c));
+        if let Some((handle, id)) = shell {
+            let _ = handle.eof(id).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = handle.exit_status_request(id, code).await;
+            let _ = handle.close(id).await;
+        }
+    }
 }
 
 struct Factory {

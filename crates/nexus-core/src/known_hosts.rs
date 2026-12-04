@@ -494,24 +494,31 @@ async fn settle(
         d = answer => d.unwrap_or(HostKeyDecision::Reject),
         _ = stop => return,
     };
-    let mut map = lock(&map);
-    match map.get(&key) {
-        Some(entry) if entry.request == request => {}
-        _ => return,
-    }
-    map.remove(&key);
-    let persist = match decision {
-        HostKeyDecision::Reject => {
-            let _ = tx.send(Some(false));
-            return;
+    // The identity check and the removal happen under the lock with no await
+    // in between, so a prompt withdrawn earlier never reaches the save.
+    let persist = {
+        let mut map = lock(&map);
+        match map.get(&key) {
+            Some(entry) if entry.request == request => {}
+            _ => return,
         }
-        HostKeyDecision::TrustAlways => true,
-        HostKeyDecision::TrustOnce => false,
+        map.remove(&key);
+        match decision {
+            HostKeyDecision::Reject => {
+                let _ = tx.send(Some(false));
+                return;
+            }
+            HostKeyDecision::TrustAlways => true,
+            HostKeyDecision::TrustOnce => false,
+        }
     };
-    // A failed save still leaves the key trusted in memory; the user
-    // decided to proceed.
+    // The save fsyncs, so it runs on a blocking thread. A failed save still
+    // leaves the key trusted in memory; the user decided to proceed.
     let Subject { host, port, key_type, fingerprint } = subject;
-    let _ = lock(&hosts).trust(&host, port, &key_type, &fingerprint, persist);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = lock(&hosts).trust(&host, port, &key_type, &fingerprint, persist);
+    })
+    .await;
     let _ = tx.send(Some(true));
 }
 
@@ -788,6 +795,37 @@ mod tests {
         let v = HostKeyVerifier::new(hosts, p.clone());
         assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
         assert_eq!(p.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn trust_does_not_block_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        // The test hook in `write_atomic` makes this file's write take 300 ms.
+        let path = dir.path().join(crate::fsio::SLOW_WRITE_FILE);
+        let p = Scripted::new(HostKeyDecision::TrustAlways, 0);
+        let v = HostKeyVerifier::new(shared(path.clone()), p);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticker = {
+            let ticks = ticks.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_millis(10));
+                loop {
+                    interval.tick().await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(v.verify("h", 22, ED, FP_A, None, None, never()).await);
+        let took = started.elapsed();
+        ticker.abort();
+        assert!(took >= Duration::from_millis(250), "the slow write did not happen");
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 10,
+            "the runtime stalled during the write: {} ticks in {took:?}",
+            ticks.load(Ordering::SeqCst)
+        );
+        assert_eq!(KnownHosts::load(path).check("h", 22, ED, FP_A), HostKeyStatus::Trusted);
     }
 
     #[tokio::test]

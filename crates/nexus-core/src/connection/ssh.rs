@@ -216,12 +216,22 @@ async fn say(io: &ConnectionIo, colour: u8, text: &str) {
 }
 
 /// The key pair for key auth, loaded (and decrypted) before anything is sent.
-fn load_key(auth: &SshAuth, home: &Path) -> Result<Option<Arc<PrivateKey>>, String> {
+///
+/// An encrypted key's key derivation is slow on purpose, so it runs on a
+/// blocking thread, not on the runtime.
+async fn load_key(auth: &SshAuth, home: &Path) -> Result<Option<Arc<PrivateKey>>, String> {
     match auth {
         SshAuth::Password(_) => Ok(None),
-        SshAuth::Key { path, passphrase, .. } => load_private_key(path, passphrase.as_deref(), home)
-            .map(|k| Some(Arc::new(k)))
-            .map_err(|e| e.0),
+        SshAuth::Key { path, passphrase, .. } => {
+            let (path, passphrase, home) = (path.clone(), passphrase.clone(), home.to_path_buf());
+            tokio::task::spawn_blocking(move || {
+                load_private_key(&path, passphrase.as_deref(), &home)
+                    .map(|k| Some(Arc::new(k)))
+                    .map_err(|e| e.0)
+            })
+            .await
+            .map_err(|e| format!("key loading failed: {e}"))?
+        }
     }
 }
 
@@ -247,12 +257,12 @@ async fn run(
     check: HostCheck,
     mut commands: UnboundedReceiver<ConnCommand>,
 ) {
-    let key = match load_key(&spec.target.auth, &spec.home) {
+    let key = match load_key(&spec.target.auth, &spec.home).await {
         Ok(k) => k,
         Err(message) => return fail(&io, message).await,
     };
     let jump_key = match &spec.jump {
-        Some(j) => match load_key(&j.auth, &spec.home) {
+        Some(j) => match load_key(&j.auth, &spec.home).await {
             Ok(k) => k,
             Err(message) => return fail(&io, format!("Jump host: {message}")).await,
         },
@@ -724,6 +734,18 @@ async fn authenticate(
     Ok(false)
 }
 
+/// How long after EOF the reader waits for the exit status and the close.
+const EXIT_STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// The text of `Stopped` for a shell that ended; the Dart app words the exit
+/// of a program as `Process terminated with code N`.
+fn stopped_message(exit_status: Option<u32>) -> String {
+    match exit_status {
+        Some(code) => format!("Process terminated with code {code}"),
+        None => "Connection closed".to_string(),
+    }
+}
+
 /// Reads and writes run apart: a write waits for the server's window and for
 /// the session task to take it, and the session task only does that while
 /// someone keeps draining incoming data. So the reader is its own task, and
@@ -748,18 +770,31 @@ async fn session_loop(
             terminal.feed(chunk).await;
         }
         let mut exit_status: Option<u32> = None;
+        let mut eof = false;
         let message = loop {
-            match reader.wait().await {
+            // After EOF the server still sends the exit status and then the
+            // close; wait for those, but not forever.
+            let next = if eof {
+                match tokio::time::timeout(EXIT_STATUS_WAIT, reader.wait()).await {
+                    Ok(msg) => msg,
+                    Err(_) => Some(ChannelMsg::Close),
+                }
+            } else {
+                reader.wait().await
+            };
+            match next {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                     terminal.feed(data.to_vec()).await;
                 }
-                Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
-                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
-                    break match exit_status {
-                        Some(code) => format!("Remote shell exited with status {code}"),
-                        None => "Connection closed".to_string(),
-                    };
+                Some(ChannelMsg::ExitStatus { exit_status: code }) => {
+                    exit_status = Some(code);
+                    // Nothing follows the status but the close.
+                    if eof {
+                        break stopped_message(exit_status);
+                    }
                 }
+                Some(ChannelMsg::Eof) => eof = true,
+                Some(ChannelMsg::Close) => break stopped_message(exit_status),
                 None => break "Connection lost".to_string(),
                 Some(_) => {}
             }

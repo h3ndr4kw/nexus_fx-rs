@@ -6,6 +6,11 @@ use std::path::Path;
 
 /// Writes `bytes` to `path` through a `<file name>.tmp` beside it, then renames
 /// over the target, so a crash never leaves a half-written file.
+/// Test hook: writing a file of this name takes 300 ms, so tests can tell
+/// whether the caller blocked a runtime thread meanwhile.
+#[cfg(test)]
+pub(crate) const SLOW_WRITE_FILE: &str = "slow_write_test.json";
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
@@ -14,6 +19,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
+    }
+    #[cfg(test)]
+    if name == SLOW_WRITE_FILE {
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
     let mut tmp_name = name.to_os_string();
     tmp_name.push(".tmp");
