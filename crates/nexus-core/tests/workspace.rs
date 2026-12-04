@@ -202,6 +202,36 @@ async fn a_failed_import_is_reported_leaves_no_root_and_is_retried_next_start() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retry_reloads_sessions_after_a_successful_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let env = Env::new();
+    let dart = env.paths.dart_data_root();
+    std::fs::create_dir_all(&dart).unwrap();
+    {
+        let mut m = SessionManager::load(dart.join("sessions.json"));
+        m.create_session(SessionProfile::new("sess_imported".into(), "Imported".into(), now())).unwrap();
+    }
+    // Held with no sharing: reading it fails, so the first import fails.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dart.join("sessions.json")).unwrap();
+
+    let ws = env.start();
+    assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)), "{:?}", ws.first_run_import());
+    let sessions = ws.sessions();
+    assert!(sessions.lock().unwrap().session("sess_imported").is_none());
+    assert!(matches!(ws.retry_first_run_import(), FirstRunImport::Failed(_)));
+    assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)));
+
+    drop(held);
+    let outcome = ws.retry_first_run_import();
+    assert!(matches!(outcome, FirstRunImport::CopiedFromDart(_)), "{outcome:?}");
+    assert!(matches!(ws.first_run_import(), FirstRunImport::CopiedFromDart(_)));
+    // The clone taken before the retry sees the imported data.
+    assert!(sessions.lock().unwrap().session("sess_imported").is_some());
+    assert!(env.paths.import_marker().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn follow_app_theme_falls_back_to_antigravity_dark_for_the_terminal_colours() {
     use nexus_core::settings::TerminalThemeMode;
     use nexus_core::terminal::builtin_colors;

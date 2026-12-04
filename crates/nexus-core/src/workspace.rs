@@ -97,7 +97,7 @@ struct Inner {
     settings: Arc<Mutex<SettingsStore>>,
     sessions: Arc<Mutex<SessionManager>>,
     known_hosts: Arc<Mutex<KnownHosts>>,
-    import: FirstRunImport,
+    import: Mutex<FirstRunImport>,
     verifier: Arc<HostKeyVerifier>,
     runtime: tokio::runtime::Handle,
     owned_runtime: Mutex<Option<tokio::runtime::Runtime>>,
@@ -218,7 +218,7 @@ impl Workspace {
                 settings,
                 sessions,
                 known_hosts,
-                import,
+                import: Mutex::new(import),
                 verifier,
                 runtime,
                 owned_runtime: Mutex::new(owned_runtime),
@@ -249,8 +249,27 @@ impl Workspace {
         self.inner.known_hosts.clone()
     }
 
-    pub fn first_run_import(&self) -> &FirstRunImport {
-        &self.inner.import
+    pub fn first_run_import(&self) -> FirstRunImport {
+        lock(&self.inner.import).clone()
+    }
+
+    /// Runs the first-run import again. When it no longer fails, settings,
+    /// sessions and known hosts are reloaded from disk into the existing
+    /// shared stores, so clones held elsewhere see the imported data.
+    pub fn retry_first_run_import(&self) -> FirstRunImport {
+        let inner = &self.inner;
+        let outcome = inner.paths.import_from_dart_if_first_run();
+        if matches!(outcome, FirstRunImport::AlreadyInitialised) {
+            // Nothing changed on disk; keep the current state and outcome.
+            return self.first_run_import();
+        }
+        if !matches!(outcome, FirstRunImport::Failed(_)) {
+            *lock(&inner.settings) = SettingsStore::load(inner.paths.settings_file());
+            *lock(&inner.sessions) = SessionManager::load(inner.paths.sessions_file());
+            *lock(&inner.known_hosts) = KnownHosts::load(inner.paths.known_hosts_file());
+        }
+        *lock(&inner.import) = outcome.clone();
+        outcome
     }
 
     /// Every receiver gets every event emitted after it was created.

@@ -9,7 +9,15 @@ pub struct AppPaths {
     documents: PathBuf,
 }
 
-#[derive(Debug)]
+/// Written last by the first-run import; the import is complete once it exists.
+pub const IMPORT_MARKER: &str = ".import-complete";
+
+const STAGING_PREFIX: &str = ".nexus_fx-rs.importing-";
+
+const DART_FILES: [&[&str]; 4] =
+    [&["sessions.json"], &["known_hosts.json"], &["snippets.json"], &["config", "settings.yaml"]];
+
+#[derive(Clone, Debug)]
 pub enum FirstRunImport {
     AlreadyInitialised,
     CopiedFromDart(Vec<PathBuf>),
@@ -46,6 +54,10 @@ impl AppPaths {
         self.home.join(".nexus_fx")
     }
 
+    pub fn import_marker(&self) -> PathBuf {
+        self.data_root().join(IMPORT_MARKER)
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.data_root().join("config").join("settings.yaml")
     }
@@ -74,11 +86,14 @@ impl AppPaths {
         self.default_logs_dir().join("app-rs.log")
     }
 
-    /// Runs only when the data root does not exist yet. Copies the Dart app's
-    /// data files (read-only on the Dart side) into a temporary sibling folder
-    /// and renames it to the data root only after every copy succeeded. On
-    /// any failure the temporary folder is removed and no root exists, so the
-    /// next start retries and `AlreadyInitialised` is never a half import.
+    /// Runs until the import marker exists in the data root. With no data
+    /// root, copies the Dart app's data files (read-only on the Dart side)
+    /// into a temporary sibling folder, writes the marker there and renames
+    /// it to the data root only after every copy succeeded. With a data root
+    /// but no marker (something wrote there first, or an older version
+    /// imported), copies only the files whose destination does not exist yet
+    /// and then writes the marker. An existing file is never overwritten. On
+    /// failure no marker exists, so the import can be retried.
     pub fn import_from_dart_if_first_run(&self) -> FirstRunImport {
         match self.import_inner() {
             Ok(outcome) => outcome,
@@ -88,17 +103,26 @@ impl AppPaths {
 
     fn import_inner(&self) -> std::io::Result<FirstRunImport> {
         let root = self.data_root();
-        if root.exists() {
+        if self.import_marker().exists() {
             return Ok(FirstRunImport::AlreadyInitialised);
         }
+        self.remove_stale_staging();
         let dart = self.dart_data_root();
+        if root.exists() {
+            let outcome = if dart.is_dir() {
+                self.copy_missing(&dart, &root, &root)?
+            } else {
+                FirstRunImport::NothingToCopy
+            };
+            crate::fsio::write_atomic(&self.import_marker(), b"")?;
+            return Ok(outcome);
+        }
         if !dart.is_dir() {
-            fs::create_dir_all(&root)?;
+            crate::fsio::write_atomic(&self.import_marker(), b"")?;
             return Ok(FirstRunImport::NothingToCopy);
         }
 
-        let staging = self.home.join(format!(".nexus_fx-rs.importing-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&staging);
+        let staging = self.home.join(format!("{STAGING_PREFIX}{}", std::process::id()));
         let result = self.copy_into(&dart, &staging, &root);
         if result.is_err() {
             let _ = fs::remove_dir_all(&staging);
@@ -106,28 +130,40 @@ impl AppPaths {
         result
     }
 
-    fn copy_into(&self, dart: &Path, staging: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
-        let relative: [&[&str]; 4] =
-            [&["sessions.json"], &["known_hosts.json"], &["snippets.json"], &["config", "settings.yaml"]];
-        fs::create_dir_all(staging)?;
+    /// Removes `.nexus_fx-rs.importing-*` folders left by killed runs (any pid).
+    fn remove_stale_staging(&self) {
+        let Ok(entries) = fs::read_dir(&self.home) else { return };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    /// Copies each Dart file whose destination under `dest` does not exist
+    /// yet; returns the copied paths as they will be named under `root`.
+    fn copy_missing(&self, dart: &Path, dest: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
         let mut copied = Vec::new();
-        for parts in relative {
+        for parts in DART_FILES {
             let from: PathBuf = parts.iter().fold(dart.to_path_buf(), |p, part| p.join(part));
-            // A source that exists but is not a readable file is an error,
-            // not something to skip.
-            if !from.exists() {
+            let to: PathBuf = parts.iter().fold(dest.to_path_buf(), |p, part| p.join(part));
+            // A destination that exists is never overwritten. A source that
+            // exists but is not a readable file is an error, not skipped.
+            if !from.exists() || to.exists() {
                 continue;
             }
-            let to: PathBuf = parts.iter().fold(staging.to_path_buf(), |p, part| p.join(part));
             crate::fsio::write_atomic(&to, &fs::read(&from)?)?;
             copied.push(parts.iter().fold(root.to_path_buf(), |p, part| p.join(part)));
         }
+        Ok(if copied.is_empty() { FirstRunImport::NothingToCopy } else { FirstRunImport::CopiedFromDart(copied) })
+    }
+
+    fn copy_into(&self, dart: &Path, staging: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
+        fs::create_dir_all(staging)?;
+        let outcome = self.copy_missing(dart, staging, root)?;
+        crate::fsio::write_atomic(&staging.join(IMPORT_MARKER), b"")?;
         fs::rename(staging, root)?;
-        if copied.is_empty() {
-            Ok(FirstRunImport::NothingToCopy)
-        } else {
-            Ok(FirstRunImport::CopiedFromDart(copied))
-        }
+        Ok(outcome)
     }
 }
 
@@ -195,6 +231,56 @@ mod tests {
             FirstRunImport::AlreadyInitialised
         ));
         assert_eq!(fs::read(p.sessions_file()).unwrap(), b"[1]");
+    }
+
+    fn temp_paths_with_dart(files: &[(&str, &str)]) -> (AppPaths, tempfile::TempDir) {
+        let (dir, p) = temp_paths();
+        fs::create_dir_all(p.dart_data_root()).unwrap();
+        for (name, text) in files {
+            fs::write(p.dart_data_root().join(name), text).unwrap();
+        }
+        (p, dir)
+    }
+
+    #[test]
+    fn a_write_after_a_failed_import_does_not_block_the_retry() {
+        let (paths, _t) = temp_paths_with_dart(&[("sessions.json", "{\"version\":1}")]);
+        crate::fsio::write_atomic(&paths.settings_file(), b"app_theme: nord\n").unwrap();
+        let outcome = paths.import_from_dart_if_first_run();
+        assert!(matches!(outcome, FirstRunImport::CopiedFromDart(ref v) if v.len() == 1), "{outcome:?}");
+        assert_eq!(fs::read_to_string(paths.settings_file()).unwrap(), "app_theme: nord\n");
+        assert_eq!(fs::read_to_string(paths.sessions_file()).unwrap(), "{\"version\":1}");
+        assert!(paths.import_marker().exists());
+    }
+
+    #[test]
+    fn a_completed_import_is_not_repeated() {
+        let (paths, _t) = temp_paths_with_dart(&[("sessions.json", "[1]")]);
+        assert!(matches!(paths.import_from_dart_if_first_run(), FirstRunImport::CopiedFromDart(_)));
+        assert!(paths.import_marker().exists());
+        fs::write(paths.dart_data_root().join("sessions.json"), "changed").unwrap();
+        fs::write(paths.dart_data_root().join("snippets.json"), "new").unwrap();
+        assert!(matches!(paths.import_from_dart_if_first_run(), FirstRunImport::AlreadyInitialised));
+        assert_eq!(fs::read_to_string(paths.sessions_file()).unwrap(), "[1]");
+        assert!(!paths.snippets_file().exists());
+    }
+
+    #[test]
+    fn stale_staging_folders_from_killed_runs_are_removed() {
+        let (paths, _t) = temp_paths_with_dart(&[("sessions.json", "[1]")]);
+        let stale = paths.home().join(".nexus_fx-rs.importing-999");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("junk"), "x").unwrap();
+        assert!(matches!(paths.import_from_dart_if_first_run(), FirstRunImport::CopiedFromDart(_)));
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn a_root_without_marker_and_without_dart_folder_gets_the_marker() {
+        let (_dir, p) = temp_paths();
+        crate::fsio::write_atomic(&p.settings_file(), b"a: 1\n").unwrap();
+        assert!(matches!(p.import_from_dart_if_first_run(), FirstRunImport::NothingToCopy));
+        assert!(p.import_marker().exists());
     }
 
     #[test]
