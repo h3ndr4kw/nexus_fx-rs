@@ -18,7 +18,9 @@ differs because `<reason>` / to check.
   line: to check.
 - Title bar 38 px: bolt icon (18, primary) + "NexusFX" (13, bold); Dart's
   letter spacing 0.5 is not applied (gpui has no letter spacing): to check.
-- Title bar hovers: Session Manager, Settings, sidebar toggle, fullscreen,
+- Session Manager button: not shown until Task 13 wires it to the Sessions
+  dialog (no button without an action); Dart shows it left of Settings.
+- Title bar hovers: Settings, sidebar toggle, fullscreen,
   minimize, maximize: `ink` at 0.1 fill and `ink` icon; close: `#C42B1C` fill
   and white icon: to check.
 - Tooltips (500 ms): white at 0.9 with black text on dark themes, 12 px: to

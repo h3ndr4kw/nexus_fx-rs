@@ -2,6 +2,7 @@
 //! banners and toasts (`main_screen.dart` `build`).
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -98,6 +99,8 @@ pub struct Root {
     show_sash_dots: bool,
     /// Hides the sash dots after the fade delay; replacing it cancels it.
     sash_dots_timer: Option<Task<()>>,
+    /// Newest sidebar width waiting to be written (see `save_sidebar_width`).
+    pending_width: Arc<Mutex<Option<f64>>>,
     /// The body card was clicked last (Dart `_isMainWidgetSelected`).
     main_selected: bool,
     banners: Vec<Banner>,
@@ -125,6 +128,7 @@ impl Root {
             sash_drag: None,
             show_sash_dots: false,
             sash_dots_timer: None,
+            pending_width: Arc::default(),
             main_selected: false,
             banners,
             retrying: false,
@@ -155,12 +159,9 @@ impl Root {
     /// Called once after the window opens when `show_session_dialog_at_startup`
     /// is on. The Sessions dialog arrives in Task 13; until then this does
     /// nothing.
-    pub fn on_startup_sessions_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_sessions_dialog(window, cx);
+    pub fn on_startup_sessions_dialog(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // TODO(Task 13): open the Sessions dialog.
     }
-
-    /// The Session Manager button. Task 13 opens the Sessions dialog here.
-    pub fn open_sessions_dialog(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.nav.toggle_settings();
@@ -203,6 +204,12 @@ impl Root {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // The release can be missed (e.g. over the caption drag area): end
+        // the drag once the left button is no longer down.
+        if self.sash_drag.is_some() && e.pressed_button != Some(MouseButton::Left) {
+            self.on_mouse_up(cx);
+            return;
+        }
         if let Some((start_x, start_width)) = self.sash_drag {
             let width = sidebar::clamp_sidebar_width(start_width + f32::from(e.position.x) - start_x);
             if width != self.sidebar_width {
@@ -213,13 +220,17 @@ impl Root {
     }
 
     fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
-        if self.sash_drag.take().is_some() {
-            self.save_sidebar_width(cx);
+        if let Some((_, start_width)) = self.sash_drag.take() {
+            // Dart saves on a real drag end only; a plain click changes nothing.
+            if self.sidebar_width != start_width {
+                self.save_sidebar_width(cx);
+            }
             self.on_sidebar_pointer(cx);
         }
     }
 
     pub fn sash_double_click(&mut self, cx: &mut Context<Self>) {
+        self.sash_drag = None;
         self.sidebar_width = sidebar::double_click_width(self.sidebar_width);
         self.save_sidebar_width(cx);
         cx.notify();
@@ -227,14 +238,33 @@ impl Root {
 
     /// Writes `left_sidebar_width` off the UI thread.
     fn save_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        // Latest wins: every job takes the newest pending width under one
+        // lock, so an older width can never be written after a newer one.
+        *self.pending_width.lock().unwrap_or_else(|e| e.into_inner()) = Some(f64::from(self.sidebar_width));
         let store = self.workspace.settings();
-        let width = f64::from(self.sidebar_width);
+        let pending = self.pending_width.clone();
         cx.background_executor()
             .spawn(async move {
-                // A store that failed to load is read-only; its banner says so.
-                let _ = SettingsStore::update_blocking(&store, move |s| s.left_sidebar_width = width);
+                let mut slot = pending.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(width) = slot.take() {
+                    // A store that failed to load is read-only; its banner says so.
+                    let _ = SettingsStore::update_blocking(&store, move |s| s.left_sidebar_width = width);
+                }
             })
             .detach();
+    }
+
+    /// Re-reads what the shell shows from settings (after a retried import
+    /// reloaded the stores): sidebar width and theme.
+    fn reload_from_settings(&mut self, cx: &mut Context<Self>) {
+        let (width, app, terminal_mode) = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            let s = settings.get();
+            (s.left_sidebar_width, s.app_theme, s.nexus_terminal_theme_mode)
+        };
+        self.sidebar_width = sidebar::initial_width(width);
+        cx.set_global(Theme { app, terminal_mode });
     }
 
     fn select_main(&mut self, cx: &mut Context<Self>) {
@@ -258,6 +288,9 @@ impl Root {
             let _ = this.update(cx, |this, cx| {
                 this.retrying = false;
                 this.banners = Self::current_banners(&this.workspace);
+                if !matches!(outcome, FirstRunImport::Failed(_)) {
+                    this.reload_from_settings(cx);
+                }
                 match outcome {
                     FirstRunImport::Failed(reason) => this.show_toast(
                         format!("Import failed again: {reason}").into(),

@@ -37,7 +37,6 @@ icons! {
     Bolt => "bolt.svg",
     Close => "close.svg",
     CropSquare => "crop_square.svg",
-    DnsOutlined => "dns_outlined.svg",
     FilterNoneOutlined => "filter_none_outlined.svg",
     FolderOpen => "folder_open.svg",
     Fullscreen => "fullscreen.svg",
