@@ -2,6 +2,7 @@
 
 mod assets;
 mod host_key;
+mod nexus;
 mod palette;
 mod properties;
 mod sessions;
