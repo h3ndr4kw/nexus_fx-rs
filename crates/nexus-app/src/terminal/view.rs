@@ -5,20 +5,29 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use std::time::Duration;
+
 use gpui::{
-    Bounds, Context, FocusHandle, Font, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    ScrollDelta, ScrollEvent, Size, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px,
+    App, Bounds, ClipboardItem, Context, FocusHandle, Font, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Size, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use nexus_core::settings::TerminalFontFamily;
 use nexus_core::terminal::actor::TerminalHandle;
 use nexus_core::terminal::frame::Scrollbar;
-use nexus_core::terminal::input::Mods;
-use nexus_core::terminal::{GridPoint, Scroll, TerminalColors};
+use nexus_core::terminal::input::{Mods, MouseButton as TermButton, MouseInput, MouseKind};
+use nexus_core::terminal::{GridPoint, Scroll, SelectionRequest, TerminalColors};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::assets::IconName;
+use crate::nexus::view::copy_and_reveal_log;
+use crate::shell::root::Root;
+use crate::shell::toast::ToastKind;
+use crate::terminal::gestures::{ClipboardKey, Gesture, GestureEffect, SelectionTracker, clipboard_key};
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
 use crate::terminal::key_map::key_input_from_keystroke;
 use crate::theme::Theme;
+use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// `TerminalView(padding: EdgeInsets.fromLTRB(8, 8, 8, 8 + bottomInset))`;
 /// the bottom inset is 0 on the Nexus page.
@@ -73,14 +82,13 @@ pub enum KeyAction {
     ZoomOut,
     /// Back to the font size setting (`_zoomReset`).
     ZoomReset,
-    Paste,
     /// Taken by the view, never sent (`_handleKeyEvent` returns handled).
     Swallow,
     Send,
 }
 
-/// `_SshTabViewState._handleKeyEvent` minus copy, find, select-all and the
-/// session-stopped prompt (later tasks). Plain Ctrl+0 never reaches here:
+/// `_SshTabViewState._handleKeyEvent` minus the clipboard keys
+/// ([`clipboard_key`], checked first) and the session-stopped prompt. Plain Ctrl+0 never reaches here:
 /// the global handler takes it for the sidebar first (main_screen.dart
 /// 312-314 only when Shift and Alt are up), so Ctrl+Shift+0 and Ctrl+Alt+0
 /// reset the zoom.
@@ -96,16 +104,17 @@ pub fn terminal_key_action(key: &str, mods: Mods) -> KeyAction {
     if alt && !ctrl && !shift && matches!(key, "l" | "h") {
         return KeyAction::Swallow;
     }
-    // Ctrl+Shift+C copies (Task 20) and is never sent; Ctrl+Shift+Space
-    // toggles the command pane.
-    if ctrl && shift && matches!(key, "c" | "space") {
+    // Ctrl+Shift+Space toggles the command pane.
+    if ctrl && shift && key == "space" {
+        return KeyAction::Swallow;
+    }
+    // Ctrl+F / Ctrl+Shift+F open find in Dart; there is no find bar yet,
+    // but the keystroke is still never sent.
+    if ctrl && !alt && key == "f" {
         return KeyAction::Swallow;
     }
     if ctrl && matches!(key, "0" | ")") {
         return KeyAction::ZoomReset;
-    }
-    if (ctrl && key == "v") || (shift && key == "insert") {
-        return KeyAction::Paste;
     }
     // Zoom in: Ctrl+Shift+(= or +), Ctrl+(numpad)+. Zoom out: Ctrl(+Shift)+-.
     if ctrl && ((shift && key == "=") || key == "+") {
@@ -200,6 +209,9 @@ pub struct TerminalView {
     wheel_rest: f32,
     /// Thumb drag in progress: pointer y where it started and the offset then.
     drag: Option<(f32, usize)>,
+    selection: SelectionTracker,
+    /// Whether a selection is up (`_controller.selection != null`).
+    has_selection: bool,
     active: bool,
     _events: Task<()>,
 }
@@ -251,6 +263,8 @@ impl TerminalView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             wheel_rest: 0.0,
             drag: None,
+            selection: SelectionTracker::default(),
+            has_selection: false,
             active: true,
             _events: task,
         }
@@ -315,9 +329,17 @@ impl TerminalView {
         }
     }
 
-    fn on_drag_move(&mut self, e: &gpui::MouseMoveEvent, window: &mut Window) {
-        let Some((start_y, start_offset)) = self.drag else { return };
-        if e.pressed_button != Some(gpui::MouseButton::Left) {
+    fn on_drag_move(&mut self, e: &MouseMoveEvent, window: &mut Window) {
+        let Some((start_y, start_offset)) = self.drag else {
+            if e.pressed_button == Some(MouseButton::Left)
+                && let Some(at) = self.grid_point(e.position)
+            {
+                let effect = self.selection.on(Gesture::Drag(at), self.terminal.frame().mouse_reporting);
+                self.apply(effect, at, e.modifiers, window);
+            }
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
             return;
         }
@@ -327,27 +349,253 @@ impl TerminalView {
         window.refresh();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// The cell under `pos`, clamped to the grid.
+    fn grid_point(&self, pos: Point<Pixels>) -> Option<GridPoint> {
+        let (_, m) = self.metrics?;
+        let (cols, rows) = self.grid.get()?;
+        let origin = self.bounds.get().origin;
+        let cell = |p: Pixels, o: Pixels, size: Pixels, n: u16| {
+            ((f32::from(p - o) - PADDING) / f32::from(size).max(1.0)).floor().clamp(0.0, f32::from(n - 1)) as u16
+        };
+        Some(GridPoint {
+            col: cell(pos.x, origin.x, m.cell_width, cols),
+            row: cell(pos.y, origin.y, m.cell_height, rows),
+        })
+    }
+
+    /// Carries out a gesture's selection change and mouse report.
+    fn apply(&mut self, effect: GestureEffect, at: GridPoint, m: Modifiers, window: &mut Window) {
+        if let Some(request) = effect.select {
+            self.set_selection(request);
+        }
+        if let Some(kind) = effect.report {
+            self.terminal.mouse(MouseInput { kind, at, mods: mods_of(m) });
+        }
+        if effect != GestureEffect::default() {
+            window.refresh();
+        }
+    }
+
+    fn set_selection(&mut self, request: SelectionRequest) {
+        self.has_selection = request != SelectionRequest::Clear;
+        self.terminal.select(request);
+    }
+
+    fn on_left_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(at) = self.grid_point(e.position) else { return };
+        let clicks = e.click_count.min(u8::MAX as usize) as u8;
+        let effect = self.selection.on(Gesture::Down { at, clicks }, self.terminal.frame().mouse_reporting);
+        self.apply(effect, at, e.modifiers, window);
+    }
+
+    fn on_left_up(&mut self, e: &MouseUpEvent, window: &mut Window) {
+        self.drag = None;
+        let at = self.grid_point(e.position).unwrap_or(GridPoint { col: 0, row: 0 });
+        let effect = self.selection.on(Gesture::Up, self.terminal.frame().mouse_reporting);
+        self.apply(effect, at, e.modifiers, window);
+    }
+
+    /// Right button: a program tracking the mouse gets the click; otherwise
+    /// the context menu opens (`onSecondaryTapDown`).
+    fn on_right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.terminal.frame().mouse_reporting {
+            if let Some(at) = self.grid_point(e.position) {
+                let kind = MouseKind::Press(TermButton::Right);
+                self.terminal.mouse(MouseInput { kind, at, mods: mods_of(e.modifiers) });
+            }
+            return;
+        }
+        self.context_menu(e.position, window, cx);
+    }
+
+    fn on_right_up(&mut self, e: &MouseUpEvent) {
+        if self.terminal.frame().mouse_reporting
+            && let Some(at) = self.grid_point(e.position)
+        {
+            let kind = MouseKind::Release(TermButton::Right);
+            self.terminal.mouse(MouseInput { kind, at, mods: mods_of(e.modifiers) });
+        }
+    }
+
+    /// `_copySelection`: the selected text to the clipboard (selection kept).
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(text) = terminal.selection_text().await.filter(|t| !t.is_empty()) {
+                let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            }
+        })
+        .detach();
+    }
+
+    /// `_pasteFromClipboard`: false when the clipboard has no text.
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        self.terminal.paste(text);
+        self.set_selection(SelectionRequest::Clear);
+        true
+    }
+
+    /// `_pasteSelection`: the selection sent as input; the clipboard is
+    /// left alone.
+    fn paste_selection(&mut self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(text) = terminal.selection_text().await.filter(|t| !t.is_empty()) {
+                let _ = this.update(cx, |this, cx| {
+                    this.terminal.paste(text);
+                    this.set_selection(SelectionRequest::Clear);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn clear_buffer(&mut self, cx: &mut Context<Self>) {
+        self.terminal.clear();
+        self.set_selection(SelectionRequest::Clear);
+        cx.notify();
+    }
+
+    /// `_saveTerminalOutputToFile`: a green or red line in the terminal and
+    /// a toast.
+    fn save_output(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, id, handle) = (self.workspace.clone(), self.id, window.window_handle());
+        cx.spawn(async move |_, cx| {
+            let (line, text, kind) = match workspace.save_output(id).await {
+                Ok(path) => {
+                    let path = path.display();
+                    (
+                        format!("\r\n\x1b[32m\u{2714} Terminal output saved to: {path}\x1b[0m\r\n"),
+                        format!("Terminal output saved to {path}"),
+                        ToastKind::Success,
+                    )
+                }
+                Err(e) => (
+                    format!("\r\n\x1b[31m\u{2716} Failed to save terminal output: {e}\x1b[0m\r\n"),
+                    format!("Failed to save terminal output: {e}"),
+                    ToastKind::Error,
+                ),
+            };
+            workspace.write_local(id, &line);
+            let _ = cx.update(|cx| handle.update(cx, |_, window, cx| toast(text.into(), kind, 4, window, cx)));
+        })
+        .detach();
+    }
+
+    /// `_showContextMenu` without Find (no find bar yet) and Fullscreen
+    /// (not on the Nexus page's terminal yet).
+    fn context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let has_selection = self.has_selection;
+        let run = |f: fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>)| {
+            let this = this.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |view, cx| f(view, window, cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        };
+        let action = |label: &str, icon: IconName, shortcut: Option<&'static str>, on_click| MenuItem::Action {
+            label: SharedString::from(label.to_string()),
+            icon: Some(icon.file_path()),
+            shortcut,
+            enabled: true,
+            on_click,
+        };
+        let copy: Rc<dyn Fn(&mut Window, &mut App)> = if has_selection {
+            run(|v, _, cx| v.copy_selection(cx))
+        } else {
+            Rc::new(|window: &mut Window, cx: &mut App| {
+                toast("No text selected to copy".into(), ToastKind::Info, 1, window, cx)
+            })
+        };
+        let mut items = vec![
+            action("Copy", IconName::Copy, Some("Ctrl+C"), copy),
+            action(
+                "Paste",
+                IconName::Paste,
+                Some("Ctrl+V"),
+                run(|v, window, cx| {
+                    if !v.paste_clipboard(cx) {
+                        toast("Clipboard is empty".into(), ToastKind::Info, 1, window, cx);
+                    }
+                }),
+            ),
+            action("Paste the selection", IconName::ContentPasteGo, Some("Alt+Insert"), run(|v, _, cx| v.paste_selection(cx))),
+            MenuItem::Divider,
+            action(
+                "Select All",
+                IconName::SelectAll,
+                Some("Ctrl+A"),
+                run(|v, _, cx| {
+                    v.set_selection(SelectionRequest::All);
+                    cx.notify();
+                }),
+            ),
+            action("Clear Buffer", IconName::ClearAll, None, run(|v, _, cx| v.clear_buffer(cx))),
+            // Dart's shortcut text for this row is the literal "S".
+            action("Save Output to File", IconName::SaveAlt, Some("S"), run(|v, window, cx| v.save_output(window, cx))),
+        ];
+        if let Some(path) = self.workspace.log_path(self.id) {
+            let path = path.display().to_string();
+            items.push(action(
+                "Copy Session Log Path",
+                IconName::DescriptionOutlined,
+                None,
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let text = copy_and_reveal_log(&path, cx);
+                    toast(text, ToastKind::Success, 4, window, cx);
+                }),
+            ));
+        }
+        items.extend([
+            MenuItem::Divider,
+            action("Zoom In", IconName::ZoomIn, Some("Ctrl++"), run(|v, _, cx| v.zoom(1, cx))),
+            action("Zoom Out", IconName::ZoomOut, Some("Ctrl+-"), run(|v, _, cx| v.zoom(-1, cx))),
+            action("Reset Zoom", IconName::RestartAlt, Some("Ctrl+0"), run(|v, _, cx| v.reset_zoom(cx))),
+        ]);
+        window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        let m = &k.modifiers;
-        let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, meta: m.platform };
+        let mods = mods_of(k.modifiers);
+        cx.stop_propagation();
+        match clipboard_key(&k.key, mods, self.has_selection) {
+            ClipboardKey::Copy | ClipboardKey::CopyAlways => {
+                if self.has_selection {
+                    self.copy_selection(cx);
+                }
+                return;
+            }
+            ClipboardKey::Paste => {
+                self.paste_clipboard(cx);
+                window.refresh();
+                return;
+            }
+            ClipboardKey::PasteSelection => return self.paste_selection(cx),
+            ClipboardKey::SelectAll => {
+                self.set_selection(SelectionRequest::All);
+                window.refresh();
+                return;
+            }
+            ClipboardKey::None => {}
+        }
         match terminal_key_action(&k.key, mods) {
             KeyAction::ZoomIn => self.zoom(1, cx),
             KeyAction::ZoomOut => self.zoom(-1, cx),
             KeyAction::ZoomReset => self.reset_zoom(cx),
             KeyAction::Swallow => {}
-            KeyAction::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.terminal.paste(text);
-                }
-            }
             KeyAction::Send => {
                 if let Some(input) = key_input_from_keystroke(k) {
                     self.terminal.key(input);
                 }
             }
         }
-        cx.stop_propagation();
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,8 +627,7 @@ impl TerminalView {
             col: ((f32::from(event.position.x - origin.x) - PADDING) / f32::from(m.cell_width)).max(0.0) as u16,
             row: ((f32::from(event.position.y - origin.y) - PADDING) / row_h).max(0.0) as u16,
         };
-        let mods = Mods { ctrl: mo.control, alt: mo.alt, shift: mo.shift, meta: mo.platform };
-        self.terminal.wheel(rows, at, mods);
+        self.terminal.wheel(rows, at, mods_of(mo));
         window.refresh();
     }
 
@@ -406,6 +653,17 @@ impl TerminalView {
             self.font_size = clamp_font_size(now.size);
             self.metrics = None;
         }
+    }
+}
+
+fn mods_of(m: Modifiers) -> Mods {
+    Mods { ctrl: m.control, alt: m.alt, shift: m.shift, meta: m.platform }
+}
+
+/// A toast on the window's root (`ScaffoldMessenger.showSnackBar`).
+fn toast(text: SharedString, kind: ToastKind, secs: u64, window: &mut Window, cx: &mut App) {
+    if let Some(Some(root)) = window.root::<Root>() {
+        root.update(cx, |root, cx| root.show_toast(text, kind, Duration::from_secs(secs), cx));
     }
 }
 
@@ -460,11 +718,13 @@ impl Render for TerminalView {
             .size_full()
             .bg(gpui::rgb((u32::from(bg.0) << 16) | (u32::from(bg.1) << 8) | u32::from(bg.2)))
             .track_focus(&self.focus)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key(e, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.on_left_down(e, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e, window, cx| this.on_right_down(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key(e, window, cx)))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| this.on_scroll(e, window, cx)))
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, _| this.on_drag_move(e, window)))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| this.on_drag_move(e, window)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e, window, _| this.on_left_up(e, window)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e, _, _| this.on_right_up(e)))
             .child(sizer)
             .child(div().size_full().p(px(PADDING)).child(terminal_element(
                 frame,
@@ -485,7 +745,7 @@ impl Render for TerminalView {
                         .top_0()
                         .bottom_0()
                         .w(px(SCROLLBAR_WIDTH))
-                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, e, window, cx| this.on_track_down(e, window, cx)))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.on_track_down(e, window, cx)))
                         .child(
                             div()
                                 .absolute()
@@ -553,11 +813,6 @@ mod tests {
         assert_eq!(terminal_key_action("=", mods(true, false, false)), KeyAction::Send);
         assert_eq!(terminal_key_action("-", mods(true, false, false)), KeyAction::ZoomOut);
         assert_eq!(terminal_key_action("-", mods(true, true, false)), KeyAction::ZoomOut);
-        assert_eq!(terminal_key_action("v", mods(true, false, false)), KeyAction::Paste);
-        assert_eq!(terminal_key_action("insert", mods(false, true, false)), KeyAction::Paste);
-        // Shift+Insert pastes whatever Ctrl and Alt are doing.
-        assert_eq!(terminal_key_action("insert", mods(true, true, false)), KeyAction::Paste);
-        assert_eq!(terminal_key_action("insert", mods(false, true, true)), KeyAction::Paste);
         // Ctrl+Shift+0 / Ctrl+Alt+0 reset (plain Ctrl+0 is taken globally).
         assert_eq!(terminal_key_action("0", mods(true, true, false)), KeyAction::ZoomReset);
         assert_eq!(terminal_key_action(")", mods(true, true, false)), KeyAction::ZoomReset);
@@ -570,6 +825,9 @@ mod tests {
             ("h", mods(false, false, true)),
             ("l", mods(false, false, true)),
             ("space", mods(true, true, false)),
+            // Find has no bar yet; the keystroke is still not sent (Dart ~440).
+            ("f", mods(true, false, false)),
+            ("f", mods(true, true, false)),
         ] {
             assert_eq!(terminal_key_action(k, m), KeyAction::Swallow, "{k}");
         }

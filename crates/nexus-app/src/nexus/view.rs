@@ -391,12 +391,18 @@ impl NexusView {
 
 /// `copy_log_path`: clipboard, then (Windows) Explorer with the file selected.
 fn copy_log_path(path: &str, this: &WeakEntity<NexusView>, cx: &mut App) {
+    let text = copy_and_reveal_log(path, cx);
+    let _ = this.update(cx, |_, cx| cx.emit(NexusEvent::Toast(text, ToastKind::Success, Duration::from_secs(4))));
+}
+
+/// The log-path action shared by the tab and terminal menus: copies `path`,
+/// opens Explorer on it (Windows, when it exists) and returns the toast text.
+pub(crate) fn copy_and_reveal_log(path: &str, cx: &mut App) -> SharedString {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_string()));
     if cfg!(windows) && std::path::Path::new(path).exists() {
         let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
     }
-    let text: SharedString = format!("Log path copied & opened: {path}").into();
-    let _ = this.update(cx, |_, cx| cx.emit(NexusEvent::Toast(text, ToastKind::Success, Duration::from_secs(4))));
+    format!("Log path copied & opened: {path}").into()
 }
 
 // Rendering.

@@ -327,3 +327,28 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
 - Cursor: character under the filled cursor takes the background colour, also
   inside multi-cell runs (1A only did this for 1-cell runs). The cursor stays
   one cell wide on a wide character: compare with Dart.
+
+## Task 21: Selection, clipboard, terminal context menu (`ssh_tab_view.dart`, xterm `gesture_handler.dart` @ 313ba7f) (to check)
+
+- Selection: drag selects characters, double-click a word, a press clears; the
+  existing selection tint is reused. Drags and double-clicks select even when a
+  program reports the mouse (no Shift rule, as xterm); only clicks are reported.
+  Check `vim` with `set mouse=a`: click moves the cursor, drag selects text.
+- Right-click while the program reports the mouse goes to the program; no menu.
+- Keys: Ctrl+C copies with a selection, else ^C; Ctrl+Shift+C always taken;
+  Ctrl+V / Ctrl+Shift+V / Shift+Insert paste; Alt+Insert pastes the selection;
+  Ctrl+A selects all; Ctrl+F / Ctrl+Shift+F swallowed (no find bar yet).
+- Menu order: Copy, Paste, Paste the selection, divider, Select All, Clear
+  Buffer, Save Output to File, [Copy Session Log Path], divider, Zoom In, Zoom
+  Out, Reset Zoom. Find and Fullscreen omitted. Log path row hidden without a log.
+- Shortcut texts verbatim from Dart, including the odd literal "S" on Save
+  Output to File; Clear Buffer and the log row have none.
+- Copy Session Log Path icon is `accentPrimary` in Dart; the shared menu paints
+  every icon in the row colour. Compare.
+- Toasts: "No text selected to copy" / "Clipboard is empty" (Info, 1 s; Dart
+  uses the default SnackBar colour), "Terminal output saved to <path>" (Success,
+  4 s), "Failed to save terminal output: <e>" (Error), "Log path copied &
+  opened: <path>". Save also writes Dart's green ✔ / red ✖ line in the terminal.
+- Selection state is tracked in the view (set by gestures/Select All, cleared by
+  press/paste/Clear Buffer); if the engine drops a selection on output, Ctrl+C
+  may be swallowed once without sending ^C. Check over SSH with streaming output.

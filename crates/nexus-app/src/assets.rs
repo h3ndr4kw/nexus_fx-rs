@@ -97,6 +97,14 @@ icons! {
     SplitscreenOutlined => "splitscreen_outlined.svg",
     SplitScreen => "split_screen.svg",
     TabUnselected => "tab_unselected.svg",
+    Copy => "copy.svg",
+    Paste => "paste.svg",
+    ContentPasteGo => "content_paste_go.svg",
+    SelectAll => "select_all.svg",
+    SaveAlt => "save_alt.svg",
+    ZoomIn => "zoom_in.svg",
+    ZoomOut => "zoom_out.svg",
+    RestartAlt => "restart_alt.svg",
 }
 
 pub struct Assets;
