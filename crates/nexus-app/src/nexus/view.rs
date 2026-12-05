@@ -26,7 +26,7 @@ use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
-use crate::terminal::view::TerminalView;
+use crate::terminal::view::{TerminalEvent, TerminalView, log_failed_text};
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::confirm::confirm;
@@ -87,6 +87,14 @@ impl NexusView {
     fn on_workspace_event(&mut self, event: WorkspaceEvent, cx: &mut Context<Self>) {
         match event {
             WorkspaceEvent::StateChanged { id, .. } if self.tabs.position(id).is_some() => cx.notify(),
+            // `_onLogFailure`: an error snack bar for 8 s.
+            WorkspaceEvent::LogFailed { id, error, disk_full, .. } => {
+                let label = self.workspace.open_sessions().into_iter().find(|s| s.id == id).map(|s| s.label);
+                if let Some(label) = label {
+                    let text = log_failed_text(&label, &error, disk_full);
+                    cx.emit(NexusEvent::Toast(text.into(), ToastKind::Error, Duration::from_secs(8)));
+                }
+            }
             // Closed by the workspace (auto-close on disconnect): drop the tab;
             // its session is gone already.
             WorkspaceEvent::Closed { id } => {
@@ -284,6 +292,10 @@ impl NexusView {
             if !self.terminals.contains_key(&session) && self.workspace.terminal(session).is_some() {
                 let workspace = self.workspace.clone();
                 let view = cx.new(|cx| TerminalView::new(workspace, session, window, cx));
+                cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| match event {
+                    TerminalEvent::CloseTab => this.close_tab(session, cx),
+                })
+                .detach();
                 self.terminals.insert(session, view);
             }
         }
@@ -1065,6 +1077,81 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    fn wait_until(cx: &mut VisualTestContext, what: &str, mut f: impl FnMut(&mut VisualTestContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if f(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// `ssh_tab_view.dart`: a shell that ends after connecting leaves the
+    /// "Session stopped" block; R restarts in the same tab, Enter closes it.
+    #[gpui::test]
+    fn exit_stops_the_tab_r_restarts_and_enter_closes(cx: &mut TestAppContext) {
+        use crate::terminal::view::TabPhase;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, id, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        wait_for(&t, cx, "connected", |t| *t.phase() == TabPhase::Connected);
+        ws.send_command(&[id], "exit");
+        wait_for(&t, cx, "stopped", |t| *t.phase() == TabPhase::Stopped);
+        cx.simulate_keystrokes("x");
+        assert_eq!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "other keys do nothing");
+        cx.simulate_keystrokes("r");
+        assert_ne!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "R restarted");
+        wait_for(&t, cx, "connected again", |t| *t.phase() == TabPhase::Connected);
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"], "restarted in the same tab");
+        ws.send_command(&[id], "exit");
+        wait_for(&t, cx, "stopped again", |t| *t.phase() == TabPhase::Stopped);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+        assert_eq!(open_count(&root, cx), 0);
+    }
+
+    /// `nexus_auto_close_tab_on_disconnect`: the tab closes instead.
+    #[gpui::test]
+    fn auto_close_setting_closes_instead(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        nexus_core::settings::SettingsStore::update_blocking(&ws.settings(), |s| {
+            s.nexus_auto_close_tab_on_disconnect = true
+        })
+        .unwrap();
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        wait_until(cx, "connected", |_| {
+            matches!(ws.status(id), Some(nexus_core::connection::ConnectionStatus::Connected { .. }))
+        });
+        ws.send_command(&[id], "exit");
+        wait_until(cx, "the tab to close", |cx| titles(&view, Pane::Left, cx).is_empty());
+        assert_eq!(open_count(&root, cx), 0);
+    }
+
+    /// Ctrl+Q, Exit: every session is closed and flushed before the quit.
+    #[gpui::test]
+    fn ctrl_q_exit_closes_and_flushes_every_session(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.duplicate(a, cx));
+        assert_eq!(open_count(&root, cx), 2);
+        root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        assert_eq!(modals(&root, cx), 1);
+        let ok = cx.debug_bounds("confirm-ok").expect("Exit button").center();
+        cx.simulate_click(ok, gpui::Modifiers::default());
+        wait_until(cx, "every session to close", |cx| open_count(&root, cx) == 0);
     }
 
     fn clipboard(cx: &mut VisualTestContext) -> Option<String> {

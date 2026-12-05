@@ -8,10 +8,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, FocusHandle, Font, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    App, Bounds, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Font, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Size, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px,
+    ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
+    prelude::FluentBuilder, px, svg,
 };
+use nexus_core::connection::ConnectionStatus;
 use nexus_core::settings::TerminalFontFamily;
 use nexus_core::terminal::actor::TerminalHandle;
 use nexus_core::terminal::frame::{Frame, Scrollbar};
@@ -27,6 +29,7 @@ use crate::terminal::gestures::{ClipboardKey, Gesture, GestureEffect, SelectionT
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
 use crate::terminal::key_map::key_input_from_keystroke;
 use crate::theme::Theme;
+use crate::theme::palette::Rgba8;
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// `TerminalView(padding: EdgeInsets.fromLTRB(8, 8, 8, 8 + bottomInset))`;
@@ -181,6 +184,72 @@ pub fn terminal_font_family(choice: TerminalFontFamily, installed: &[String]) ->
     "Consolas".to_string()
 }
 
+/// Where a tab is in its connection's life (`ssh_tab_view.dart`
+/// `_isConnecting` / `_error` / `_isSessionStopped`, commit 313ba7f).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabPhase {
+    Connecting,
+    Connected,
+    /// Never connected: the red bar with Retry and Close Tab.
+    FailedBanner(String),
+    /// Ended after connecting: the core wrote the "Session stopped" block;
+    /// Enter closes the tab, R restarts it.
+    Stopped,
+}
+
+/// The `connectionState` listener in `initState`: an end after the tab was
+/// ever connected is the stopped block, before that it is the banner (its
+/// text is the core's status message). With
+/// `nexus_auto_close_tab_on_disconnect` the core closes the session itself
+/// and the page drops the tab on `Closed`.
+pub fn next_phase(phase: &TabPhase, status: &ConnectionStatus, was_connected: bool) -> TabPhase {
+    match status {
+        ConnectionStatus::Connecting => TabPhase::Connecting,
+        ConnectionStatus::Connected { .. } => TabPhase::Connected,
+        ConnectionStatus::Failed { message } | ConnectionStatus::Stopped { message } => {
+            if was_connected || *phase == TabPhase::Stopped {
+                TabPhase::Stopped
+            } else {
+                TabPhase::FailedBanner(message.clone())
+            }
+        }
+    }
+}
+
+/// A key the stopped prompt takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoppedKey {
+    CloseTab,
+    Restart,
+}
+
+/// `_handleKeyEvent` while `_isSessionStopped`: Enter (main or numpad, any
+/// modifiers) closes the tab; R with no modifier restarts.
+pub fn stopped_key(key: &str, mods: Mods) -> Option<StoppedKey> {
+    let plain = !(mods.ctrl || mods.meta || mods.alt || mods.shift);
+    match key {
+        "enter" => Some(StoppedKey::CloseTab),
+        "r" if plain => Some(StoppedKey::Restart),
+        _ => None,
+    }
+}
+
+/// `_onLogFailure`'s two snack bar texts.
+pub fn log_failed_text(label: &str, error: &str, disk_full: bool) -> String {
+    if disk_full {
+        format!("Disk full: session log for {label} stopped. The session is still running.")
+    } else {
+        format!("Session log stopped: {error}")
+    }
+}
+
+/// What a terminal asks its page to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// `widget.onClose`: Close Tab on the banner, Enter in the stopped prompt.
+    CloseTab,
+}
+
 /// Settings the view draws with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FontSettings {
@@ -211,12 +280,18 @@ pub struct TerminalView {
     drag: Option<(f32, usize)>,
     selection: SelectionTracker,
     active: bool,
+    phase: TabPhase,
+    /// `_wasEverConnected`.
+    was_connected: bool,
     _events: Task<()>,
 }
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl TerminalView {
     pub fn new(workspace: Workspace, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let terminal = workspace.terminal(id).expect("the tab's session is open");
+        let status = workspace.status(id);
         let settings = read_font_settings(&workspace);
         let family = terminal_font_family(settings.family, &window.text_system().all_font_names());
         let colors = cx.global::<Theme>().terminal_colors();
@@ -225,12 +300,15 @@ impl TerminalView {
         let mut events = workspace.subscribe();
         let task = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
-                let redraw = match event {
-                    WorkspaceEvent::FrameReady { id: e } | WorkspaceEvent::StateChanged { id: e, .. } => e == id,
+                let alive = match event {
+                    WorkspaceEvent::FrameReady { id: e } if e == id => this.update(cx, |_, cx| cx.notify()),
+                    WorkspaceEvent::StateChanged { id: e, status } if e == id => {
+                        this.update(cx, |view, cx| view.on_status(&status, cx))
+                    }
                     WorkspaceEvent::Closed { id: e } if e == id => break,
-                    _ => false,
+                    _ => Ok(()),
                 };
-                if redraw && this.update(cx, |_, cx| cx.notify()).is_err() {
+                if alive.is_err() {
                     break;
                 }
             }
@@ -263,7 +341,44 @@ impl TerminalView {
             drag: None,
             selection: SelectionTracker::default(),
             active: true,
+            phase: TabPhase::Connecting,
+            was_connected: false,
             _events: task,
+        }
+        .with_status(status)
+    }
+
+    /// The status at the time the view is made (events only carry changes).
+    fn with_status(mut self, status: Option<ConnectionStatus>) -> Self {
+        if let Some(status) = status {
+            self.apply_status(&status);
+        }
+        self
+    }
+
+    fn apply_status(&mut self, status: &ConnectionStatus) {
+        if matches!(status, ConnectionStatus::Connected { .. }) {
+            self.was_connected = true;
+        }
+        self.phase = next_phase(&self.phase, status, self.was_connected);
+    }
+
+    fn on_status(&mut self, status: &ConnectionStatus, cx: &mut Context<Self>) {
+        self.apply_status(status);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn phase(&self) -> &TabPhase {
+        &self.phase
+    }
+
+    /// `_restartSession` (R, Retry): the core writes the `[SYS]` line and
+    /// reports Connecting; a session that is not stopped is left alone.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.restart_session(self.id).is_ok() {
+            self.phase = TabPhase::Connecting;
+            cx.notify();
         }
     }
 
@@ -571,6 +686,13 @@ impl TerminalView {
         let k = &event.keystroke;
         let mods = mods_of(k.modifiers);
         cx.stop_propagation();
+        if self.phase == TabPhase::Stopped {
+            match stopped_key(&k.key, mods) {
+                Some(StoppedKey::CloseTab) => return cx.emit(TerminalEvent::CloseTab),
+                Some(StoppedKey::Restart) => return self.restart(cx),
+                None => {}
+            }
+        }
         let has_selection = self.has_selection();
         match clipboard_key(&k.key, mods, has_selection) {
             ClipboardKey::Copy | ClipboardKey::CopyAlways => {
@@ -597,6 +719,8 @@ impl TerminalView {
             KeyAction::ZoomOut => self.zoom(-1, cx),
             KeyAction::ZoomReset => self.reset_zoom(cx),
             KeyAction::Swallow => {}
+            // The connection is gone: nothing more is sent to it.
+            KeyAction::Send if self.phase == TabPhase::Stopped => {}
             KeyAction::Send => {
                 if let Some(input) = key_input_from_keystroke(k) {
                     self.terminal.key(input);
@@ -736,6 +860,10 @@ impl Render for TerminalView {
         .size_full();
 
         let thumb = scrollbar_thumb(&frame.scrollbar, f32::from(self.bounds.get().size.height));
+        let banner = match &self.phase {
+            TabPhase::FailedBanner(text) => Some(self.failed_banner(text.clone(), cx)),
+            _ => None,
+        };
         div()
             .id(("terminal-view", self.id.0))
             .relative()
@@ -781,6 +909,62 @@ impl Render for TerminalView {
                         ),
                 )
             })
+            .children(banner)
+    }
+}
+
+impl TerminalView {
+    /// The `_error` bar: `errorColor` at 0.9, 6/16 padding, an
+    /// `error_outline` icon, the message in white 12 px monospace, then
+    /// Retry and Close Tab (white on white 0.2, 12/4 padding, 12 px).
+    fn failed_banner(&self, text: String, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let error = cx.global::<Theme>().palette().error;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, self.id.0))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(Rgba8::WHITE.with_alpha(0.2).hsla())
+                .text_color(Rgba8::WHITE.hsla())
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .child(label)
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .py(px(6.0))
+            .px(px(16.0))
+            .bg(error.with_alpha(0.9).hsla())
+            .child(svg().path(IconName::ErrorOutline.path()).size(px(16.0)).text_color(Rgba8::WHITE.hsla()))
+            .child(div().w(px(8.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(Rgba8::WHITE.hsla())
+                    .text_size(px(12.0))
+                    .font_family("Consolas")
+                    .child(text),
+            )
+            .child(
+                button("terminal-retry", "Retry")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart(cx))),
+            )
+            .child(div().w(px(8.0)))
+            .child(
+                button("terminal-close-tab", "Close Tab")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TerminalEvent::CloseTab))),
+            )
+            .into_any_element()
     }
 }
 
@@ -790,6 +974,59 @@ mod tests {
     use gpui::size;
 
     const M: TerminalMetrics = TerminalMetrics { cell_width: px(8.0), cell_height: px(18.0) };
+
+    fn connected() -> ConnectionStatus {
+        ConnectionStatus::Connected { used_fallback: false, via: None }
+    }
+
+    #[test]
+    fn failure_before_connect_shows_banner() {
+        let msg = "Connection to h:22 timed out after 10 s".to_string();
+        let failed = ConnectionStatus::Failed { message: msg.clone() };
+        assert_eq!(next_phase(&TabPhase::Connecting, &failed, false), TabPhase::FailedBanner(msg));
+        // A stop before ever connecting is a banner too ("Disconnected from").
+        let stopped = ConnectionStatus::Stopped { message: "Connection cancelled".into() };
+        assert_eq!(
+            next_phase(&TabPhase::Connecting, &stopped, false),
+            TabPhase::FailedBanner("Connection cancelled".into())
+        );
+        assert_eq!(next_phase(&TabPhase::Connecting, &connected(), false), TabPhase::Connected);
+    }
+
+    #[test]
+    fn stop_after_connect_is_stopped_phase() {
+        let stopped = ConnectionStatus::Stopped { message: "Process terminated with code 0".into() };
+        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true), TabPhase::Stopped);
+        let failed = ConnectionStatus::Failed { message: "x".into() };
+        assert_eq!(next_phase(&TabPhase::Connected, &failed, true), TabPhase::Stopped);
+    }
+
+    #[test]
+    fn restart_from_stopped_goes_connecting() {
+        assert_eq!(next_phase(&TabPhase::Stopped, &ConnectionStatus::Connecting, true), TabPhase::Connecting);
+        let banner = TabPhase::FailedBanner("x".into());
+        assert_eq!(next_phase(&banner, &ConnectionStatus::Connecting, false), TabPhase::Connecting);
+    }
+
+    #[test]
+    fn only_enter_and_plain_r_act_in_the_stopped_phase() {
+        let none = Mods::default();
+        assert_eq!(stopped_key("enter", none), Some(StoppedKey::CloseTab));
+        assert_eq!(stopped_key("enter", Mods { shift: true, ..none }), Some(StoppedKey::CloseTab));
+        assert_eq!(stopped_key("r", none), Some(StoppedKey::Restart));
+        assert_eq!(stopped_key("r", Mods { ctrl: true, ..none }), None);
+        assert_eq!(stopped_key("r", Mods { shift: true, ..none }), None);
+        assert_eq!(stopped_key("a", none), None);
+    }
+
+    #[test]
+    fn log_failure_toasts_use_darts_two_texts() {
+        assert_eq!(
+            log_failed_text("web01", "No space left on device", true),
+            "Disk full: session log for web01 stopped. The session is still running."
+        );
+        assert_eq!(log_failed_text("web01", "Access is denied", false), "Session log stopped: Access is denied");
+    }
 
     #[test]
     fn grid_size_is_none_below_one_cell() {

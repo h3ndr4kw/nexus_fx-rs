@@ -24,6 +24,8 @@ pub const MAX_BUFFERED_CHARS: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogFailure {
     pub message: String,
+    /// The I/O error's own text (Dart's `failure.error`).
+    pub error: String,
     /// The log file, or `None` when it could not even be opened.
     pub path: Option<PathBuf>,
     pub disk_full: bool,
@@ -37,7 +39,7 @@ impl LogFailure {
         } else {
             format!("Session logging stopped: {error}")
         };
-        LogFailure { message, path, disk_full }
+        LogFailure { message, error: error.to_string(), path, disk_full }
     }
 }
 

@@ -41,7 +41,9 @@ pub struct WorkspaceConfig {
 pub enum WorkspaceEvent {
     StateChanged { id: SessionId, status: ConnectionStatus },
     FrameReady { id: SessionId },
-    LogFailed { id: SessionId, message: String },
+    /// `message` is the core's text; `error` and `disk_full` let the UI
+    /// word it as Dart's `_onLogFailure` does.
+    LogFailed { id: SessionId, message: String, error: String, disk_full: bool },
     Closed { id: SessionId },
 }
 
@@ -334,7 +336,12 @@ impl Workspace {
                 path,
                 move |failure: LogFailure| {
                     if let Some(inner) = weak.upgrade() {
-                        inner.emit(WorkspaceEvent::LogFailed { id, message: failure.message });
+                        inner.emit(WorkspaceEvent::LogFailed {
+                            id,
+                            message: failure.message,
+                            error: failure.error,
+                            disk_full: failure.disk_full,
+                        });
                     }
                 },
                 &inner.runtime,
@@ -389,9 +396,6 @@ impl Workspace {
     pub fn restart_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
         let inner = &self.inner;
         let session = inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
-        if !matches!(*lock(&session.status), ConnectionStatus::Stopped { .. } | ConnectionStatus::Failed { .. }) {
-            return Err(WorkspaceError::NotStopped(id));
-        }
         let (host, route) = {
             let sessions = lock(&inner.sessions);
             let profile = sessions
@@ -402,11 +406,20 @@ impl Workspace {
         };
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
+        // Check and set under one lock: of two racing restarts only one sees
+        // Stopped/Failed; the other is refused until the new connection reports.
+        {
+            let mut status = lock(&session.status);
+            if !matches!(*status, ConnectionStatus::Stopped { .. } | ConnectionStatus::Failed { .. }) {
+                return Err(WorkspaceError::NotStopped(id));
+            }
+            *status = ConnectionStatus::Connecting;
+        }
+        // The tab's status dot and view follow events, so Connecting is one.
+        inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: ConnectionStatus::Connecting });
         // Dart's `_restartSession` (313ba7f) writes this line without a
         // cursor-show sequence, so neither does this.
         self.write_local(id, &format!("\r\n\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n"));
-        // A second restart is refused until the new connection reports.
-        *lock(&session.status) = ConnectionStatus::Connecting;
         replace_connection(&session, |old| old.close(), || launch(inner, &session, &route, &local_shell, size));
         Ok(())
     }
@@ -758,6 +771,46 @@ mod tests {
         assert!(on_status(&ws.inner, id, current, stopped()).await);
         let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
         assert!(text.contains("Session stopped"), "{text}");
+        ws.close_session(id);
+    }
+
+    #[tokio::test]
+    async fn restart_emits_connecting_so_the_ui_sees_it() {
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        *lock(&session.status) = stopped();
+        let mut rx = ws.subscribe();
+        ws.restart_session(id).unwrap();
+        let mut saw = false;
+        while let Ok(event) = rx.try_recv() {
+            saw |= event == (WorkspaceEvent::StateChanged { id, status: ConnectionStatus::Connecting });
+        }
+        assert!(saw, "restart must emit StateChanged(Connecting)");
+        ws.close_session(id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_restarts_only_one_wins() {
+        let (_dir, ws) = local_workspace();
+        let ws = Arc::new(ws);
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        for round in 0..20 {
+            *lock(&session.status) = stopped();
+            let barrier = Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let (ws, barrier) = (ws.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        ws.restart_session(id).is_ok()
+                    })
+                })
+                .collect();
+            let wins = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+            assert!(wins <= 1, "round {round}: {wins} restarts won the same Stopped state");
+        }
         ws.close_session(id);
     }
 

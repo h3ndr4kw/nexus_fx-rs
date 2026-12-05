@@ -374,7 +374,10 @@ impl Root {
         // Dialogs open through the root, which is being updated right now.
         window.defer(cx, move |window, cx| {
             confirm(window, cx, title, body, "Exit", true, move |_, cx| {
-                // TODO(Task 22): the full exit path (clipboard temp, window state).
+                // `exit(0)` after the confirm; the logs are flushed first (bounded
+                // per session by the core). The window close button and Alt+F4
+                // quit through `on_window_closed`, and main flushes after `run`.
+                // Dart's `ClipboardTempStore.cleanup()` has no Rust store to clean.
                 let workspace = workspace.clone();
                 cx.spawn(async move |cx| {
                     let flushed = workspace.clone();

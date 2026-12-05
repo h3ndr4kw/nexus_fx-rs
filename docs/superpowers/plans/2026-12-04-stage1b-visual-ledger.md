@@ -357,3 +357,27 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
   gesture turns into a drag (xterm reports taps only). Check in `vim` with
   `set mouse=a`: press, drag, release, then type, and see that vim is not stuck
   in a drag.
+
+## Task 22: connection lifecycle and exit (to check)
+
+- Unreachable host: red bar at the bottom of the terminal (`errorColor` at 0.9,
+  6/16 padding, white `error_outline` 16 px, message in white 12 px Consolas,
+  then Retry and Close Tab on white 0.2). The text is the core's status message
+  (e.g. "Connection to host:port timed out after 10 s") where Dart shows
+  "Failed to connect to <host>" / "Disconnected from <host>". Compare.
+- Retry restarts in the same tab (yellow `[SYS] Restarting session to <host>...`
+  line); Close Tab closes tab and session.
+- `exit` in a connected shell: the "Session stopped" block (in the terminal, not
+  an overlay, as 313ba7f). Enter (any modifiers) closes the tab; plain R
+  restarts; other keys send nothing, but clipboard and zoom keys still work
+  (as Dart, whose other handlers run after the stopped check).
+- The tab status dot goes red on stop and back to green after a restart (the
+  core now reports Connecting on restart).
+- With "auto-close tab on disconnect" the block flashes and the tab closes.
+- Log failure toast (Error, 8 s): "Disk full: session log for <label> stopped.
+  The session is still running." or "Session log stopped: <error>".
+- Quit with two sessions open (Ctrl+Q then Exit, the close button, Alt+F4):
+  both logs end with their last output. Ctrl+Q waits for the flush before the
+  window goes away; the close button closes the window first, then main flushes.
+- Close a tab while its host-key dialog is open: the dialog disappears and
+  `known_hosts.json` is unchanged.
