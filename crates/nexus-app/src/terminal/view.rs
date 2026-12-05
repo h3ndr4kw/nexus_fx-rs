@@ -8,10 +8,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Font, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
-    prelude::FluentBuilder, px, svg,
+    App, Bounds, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Font, InteractiveElement, IntoElement,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, canvas,
+    div, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::settings::TerminalFontFamily;
@@ -25,8 +25,8 @@ use crate::assets::IconName;
 use crate::nexus::view::copy_and_reveal_log;
 use crate::shell::root::Root;
 use crate::shell::toast::ToastKind;
-use crate::terminal::gestures::{ClipboardKey, Gesture, GestureEffect, SelectionTracker, clipboard_key};
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
+use crate::terminal::gestures::{ClipboardKey, Gesture, GestureEffect, SelectionTracker, clipboard_key};
 use crate::terminal::key_map::key_input_from_keystroke;
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
@@ -152,7 +152,9 @@ pub fn scrollbar_thumb(sb: &Scrollbar, track: f32) -> Option<(f32, f32)> {
 /// Scroll offset (rows from the top) after dragging the thumb `dy` px from
 /// where it was grabbed at `start_offset`.
 pub fn thumb_drag_offset(sb: &Scrollbar, track: f32, start_offset: usize, dy: f32) -> usize {
-    let Some((_, height)) = scrollbar_thumb(sb, track) else { return 0 };
+    let Some((_, height)) = scrollbar_thumb(sb, track) else {
+        return 0;
+    };
     let max_offset = sb.total_rows - sb.viewport_rows;
     let travel = (track - height).max(1.0);
     let next = start_offset as f32 + dy * max_offset as f32 / travel;
@@ -163,7 +165,9 @@ pub fn thumb_drag_offset(sb: &Scrollbar, track: f32, start_offset: usize, dy: f3
 /// `handleTrackTapDown` pages towards the click by
 /// `ScrollIncrementType.page` (0.8 of the viewport). Negative is up.
 pub fn track_click_rows(sb: &Scrollbar, track: f32, y: f32) -> i32 {
-    let Some((top, _)) = scrollbar_thumb(sb, track) else { return 0 };
+    let Some((top, _)) = scrollbar_thumb(sb, track) else {
+        return 0;
+    };
     let page = ((sb.viewport_rows as f32 * 0.8).trunc() as i32).max(1);
     if y > top { page } else { -page }
 }
@@ -198,21 +202,18 @@ pub enum TabPhase {
 }
 
 /// The `connectionState` listener in `initState`: an end after the tab was
-/// ever connected is the stopped block, before that it is the banner (its
-/// text is the core's status message). With
+/// ever connected is the stopped block, before that it is the banner:
+/// "Failed to connect to <host>" when the connect failed (`_connect`),
+/// "Disconnected from <host>" when it dropped first. With
 /// `nexus_auto_close_tab_on_disconnect` the core closes the session itself
 /// and the page drops the tab on `Closed`.
-pub fn next_phase(phase: &TabPhase, status: &ConnectionStatus, was_connected: bool) -> TabPhase {
+pub fn next_phase(phase: &TabPhase, status: &ConnectionStatus, was_connected: bool, host: &str) -> TabPhase {
     match status {
         ConnectionStatus::Connecting => TabPhase::Connecting,
         ConnectionStatus::Connected { .. } => TabPhase::Connected,
-        ConnectionStatus::Failed { message } | ConnectionStatus::Stopped { message } => {
-            if was_connected || *phase == TabPhase::Stopped {
-                TabPhase::Stopped
-            } else {
-                TabPhase::FailedBanner(message.clone())
-            }
-        }
+        _ if was_connected || *phase == TabPhase::Stopped => TabPhase::Stopped,
+        ConnectionStatus::Failed { .. } => TabPhase::FailedBanner(format!("Failed to connect to {host}")),
+        ConnectionStatus::Stopped { .. } => TabPhase::FailedBanner(format!("Disconnected from {host}")),
     }
 }
 
@@ -283,6 +284,8 @@ pub struct TerminalView {
     phase: TabPhase,
     /// `_wasEverConnected`.
     was_connected: bool,
+    /// `connection.currentHost`, for the banner.
+    host: String,
     _events: Task<()>,
 }
 
@@ -292,6 +295,7 @@ impl TerminalView {
     pub fn new(workspace: Workspace, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let terminal = workspace.terminal(id).expect("the tab's session is open");
         let status = workspace.status(id);
+        let workspace_for_host = workspace.clone();
         let settings = read_font_settings(&workspace);
         let family = terminal_font_family(settings.family, &window.text_system().all_font_names());
         let colors = cx.global::<Theme>().terminal_colors();
@@ -343,6 +347,7 @@ impl TerminalView {
             active: true,
             phase: TabPhase::Connecting,
             was_connected: false,
+            host: session_host(&workspace_for_host, id),
             _events: task,
         }
         .with_status(status)
@@ -360,7 +365,7 @@ impl TerminalView {
         if matches!(status, ConnectionStatus::Connected { .. }) {
             self.was_connected = true;
         }
-        self.phase = next_phase(&self.phase, status, self.was_connected);
+        self.phase = next_phase(&self.phase, status, self.was_connected, &self.host);
     }
 
     fn on_status(&mut self, status: &ConnectionStatus, cx: &mut Context<Self>) {
@@ -432,7 +437,9 @@ impl TerminalView {
         let sb = self.terminal.frame().scrollbar;
         let track = self.track_height();
         let y = f32::from(e.position.y - self.bounds.get().origin.y);
-        let Some((top, height)) = scrollbar_thumb(&sb, track) else { return };
+        let Some((top, height)) = scrollbar_thumb(&sb, track) else {
+            return;
+        };
         if (top..=top + height).contains(&y) {
             self.drag = Some((f32::from(e.position.y), sb.offset));
         } else {
@@ -501,7 +508,9 @@ impl TerminalView {
 
     fn on_left_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let Some(at) = self.grid_point(e.position) else { return };
+        let Some(at) = self.grid_point(e.position) else {
+            return;
+        };
         let clicks = e.click_count.min(u8::MAX as usize) as u8;
         let effect = self.selection.on(Gesture::Down { at, clicks }, self.terminal.frame().mouse_reporting);
         self.apply(effect, at, e.modifiers, window);
@@ -513,7 +522,9 @@ impl TerminalView {
         match self.grid_point(e.position) {
             Some(at) => self.apply(effect, at, e.modifiers, window),
             // No grid yet: nothing to report a release at.
-            None => self.apply(GestureEffect { report: None, ..effect }, GridPoint { col: 0, row: 0 }, e.modifiers, window),
+            None => {
+                self.apply(GestureEffect { report: None, ..effect }, GridPoint { col: 0, row: 0 }, e.modifiers, window)
+            }
         }
     }
 
@@ -646,7 +657,12 @@ impl TerminalView {
                     }
                 }),
             ),
-            action("Paste the selection", IconName::ContentPasteGo, Some("Alt+Insert"), run(|v, _, cx| v.paste_selection(cx))),
+            action(
+                "Paste the selection",
+                IconName::ContentPasteGo,
+                Some("Alt+Insert"),
+                run(|v, _, cx| v.paste_selection(cx)),
+            ),
             MenuItem::Divider,
             action(
                 "Select All",
@@ -815,6 +831,16 @@ fn toast(text: SharedString, kind: ToastKind, secs: u64, window: &mut Window, cx
     }
 }
 
+/// The host of the tab's profile (empty when it is gone).
+fn session_host(workspace: &Workspace, id: SessionId) -> String {
+    let Some(info) = workspace.open_sessions().into_iter().find(|s| s.id == id) else {
+        return String::new();
+    };
+    let sessions = workspace.sessions();
+    let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    sessions.session(&info.profile_id).map(|p| p.host.clone()).unwrap_or_default()
+}
+
 fn read_font_settings(workspace: &Workspace) -> FontSettings {
     let settings = workspace.settings();
     let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -897,7 +923,10 @@ impl Render for TerminalView {
                         .top_0()
                         .bottom_0()
                         .w(px(SCROLLBAR_WIDTH))
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.on_track_down(e, window, cx)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, e, window, cx| this.on_track_down(e, window, cx)),
+                        )
                         .child(
                             div()
                                 .absolute()
@@ -981,31 +1010,36 @@ mod tests {
 
     #[test]
     fn failure_before_connect_shows_banner() {
-        let msg = "Connection to h:22 timed out after 10 s".to_string();
-        let failed = ConnectionStatus::Failed { message: msg.clone() };
-        assert_eq!(next_phase(&TabPhase::Connecting, &failed, false), TabPhase::FailedBanner(msg));
-        // A stop before ever connecting is a banner too ("Disconnected from").
+        let failed = ConnectionStatus::Failed { message: "Connection to h:22 timed out after 10 s".into() };
+        assert_eq!(
+            next_phase(&TabPhase::Connecting, &failed, false, "web01"),
+            TabPhase::FailedBanner("Failed to connect to web01".into())
+        );
+        assert_eq!(next_phase(&TabPhase::Connecting, &connected(), false, "web01"), TabPhase::Connected);
+    }
+
+    #[test]
+    fn disconnect_before_connect_shows_disconnected_banner() {
         let stopped = ConnectionStatus::Stopped { message: "Connection cancelled".into() };
         assert_eq!(
-            next_phase(&TabPhase::Connecting, &stopped, false),
-            TabPhase::FailedBanner("Connection cancelled".into())
+            next_phase(&TabPhase::Connecting, &stopped, false, "web01"),
+            TabPhase::FailedBanner("Disconnected from web01".into())
         );
-        assert_eq!(next_phase(&TabPhase::Connecting, &connected(), false), TabPhase::Connected);
     }
 
     #[test]
     fn stop_after_connect_is_stopped_phase() {
         let stopped = ConnectionStatus::Stopped { message: "Process terminated with code 0".into() };
-        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true), TabPhase::Stopped);
+        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true, "h"), TabPhase::Stopped);
         let failed = ConnectionStatus::Failed { message: "x".into() };
-        assert_eq!(next_phase(&TabPhase::Connected, &failed, true), TabPhase::Stopped);
+        assert_eq!(next_phase(&TabPhase::Connected, &failed, true, "h"), TabPhase::Stopped);
     }
 
     #[test]
     fn restart_from_stopped_goes_connecting() {
-        assert_eq!(next_phase(&TabPhase::Stopped, &ConnectionStatus::Connecting, true), TabPhase::Connecting);
+        assert_eq!(next_phase(&TabPhase::Stopped, &ConnectionStatus::Connecting, true, "h"), TabPhase::Connecting);
         let banner = TabPhase::FailedBanner("x".into());
-        assert_eq!(next_phase(&banner, &ConnectionStatus::Connecting, false), TabPhase::Connecting);
+        assert_eq!(next_phase(&banner, &ConnectionStatus::Connecting, false, "h"), TabPhase::Connecting);
     }
 
     #[test]
@@ -1092,7 +1126,9 @@ mod tests {
         ] {
             assert_eq!(terminal_key_action(k, m), KeyAction::Swallow, "{k}");
         }
-        for (k, m) in [("c", mods(true, false, false)), ("a", mods(false, false, false)), ("x", mods(false, false, true))] {
+        for (k, m) in
+            [("c", mods(true, false, false)), ("a", mods(false, false, false)), ("x", mods(false, false, true))]
+        {
             assert_eq!(terminal_key_action(k, m), KeyAction::Send, "{k}");
         }
     }

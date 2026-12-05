@@ -101,6 +101,8 @@ const SASH_DOTS_FADE: Duration = Duration::from_secs(3);
 
 pub struct Root {
     workspace: Workspace,
+    /// Ends the app once the exit flush is done (`cx.quit`; tests record it).
+    quit: std::rc::Rc<dyn Fn(&mut gpui::App)>,
     title: SharedString,
     nav: Nav,
     sidebar_visible: bool,
@@ -150,6 +152,7 @@ impl Root {
             NexusEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
         });
         Root {
+            quit: std::rc::Rc::new(|cx: &mut gpui::App| cx.quit()),
             title,
             nav: Nav::default(),
             // `MainScreen.initialSidebarVisible` defaults to false.
@@ -363,6 +366,12 @@ impl Root {
         }
     }
 
+    /// Replaces what runs at the end of the exit (tests).
+    #[cfg(test)]
+    pub fn set_quit(&mut self, quit: impl Fn(&mut gpui::App) + 'static) {
+        self.quit = std::rc::Rc::new(quit);
+    }
+
     /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Exit {}?", self.title);
@@ -371,6 +380,7 @@ impl Root {
             self.title
         );
         let workspace = self.workspace.clone();
+        let quit = self.quit.clone();
         // Dialogs open through the root, which is being updated right now.
         window.defer(cx, move |window, cx| {
             confirm(window, cx, title, body, "Exit", true, move |_, cx| {
@@ -378,13 +388,13 @@ impl Root {
                 // per session by the core). The window close button and Alt+F4
                 // quit through `on_window_closed`, and main flushes after `run`.
                 // Dart's `ClipboardTempStore.cleanup()` has no Rust store to clean.
-                let workspace = workspace.clone();
+                let (workspace, quit) = (workspace.clone(), quit.clone());
                 cx.spawn(async move |cx| {
                     let flushed = workspace.clone();
                     cx.background_executor()
                         .spawn(async move { workspace.runtime().block_on(flushed.close_all_and_flush()) })
                         .await;
-                    cx.update(|cx| cx.quit());
+                    cx.update(|cx| quit(cx));
                 })
                 .detach();
             });

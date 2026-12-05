@@ -362,9 +362,9 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
 
 - Unreachable host: red bar at the bottom of the terminal (`errorColor` at 0.9,
   6/16 padding, white `error_outline` 16 px, message in white 12 px Consolas,
-  then Retry and Close Tab on white 0.2). The text is the core's status message
-  (e.g. "Connection to host:port timed out after 10 s") where Dart shows
-  "Failed to connect to <host>" / "Disconnected from <host>". Compare.
+  then Retry and Close Tab on white 0.2). Text as Dart: "Failed to connect to
+  <host>" (connect failed) or "Disconnected from <host>" (dropped before ever
+  connecting); no "Session stopped" block in that case.
 - Retry restarts in the same tab (yellow `[SYS] Restarting session to <host>...`
   line); Close Tab closes tab and session.
 - `exit` in a connected shell: the "Session stopped" block (in the terminal, not

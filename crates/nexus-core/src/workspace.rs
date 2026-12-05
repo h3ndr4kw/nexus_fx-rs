@@ -94,6 +94,9 @@ struct Session {
     logger: Option<Arc<SessionLogger>>,
     /// Counts connections; status from an older one is ignored.
     generation: AtomicU64,
+    /// `_wasEverConnected`: the stopped block (and auto-close) only follow
+    /// a session that was connected at some point.
+    ever_connected: std::sync::atomic::AtomicBool,
 }
 
 struct Inner {
@@ -365,6 +368,7 @@ impl Workspace {
             status: Mutex::new(ConnectionStatus::Connecting),
             logger,
             generation: AtomicU64::new(0),
+            ever_connected: std::sync::atomic::AtomicBool::new(false),
         });
 
         // The terminal's replies (ConPTY waits for the cursor position
@@ -643,9 +647,14 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     if session.generation.load(Ordering::Acquire) != generation {
         return false;
     }
+    if matches!(status, ConnectionStatus::Connected { .. }) {
+        session.ever_connected.store(true, Ordering::Release);
+    }
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
-    if matches!(status, ConnectionStatus::Stopped { .. }) {
+    // Dart (313ba7f, `initState`) shows the block only when
+    // `_wasEverConnected`; an earlier end is the tab's banner.
+    if matches!(status, ConnectionStatus::Stopped { .. }) && session.ever_connected.load(Ordering::Acquire) {
         // Dart shows the block and then, with auto-close on, closes the tab.
         session.terminal.feed_local(SESSION_STOPPED_BLOCK.as_bytes().to_vec());
         if lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect {
@@ -753,6 +762,7 @@ mod tests {
         let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
         let session = ws.inner.session(id).unwrap();
         let stale = session.generation.load(Ordering::Acquire);
+        session.ever_connected.store(true, Ordering::Release);
         *lock(&session.status) = stopped();
         ws.restart_session(id).unwrap();
         let current = session.generation.load(Ordering::Acquire);
@@ -769,6 +779,25 @@ mod tests {
         // Auto-close off: the current generation feeds the block.
         SettingsStore::update_blocking(&ws.inner.settings, |s| s.nexus_auto_close_tab_on_disconnect = false).unwrap();
         assert!(on_status(&ws.inner, id, current, stopped()).await);
+        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+        assert!(text.contains("Session stopped"), "{text}");
+        ws.close_session(id);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_never_connected_gets_no_stopped_block() {
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        // Outdate the real connection so only the statuses below count.
+        let generation = session.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        session.ever_connected.store(false, Ordering::Release);
+        assert!(on_status(&ws.inner, id, generation, stopped()).await);
+        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+        assert!(!text.contains("Session stopped"), "{text}");
+        let connected = ConnectionStatus::Connected { used_fallback: false, via: None };
+        assert!(on_status(&ws.inner, id, generation, connected).await);
+        assert!(on_status(&ws.inner, id, generation, stopped()).await);
         let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
         assert!(text.contains("Session stopped"), "{text}");
         ws.close_session(id);

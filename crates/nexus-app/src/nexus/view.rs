@@ -1090,6 +1090,25 @@ mod tests {
         panic!("timed out waiting for {what}");
     }
 
+    /// Types `exit` (again every 2 s: a shell that has just started may
+    /// drop input that arrives before its prompt) until `f` holds.
+    fn exit_until(
+        ws: &Workspace,
+        id: SessionId,
+        cx: &mut VisualTestContext,
+        what: &str,
+        mut f: impl FnMut(&mut VisualTestContext) -> bool,
+    ) {
+        let mut n = 0;
+        wait_until(cx, what, |cx| {
+            if n % 80 == 0 {
+                ws.send_command(&[id], "exit");
+            }
+            n += 1;
+            f(cx)
+        });
+    }
+
     /// `ssh_tab_view.dart`: a shell that ends after connecting leaves the
     /// "Session stopped" block; R restarts in the same tab, Enter closes it.
     #[gpui::test]
@@ -1102,16 +1121,14 @@ mod tests {
         let t = terminal(&view, id, cx);
         let ws = root.read_with(cx, |r, _| r.workspace().clone());
         wait_for(&t, cx, "connected", |t| *t.phase() == TabPhase::Connected);
-        ws.send_command(&[id], "exit");
-        wait_for(&t, cx, "stopped", |t| *t.phase() == TabPhase::Stopped);
+        exit_until(&ws, id, cx, "stopped", |cx| t.read_with(cx, |t, _| *t.phase() == TabPhase::Stopped));
         cx.simulate_keystrokes("x");
         assert_eq!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "other keys do nothing");
         cx.simulate_keystrokes("r");
         assert_ne!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "R restarted");
         wait_for(&t, cx, "connected again", |t| *t.phase() == TabPhase::Connected);
         assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"], "restarted in the same tab");
-        ws.send_command(&[id], "exit");
-        wait_for(&t, cx, "stopped again", |t| *t.phase() == TabPhase::Stopped);
+        exit_until(&ws, id, cx, "stopped again", |cx| t.read_with(cx, |t, _| *t.phase() == TabPhase::Stopped));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(titles(&view, Pane::Left, cx).is_empty());
@@ -1132,26 +1149,53 @@ mod tests {
         wait_until(cx, "connected", |_| {
             matches!(ws.status(id), Some(nexus_core::connection::ConnectionStatus::Connected { .. }))
         });
-        ws.send_command(&[id], "exit");
-        wait_until(cx, "the tab to close", |cx| titles(&view, Pane::Left, cx).is_empty());
+        exit_until(&ws, id, cx, "the tab to close", |cx| titles(&view, Pane::Left, cx).is_empty());
         assert_eq!(open_count(&root, cx), 0);
     }
 
-    /// Ctrl+Q, Exit: every session is closed and flushed before the quit.
+    /// Ctrl+Q, Exit: every session is closed and its log flushed before
+    /// the quit runs (the quit reads the logs from disk).
     #[gpui::test]
-    fn ctrl_q_exit_closes_and_flushes_every_session(cx: &mut TestAppContext) {
+    fn ctrl_q_exit_flushes_every_log_before_quitting(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
         let (root, cx) = root_window(cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
         let view = nexus(&root, cx);
         let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
-        view.update(cx, |v, cx| v.duplicate(a, cx));
-        assert_eq!(open_count(&root, cx), 2);
+        let b = view.update(cx, |v, cx| v.duplicate(a, cx)).unwrap();
+        let logs: Vec<_> = [a, b].iter().map(|id| ws.log_path(*id).expect("logging is on by default")).collect();
+        for id in [a, b] {
+            wait_until(cx, "connected", |_| {
+                matches!(ws.status(id), Some(nexus_core::connection::ConnectionStatus::Connected { .. }))
+            });
+        }
+        ws.send_command(&[a, b], "echo NEXUS_EXIT_MARK_22");
+        wait_until(cx, "the marker on screen", |_| {
+            [a, b].iter().all(|id| {
+                let text = ws.runtime().block_on(ws.read_text(*id, nexus_core::terminal::TextScope::Screen));
+                text.is_some_and(|t| t.matches("NEXUS_EXIT_MARK_22").count() >= 2)
+            })
+        });
+        let seen: Rc<RefCell<Option<(usize, Vec<String>)>>> = Rc::default();
+        let (seen_in, logs_in, ws_in) = (seen.clone(), logs.clone(), ws.clone());
+        root.update(cx, |r, _| {
+            r.set_quit(move |_| {
+                let texts = logs_in.iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect();
+                *seen_in.borrow_mut() = Some((ws_in.open_sessions().len(), texts));
+            })
+        });
         root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
         cx.simulate_keystrokes("ctrl-q");
         cx.run_until_parked();
         assert_eq!(modals(&root, cx), 1);
         let ok = cx.debug_bounds("confirm-ok").expect("Exit button").center();
         cx.simulate_click(ok, gpui::Modifiers::default());
-        wait_until(cx, "every session to close", |cx| open_count(&root, cx) == 0);
+        wait_until(cx, "the quit", |_| seen.borrow().is_some());
+        let (open, texts) = seen.borrow_mut().take().unwrap();
+        assert_eq!(open, 0, "every session closed before the quit");
+        for text in texts {
+            assert!(text.contains("NEXUS_EXIT_MARK_22"), "log flushed before the quit: {text:?}");
+        }
     }
 
     fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
