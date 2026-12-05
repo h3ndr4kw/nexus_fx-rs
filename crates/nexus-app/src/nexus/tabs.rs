@@ -121,10 +121,10 @@ impl Tabs {
     // Used only by tests until the terminal view and command pane (Task 19 on).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_tab(&self) -> Option<&Tab> {
-        if self.focused == Pane::Right {
-            if let Some(tab) = self.active[1].and_then(|i| self.right.get(i)) {
-                return Some(tab);
-            }
+        if self.focused == Pane::Right
+            && let Some(tab) = self.active[1].and_then(|i| self.right.get(i))
+        {
+            return Some(tab);
         }
         self.active[0].and_then(|i| self.left.get(i))
     }

@@ -107,11 +107,14 @@ impl RenderOnce for TextField {
 
 /// `checkboxTheme`: 18 px, radius 4, `inputBorder` outline, primary fill when
 /// checked with a white check (`onPrimary` on light themes).
+type CheckboxCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type ButtonCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
     checked: bool,
-    on_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    on_change: Option<CheckboxCallback>,
 }
 
 pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Checkbox {
@@ -211,7 +214,7 @@ pub struct DialogButton {
     kind: ButtonKind,
     label: SharedString,
     enabled: bool,
-    on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_click: ButtonCallback,
 }
 
 pub fn dialog_button(

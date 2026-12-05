@@ -80,15 +80,14 @@ impl FileExplorerService {
         });
 
         // Insert parent directory ".." if not root and no active filter
-        if filter_lower.is_empty() {
-            if let Some(parent) = target_dir.parent() {
-                if parent != target_dir {
-                    items.insert(
-                        0,
-                        FileExplorerItem::parent_dir(&parent.to_string_lossy()),
-                    );
-                }
-            }
+        if filter_lower.is_empty()
+            && let Some(parent) = target_dir.parent()
+            && parent != target_dir
+        {
+            items.insert(
+                0,
+                FileExplorerItem::parent_dir(&parent.to_string_lossy()),
+            );
         }
 
         Ok(items)

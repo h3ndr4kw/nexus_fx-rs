@@ -245,10 +245,11 @@ async fn load_key(auth: &SshAuth, home: &Path) -> Result<Option<Arc<PrivateKey>>
 
 fn candidate_hosts(ep: &SshEndpoint) -> Vec<String> {
     let mut hosts = vec![ep.host.trim().to_string()];
-    if let Some(fb) = ep.fallback_host.as_deref().map(str::trim) {
-        if !fb.is_empty() && fb != hosts[0] {
-            hosts.push(fb.to_string());
-        }
+    if let Some(fb) = ep.fallback_host.as_deref().map(str::trim)
+        && !fb.is_empty()
+        && fb != hosts[0]
+    {
+        hosts.push(fb.to_string());
     }
     hosts
 }
@@ -325,14 +326,14 @@ async fn run(
             let _ = io.status.send(ConnectionStatus::Connected { used_fallback, via });
             // A resize that arrived after the PTY size was read is still owed.
             let latest = *size.lock().unwrap_or_else(|e| e.into_inner());
-            session_loop(session, latest, &io, &mut commands).await;
+            session_loop(*session, latest, &io, &mut commands).await;
         }
         Outcome::Failed(message) => fail(&io, message).await,
     }
 }
 
 enum Outcome {
-    Connected { session: Established, used_fallback: bool, via: Option<String> },
+    Connected { session: Box<Established>, used_fallback: bool, via: Option<String> },
     Failed(String),
 }
 
@@ -385,7 +386,7 @@ async fn connect_direct(
             open_shell(handle, host, spec.target.port, size).await
         };
         match attempt.await {
-            Ok(session) => return Outcome::Connected { session, used_fallback: i > 0, via: None },
+            Ok(session) => return Outcome::Connected { session: Box::new(session), used_fallback: i > 0, via: None },
             Err(AttemptError::HostKeyRejected(message)) => {
                 say(io, 31, &format!("✖ {message}")).await;
                 return Outcome::Failed(message);
@@ -473,7 +474,7 @@ async fn connect_via_jump(
                 Ok(mut session) => {
                     session.jump = Some(jump_handle);
                     return Outcome::Connected {
-                        session,
+                        session: Box::new(session),
                         used_fallback: ji > 0 || ti > 0,
                         via: Some(jump_host.clone()),
                     };
@@ -862,13 +863,13 @@ async fn session_loop(
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                if let Some((size, _)) = pending.take() {
-                    if size != last_sent {
-                        last_sent = size;
-                        tokio::select! {
-                            _ = writer.window_change(size.0 as u32, size.1 as u32, 0, 0) => {}
-                            _ = &mut end_rx => break "Connection lost".to_string(),
-                        }
+                if let Some((size, _)) = pending.take()
+                    && size != last_sent
+                {
+                    last_sent = size;
+                    tokio::select! {
+                        _ = writer.window_change(size.0 as u32, size.1 as u32, 0, 0) => {}
+                        _ = &mut end_rx => break "Connection lost".to_string(),
                     }
                 }
             }

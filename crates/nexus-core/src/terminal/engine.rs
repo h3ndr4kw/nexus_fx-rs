@@ -208,7 +208,7 @@ mod tests {
             e.write(format!("r{i}\r\n").as_bytes());
         }
         let total = e.frame().scrollbar.total_rows;
-        assert!(total >= 500 && total < 5000, "total rows {total}");
+        assert!((500..5000).contains(&total), "total rows {total}");
     }
 
     #[test]
@@ -219,7 +219,7 @@ mod tests {
             e.write(format!("{full}\r\n").as_bytes());
         }
         let total = e.frame().scrollbar.total_rows;
-        assert!(total >= 1000 && total < 3000, "total rows {total}");
+        assert!((1000..3000).contains(&total), "total rows {total}");
     }
 
     #[test]

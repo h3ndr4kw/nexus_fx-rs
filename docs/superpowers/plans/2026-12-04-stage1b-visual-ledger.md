@@ -10,6 +10,24 @@ differs because `<reason>` / to check.
   name has no DirectWrite face, so Flutter most likely falls back to its default
   (Segoe UI). The Rust shell uses gpui's default (Segoe UI). Compare the title
   and sidebar labels.
+- `Alt+1`...`Alt+4` on the Nexus page: Dart's `main_screen.dart` handles them
+  globally and returns `true`, shadowing the Nexus tab view's own `Alt+1`...`9`
+  for `1`...`4`. Rust follows Dart (global only); confirm whether `Alt+1`...`4`
+  should stay global or switch tabs when Nexus is active.
+- `Ctrl+0`: Dart's global handler focuses the sidebar on every page, shadowing
+  the terminal's `Ctrl+0` zoom reset. Rust keeps `Ctrl+0` global (`FocusSidebar`)
+  and uses `Ctrl+Shift+0` / `Ctrl+Alt+0` for zoom reset; confirm if desired.
+
+## Automated verification (Task 23)
+
+- `cargo build --release`: passed.
+- `target\release\nexus-app.exe --smoke`: printed `smoke ok`, exited 0.
+- `cargo test --workspace`: all unit, integration (`redaction`, `ssh_direct`,
+  `ssh_routes`, `workspace`), and `smoke` tests passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed with 0 warnings.
+- Interactive side-by-side visual checks (`to check` lines below) remain for
+  manual inspection of `target\release\nexus-app.exe` against the Dart app at
+  1280 x 780.
 
 ## Task 8: window shell, title bar, sidebar, pages, toasts, startup
 

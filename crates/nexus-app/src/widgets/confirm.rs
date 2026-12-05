@@ -12,12 +12,14 @@ use crate::theme::palette::Rgba8;
 use crate::widgets::dialog::{close_modal, open_modal, swallow_mouse_down};
 use crate::widgets::field::{ButtonKind, dialog_button};
 
+type ConfirmCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 struct ConfirmDialog {
     title: SharedString,
     body: SharedString,
     confirm_label: SharedString,
     destructive: bool,
-    on_confirm: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_confirm: ConfirmCallback,
     focus: FocusHandle,
 }
 

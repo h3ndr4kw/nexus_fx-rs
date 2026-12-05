@@ -118,7 +118,7 @@ pub fn rank(query: &str, entries: &[Vec<&str>]) -> Vec<Ranked> {
             out.push(Ranked { index, score: best, positions: label.map(|m| m.positions).unwrap_or_default() });
         }
     }
-    out.sort_by(|a, b| b.score.cmp(&a.score));
+    out.sort_by_key(|a| std::cmp::Reverse(a.score));
     out
 }
 

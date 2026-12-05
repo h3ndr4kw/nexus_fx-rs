@@ -556,7 +556,7 @@ impl TerminalView {
         let terminal = self.terminal.clone();
         cx.spawn(async move |_, cx| {
             if let Some(text) = terminal.selection_text().await.filter(|t| !t.is_empty()) {
-                let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
             }
         })
         .detach();
@@ -638,7 +638,8 @@ impl TerminalView {
             enabled: true,
             on_click,
         };
-        let copy: Rc<dyn Fn(&mut Window, &mut App)> = if has_selection {
+        type CopyCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+        let copy: CopyCallback = if has_selection {
             run(|v, _, cx| v.copy_selection(cx))
         } else {
             Rc::new(|window: &mut Window, cx: &mut App| {
@@ -1136,8 +1137,7 @@ mod tests {
     #[test]
     fn selection_is_read_from_the_frame() {
         use nexus_core::terminal::frame::Row;
-        let mut frame = Frame::default();
-        frame.lines = vec![Row::default(), Row::default()];
+        let mut frame = Frame { lines: vec![Row::default(), Row::default()], ..Default::default() };
         assert!(!frame_has_selection(&frame));
         frame.lines[1].selection = Some((0, 4));
         assert!(frame_has_selection(&frame));

@@ -211,12 +211,14 @@ type Action = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// A dialog with a draggable title bar. Alt+arrows nudge it (Alt+Shift for
 /// bigger steps), Alt+Home and a double click on the title bar recentre it.
+type CloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct DraggableDialog {
     title: SharedString,
     icon: Option<(IconName, Option<Rgba8>)>,
     actions: Vec<Action>,
     content: AnyView,
-    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close: Option<CloseCallback>,
     min: Size<f32>,
     max: Size<f32>,
     /// From the centred position.
@@ -335,7 +337,7 @@ impl DraggableDialog {
         }
     }
 
-    fn close(on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>, window: &mut Window, cx: &mut App) {
+    fn close(on_close: Option<CloseCallback>, window: &mut Window, cx: &mut App) {
         match on_close {
             Some(f) => f(window, cx),
             None => close_modal(window, cx),

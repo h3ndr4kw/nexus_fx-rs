@@ -108,10 +108,10 @@ fn resolve_list(
 
     let mut matched: Vec<&'static str> = Vec::new();
     for name in body.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = defaults.iter().find(|d| d.eq_ignore_ascii_case(name)) {
-            if !matched.contains(found) {
-                matched.push(found);
-            }
+        if let Some(found) = defaults.iter().find(|d| d.eq_ignore_ascii_case(name))
+            && !matched.contains(found)
+        {
+            matched.push(found);
         }
     }
     if matched.is_empty() {

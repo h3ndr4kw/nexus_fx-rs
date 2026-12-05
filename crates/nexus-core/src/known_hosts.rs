@@ -296,7 +296,7 @@ impl KnownHosts {
         let h = norm_host(host);
         let stale = |e: &Entry| same_kind(e, &h, port, key_type, fingerprint);
         self.session.retain(|e| !stale(e));
-        let had_persisted = self.entries.iter().any(|e| stale(e));
+        let had_persisted = self.entries.iter().any(stale);
         let entry = Entry {
             host: h.clone(),
             port,

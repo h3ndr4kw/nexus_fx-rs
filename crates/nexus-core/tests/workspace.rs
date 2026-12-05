@@ -765,7 +765,7 @@ async fn no_frame_ready_after_closed() {
         terminal.feed_local(b"more\r\n".to_vec());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    while let Ok(e) = rx.try_recv() {
+    if let Ok(e) = rx.try_recv() {
         panic!("event after Closed: {e:?}");
     }
 }

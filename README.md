@@ -6,8 +6,10 @@ explorer). The Flutter/Dart app at `../nexus_fx` is the reference for how it
 looks and behaves.
 
 The work happens in stages; see `docs/superpowers/specs/` and
-`docs/superpowers/plans/`. Stage 1A (this state) is the UI-free core plus a
-bare terminal window; the real UI arrives in Stage 1B.
+`docs/superpowers/plans/`. Stage 1A built the UI-free `nexus-core`, and Stage 1B
+delivers the `nexus-app` desktop shell (window chrome, sidebar, command palette,
+Sessions & Properties dialogs, host-key prompt, Nexus tabs/split panes, and
+the Ghostty-backed terminal view).
 
 ## Layout
 
@@ -46,8 +48,8 @@ Build and run the app:
 
 ```powershell
 cargo build --release -p nexus-app
-target\release\nexus-app.exe            # the terminal window
-target\release\nexus-app.exe --smoke    # types a command, prints "smoke ok", exits 0
+target\release\nexus-app.exe            # the desktop app
+target\release\nexus-app.exe --smoke    # opens the LOCAL tab, types a command, prints "smoke ok", exits 0
 ```
 
 Tests:

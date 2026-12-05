@@ -493,10 +493,10 @@ impl Workspace {
     /// skipped.
     pub fn send_bytes(&self, ids: &[SessionId], bytes: &[u8]) {
         for id in ids {
-            if let Some(session) = self.inner.session(*id) {
-                if let Some(conn) = lock(&session.connection).clone() {
-                    conn.send(bytes.to_vec());
-                }
+            if let Some(session) = self.inner.session(*id)
+                && let Some(conn) = lock(&session.connection).clone()
+            {
+                conn.send(bytes.to_vec());
             }
         }
     }

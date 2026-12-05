@@ -30,10 +30,12 @@ pub enum MenuItem {
         icon: Option<&'static str>,
         shortcut: Option<&'static str>,
         enabled: bool,
-        on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+        on_click: MenuClickCallback,
     },
     Divider,
 }
+
+type MenuClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl MenuItem {
     fn is_selectable(&self) -> bool {

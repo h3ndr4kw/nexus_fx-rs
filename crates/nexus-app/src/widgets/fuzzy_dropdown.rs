@@ -49,11 +49,14 @@ fn placement(top: f32, bottom: f32, viewport_height: f32) -> (bool, f32) {
 }
 
 /// The trigger. Build with [`FuzzyDropdown::new`] inside `cx.new`.
+type SelectCallback<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+type PickCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 pub struct FuzzyDropdown<T: Clone + 'static> {
     items: Rc<Vec<T>>,
     label: fn(&T) -> String,
     selected: Option<usize>,
-    on_select: Rc<dyn Fn(&T, &mut Window, &mut App)>,
+    on_select: SelectCallback<T>,
     hint: SharedString,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -180,7 +183,7 @@ struct FuzzyOverlay {
     bounds: Bounds<Pixels>,
     up: bool,
     available: f32,
-    on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    on_pick: PickCallback,
     _subscription: Subscription,
 }
 

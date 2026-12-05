@@ -1176,7 +1176,8 @@ mod tests {
                 text.is_some_and(|t| t.matches("NEXUS_EXIT_MARK_22").count() >= 2)
             })
         });
-        let seen: Rc<RefCell<Option<(usize, Vec<String>)>>> = Rc::default();
+        type SeenExit = Rc<RefCell<Option<(usize, Vec<String>)>>>;
+        let seen: SeenExit = Rc::default();
         let (seen_in, logs_in, ws_in) = (seen.clone(), logs.clone(), ws.clone());
         root.update(cx, |r, _| {
             r.set_quit(move |_| {

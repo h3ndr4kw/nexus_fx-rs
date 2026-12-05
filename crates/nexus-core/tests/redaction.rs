@@ -78,8 +78,7 @@ fn explorer_target_and_settings_hide_secrets() {
     assert_hidden(&format!("{t:?}"));
 
     // Blocks the app does not know are kept verbatim and may hold anything.
-    let mut s = Settings::default();
-    s.unknown_blocks = vec![format!("remembered_password: {SECRET}\n")];
+    let s = Settings { unknown_blocks: vec![format!("remembered_password: {SECRET}\n")], ..Default::default() };
     let shown = format!("{s:?}");
     assert_hidden(&shown);
     assert!(shown.contains("nexus_pulse_style"), "{shown}");

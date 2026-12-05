@@ -116,10 +116,10 @@ fn enum_into<T: Copy>(
     matches: impl Fn(T, &str) -> bool,
     out: &mut T,
 ) {
-    if let Some(v) = text(map, key) {
-        if let Some(found) = all.iter().find(|e| matches(**e, &v)) {
-            *out = *found;
-        }
+    if let Some(v) = text(map, key)
+        && let Some(found) = all.iter().find(|e| matches(**e, &v))
+    {
+        *out = *found;
     }
 }
 
@@ -144,8 +144,7 @@ fn dedup(items: Vec<String>) -> Vec<String> {
 pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     let doc: Value =
         serde_yaml::from_str(text_in).map_err(|e| SettingsError::Parse(e.to_string()))?;
-    let mut s = Settings::default();
-    s.unknown_blocks = unknown_blocks(text_in);
+    let mut s = Settings { unknown_blocks: unknown_blocks(text_in), ..Default::default() };
     let Value::Mapping(m) = &doc else {
         return Ok(s);
     };
@@ -156,10 +155,10 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     flag(m, "nexus_cascade_exit", &mut s.nexus_cascade_exit);
     flag(m, "nexus_runbook_show_send_progress", &mut s.nexus_runbook_show_send_progress);
     flag(m, "nexus_runbook_auto_close", &mut s.nexus_runbook_auto_close);
-    if let Some(d) = text(m, "nexus_runbook_auto_close_delay").and_then(|v| v.trim().parse::<i64>().ok()) {
-        if (1..=30).contains(&d) {
-            s.nexus_runbook_auto_close_delay = d;
-        }
+    if let Some(d) = text(m, "nexus_runbook_auto_close_delay").and_then(|v| v.trim().parse::<i64>().ok())
+        && (1..=30).contains(&d)
+    {
+        s.nexus_runbook_auto_close_delay = d;
     }
     flag(m, "show_nodes_tab", &mut s.show_nodes_tab);
     num_into(m, "floating_command_width", 20.0, 100.0, &mut s.floating_command_width);
@@ -199,16 +198,16 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
 
     if let Some(v) = get(m, "nodes_page_view") {
         if let Value::Mapping(n) = v {
-            if let Some(Value::Sequence(items)) = get(n, "enabled") {
-                if !items.is_empty() {
-                    let parsed: Vec<String> = items
-                        .iter()
-                        .filter_map(|i| scalar(i).and_then(|t| choose(&NODE_VIEW, &t)))
-                        .map(String::from)
-                        .collect();
-                    if !parsed.is_empty() {
-                        s.nodes_page_view_enabled = dedup(parsed);
-                    }
+            if let Some(Value::Sequence(items)) = get(n, "enabled")
+                && !items.is_empty()
+            {
+                let parsed: Vec<String> = items
+                    .iter()
+                    .filter_map(|i| scalar(i).and_then(|t| choose(&NODE_VIEW, &t)))
+                    .map(String::from)
+                    .collect();
+                if !parsed.is_empty() {
+                    s.nodes_page_view_enabled = dedup(parsed);
                 }
             }
             if let Some(cur) = text(n, "current") {
@@ -467,9 +466,11 @@ mod tests {
 
     #[test]
     fn themes_are_snake_case_and_other_enums_camel_case() {
-        let mut s = Settings::default();
-        s.app_theme = AppTheme::TokyoNightStorm;
-        s.nexus_terminal_theme_mode = TerminalThemeMode::FollowAppTheme;
+        let s = Settings {
+            app_theme: AppTheme::TokyoNightStorm,
+            nexus_terminal_theme_mode: TerminalThemeMode::FollowAppTheme,
+            ..Default::default()
+        };
         let out = render_settings(&s);
         assert!(out.contains("app_theme: \"tokyo_night_storm\"\n"));
         assert!(out.contains("nexus_terminal_theme_mode: \"followAppTheme\"\n"));
@@ -496,8 +497,7 @@ mod tests {
 
     #[test]
     fn single_quoted_paths_escape_quotes_and_keep_backslashes() {
-        let mut s = Settings::default();
-        s.logs_folder = r"D:\it's\logs".into();
+        let s = Settings { logs_folder: r"D:\it's\logs".into(), ..Default::default() };
         let out = render_settings(&s);
         assert!(out.contains("logs_folder: 'D:\\it''s\\logs'\n"));
         assert_eq!(parse_settings(&out).unwrap().logs_folder, r"D:\it's\logs");
@@ -506,9 +506,11 @@ mod tests {
     #[test]
     fn control_characters_round_trip_in_double_quoted_values() {
         let nasty = "a\u{1}b\u{1b}[31mc\u{7f}d\u{0}e\u{85}f\u{2028}g\u{2029}h\u{8}\u{c}\"\\'";
-        let mut s = Settings::default();
-        s.remembered_username = nasty.into();
-        s.gilan_dashboard_url = nasty.into();
+        let s = Settings {
+            remembered_username: nasty.into(),
+            gilan_dashboard_url: nasty.into(),
+            ..Default::default()
+        };
         let out = render_settings(&s);
         for c in out.chars().filter(|c| *c != '\n') {
             assert!(!c.is_control() && c != '\u{2028}' && c != '\u{2029}', "raw control char {c:?} in\n{out}");
@@ -521,10 +523,12 @@ mod tests {
     #[test]
     fn control_characters_in_single_quoted_path_fields_fall_back_to_double_quotes() {
         let nasty = "D:\\it's\u{1}\u{1b}\u{7f}logs";
-        let mut s = Settings::default();
-        s.logs_folder = nasty.into();
-        s.runbook_folder = nasty.into();
-        s.local_shell = nasty.into();
+        let s = Settings {
+            logs_folder: nasty.into(),
+            runbook_folder: nasty.into(),
+            local_shell: nasty.into(),
+            ..Default::default()
+        };
         let out = render_settings(&s);
         assert!(!out.contains("logs_folder: '"), "{out}");
         for c in out.chars().filter(|c| *c != '\n') {
@@ -534,8 +538,7 @@ mod tests {
         assert_eq!((back.logs_folder.as_str(), back.runbook_folder.as_str()), (nasty, nasty));
         assert_eq!(back.local_shell, nasty);
         // A normal path keeps Dart's single quotes.
-        let mut s = Settings::default();
-        s.logs_folder = r"D:\logs".into();
+        let s = Settings { logs_folder: r"D:\logs".into(), ..Default::default() };
         assert!(render_settings(&s).contains("logs_folder: 'D:\\logs'\n"));
     }
 

@@ -33,8 +33,7 @@ impl PlaybookParser {
         let normalized = file_path.replace('\\', "/");
         normalized
             .split('/')
-            .filter(|s| !s.is_empty())
-            .next_back()
+            .rfind(|s| !s.is_empty())
             .unwrap_or("Untitled")
             .to_string()
     }

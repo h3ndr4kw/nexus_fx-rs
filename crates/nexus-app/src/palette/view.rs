@@ -39,13 +39,15 @@ pub fn move_selection(selected: usize, shown: usize, delta: i32) -> usize {
     (selected as i64 + i64::from(delta)).clamp(0, shown as i64 - 1) as usize
 }
 
+type PaletteSelectCallback = Rc<dyn Fn(PaletteEntry, &mut Window, &mut App)>;
+
 pub struct CommandPalette {
     entries: Vec<PaletteEntry>,
     shown: Vec<usize>,
     selected: usize,
     input: Entity<InputState>,
     scroll: ScrollHandle,
-    on_select: Rc<dyn Fn(PaletteEntry, &mut Window, &mut App)>,
+    on_select: PaletteSelectCallback,
     _subscription: Subscription,
 }
 
