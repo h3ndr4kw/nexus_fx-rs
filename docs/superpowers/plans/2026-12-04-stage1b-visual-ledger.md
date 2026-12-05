@@ -349,6 +349,11 @@ Dart reference: `lib/widgets/ssh_tab_view.dart` @ 313ba7f.
   uses the default SnackBar colour), "Terminal output saved to <path>" (Success,
   4 s), "Failed to save terminal output: <e>" (Error), "Log path copied &
   opened: <path>". Save also writes Dart's green ✔ / red ✖ line in the terminal.
-- Selection state is tracked in the view (set by gestures/Select All, cleared by
-  press/paste/Clear Buffer); if the engine drops a selection on output, Ctrl+C
-  may be swallowed once without sending ^C. Check over SSH with streaming output.
+- Selection state is read live from the published frame (any row with a
+  selection), so a selection the engine drops (alt screen, resize, eviction)
+  no longer swallows Ctrl+C. A selection scrolled wholly out of the viewport
+  counts as none (Ctrl+C then sends ^C); compare with Dart.
+- A press reported to a mouse-reporting program gets no release when the
+  gesture turns into a drag (xterm reports taps only). Check in `vim` with
+  `set mouse=a`: press, drag, release, then type, and see that vim is not stuck
+  in a drag.

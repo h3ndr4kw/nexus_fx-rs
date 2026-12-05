@@ -1053,4 +1053,91 @@ mod tests {
         assert_eq!(size(cx), 18.0);
         cleanup(&root, cx);
     }
+
+    /// Waits in real time (the session runs on its own threads) until `f`
+    /// holds for the terminal view.
+    fn wait_for(t: &Entity<TerminalView>, cx: &mut VisualTestContext, what: &str, f: impl Fn(&TerminalView) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if t.read_with(cx, |t, _| f(t)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|i| i.text())
+    }
+
+    /// `_handleKeyEvent`: Ctrl+C copies only while a selection is up, read
+    /// live; once the engine drops the selection it goes to the program.
+    #[gpui::test]
+    fn ctrl_c_copies_a_selection_and_falls_through_once_it_is_gone(cx: &mut TestAppContext) {
+        use crate::terminal::gestures::{ClipboardKey, clipboard_key};
+        use nexus_core::terminal::input::Mods;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, a, cx);
+        wait_for(&t, cx, "the shell prompt", |t| t.terminal().frame().lines.iter().any(|l| !l.runs.is_empty()));
+        // Let the shell finish drawing its first screen.
+        std::thread::sleep(Duration::from_millis(500));
+        t.read_with(cx, |t, _| t.terminal().feed_local(b"marker-text\r\n".to_vec()));
+        cx.simulate_keystrokes("ctrl-a");
+        wait_for(&t, cx, "a selection", |t| t.has_selection());
+        cx.simulate_keystrokes("ctrl-c");
+        for _ in 0..200 {
+            if clipboard(cx).is_some_and(|c| c.contains("marker-text")) {
+                break;
+            }
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(clipboard(cx).unwrap_or_default().contains("marker-text"), "Ctrl+C copied the selection");
+
+        // The engine drops the selection when the program enters the alternate screen.
+        t.read_with(cx, |t, _| t.terminal().feed_local(b"\x1b[?1049h".to_vec()));
+        wait_for(&t, cx, "the selection to go", |t| !t.has_selection());
+        let ctrl = Mods { ctrl: true, shift: false, alt: false, meta: false };
+        assert_eq!(clipboard_key("c", ctrl, t.read_with(cx, |t, _| t.has_selection())), ClipboardKey::None);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx).as_deref(), Some("untouched"), "no copy: ^C went to the program");
+        cleanup(&root, cx);
+    }
+
+    /// A right click goes to a program that reports the mouse; otherwise
+    /// it opens the context menu.
+    #[gpui::test]
+    fn right_click_opens_the_menu_only_without_mouse_reporting(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let a = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, a, cx);
+        wait_for(&t, cx, "the shell prompt", |t| t.terminal().frame().lines.iter().any(|l| !l.runs.is_empty()));
+        std::thread::sleep(Duration::from_millis(500));
+        let right_click = |cx: &mut VisualTestContext| {
+            let at = t.read_with(cx, |t, _| t.center());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        t.read_with(cx, |t, _| t.terminal().feed_local(b"\x1b[?1000h".to_vec()));
+        wait_for(&t, cx, "mouse reporting on", |t| t.terminal().frame().mouse_reporting);
+        right_click(cx);
+        assert_eq!(modals(&root, cx), 0, "the program got the click, no menu");
+        t.read_with(cx, |t, _| t.terminal().feed_local(b"\x1b[?1000l".to_vec()));
+        wait_for(&t, cx, "mouse reporting off", |t| !t.terminal().frame().mouse_reporting);
+        right_click(cx);
+        assert_eq!(modals(&root, cx), 1, "the context menu opened");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cleanup(&root, cx);
+    }
+
 }

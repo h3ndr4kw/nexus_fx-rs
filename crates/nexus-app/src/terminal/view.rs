@@ -14,7 +14,7 @@ use gpui::{
 };
 use nexus_core::settings::TerminalFontFamily;
 use nexus_core::terminal::actor::TerminalHandle;
-use nexus_core::terminal::frame::Scrollbar;
+use nexus_core::terminal::frame::{Frame, Scrollbar};
 use nexus_core::terminal::input::{Mods, MouseButton as TermButton, MouseInput, MouseKind};
 use nexus_core::terminal::{GridPoint, Scroll, SelectionRequest, TerminalColors};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
@@ -210,8 +210,6 @@ pub struct TerminalView {
     /// Thumb drag in progress: pointer y where it started and the offset then.
     drag: Option<(f32, usize)>,
     selection: SelectionTracker,
-    /// Whether a selection is up (`_controller.selection != null`).
-    has_selection: bool,
     active: bool,
     _events: Task<()>,
 }
@@ -264,7 +262,6 @@ impl TerminalView {
             wheel_rest: 0.0,
             drag: None,
             selection: SelectionTracker::default(),
-            has_selection: false,
             active: true,
             _events: task,
         }
@@ -377,8 +374,14 @@ impl TerminalView {
     }
 
     fn set_selection(&mut self, request: SelectionRequest) {
-        self.has_selection = request != SelectionRequest::Clear;
         self.terminal.select(request);
+    }
+
+    /// `_controller.selection != null`, read live from the published frame
+    /// so a selection the engine dropped (erase, alt screen, resize) counts
+    /// as gone.
+    pub fn has_selection(&self) -> bool {
+        frame_has_selection(&self.terminal.frame())
     }
 
     fn on_left_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -391,9 +394,12 @@ impl TerminalView {
 
     fn on_left_up(&mut self, e: &MouseUpEvent, window: &mut Window) {
         self.drag = None;
-        let at = self.grid_point(e.position).unwrap_or(GridPoint { col: 0, row: 0 });
         let effect = self.selection.on(Gesture::Up, self.terminal.frame().mouse_reporting);
-        self.apply(effect, at, e.modifiers, window);
+        match self.grid_point(e.position) {
+            Some(at) => self.apply(effect, at, e.modifiers, window),
+            // No grid yet: nothing to report a release at.
+            None => self.apply(GestureEffect { report: None, ..effect }, GridPoint { col: 0, row: 0 }, e.modifiers, window),
+        }
     }
 
     /// Right button: a program tracking the mouse gets the click; otherwise
@@ -492,7 +498,7 @@ impl TerminalView {
     /// (not on the Nexus page's terminal yet).
     fn context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let has_selection = self.has_selection;
+        let has_selection = self.has_selection();
         let run = |f: fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>)| {
             let this = this.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -565,9 +571,10 @@ impl TerminalView {
         let k = &event.keystroke;
         let mods = mods_of(k.modifiers);
         cx.stop_propagation();
-        match clipboard_key(&k.key, mods, self.has_selection) {
+        let has_selection = self.has_selection();
+        match clipboard_key(&k.key, mods, has_selection) {
             ClipboardKey::Copy | ClipboardKey::CopyAlways => {
-                if self.has_selection {
+                if has_selection {
                     self.copy_selection(cx);
                 }
                 return;
@@ -653,6 +660,23 @@ impl TerminalView {
             self.font_size = clamp_font_size(now.size);
             self.metrics = None;
         }
+    }
+}
+
+/// Whether any row of `frame` shows a selection.
+pub fn frame_has_selection(frame: &Frame) -> bool {
+    frame.lines.iter().any(|l| l.selection.is_some())
+}
+
+#[cfg(test)]
+impl TerminalView {
+    pub fn terminal(&self) -> &TerminalHandle {
+        &self.terminal
+    }
+
+    /// The window position of the middle of the terminal area.
+    pub fn center(&self) -> Point<Pixels> {
+        self.bounds.get().center()
     }
 }
 
@@ -834,6 +858,16 @@ mod tests {
         for (k, m) in [("c", mods(true, false, false)), ("a", mods(false, false, false)), ("x", mods(false, false, true))] {
             assert_eq!(terminal_key_action(k, m), KeyAction::Send, "{k}");
         }
+    }
+
+    #[test]
+    fn selection_is_read_from_the_frame() {
+        use nexus_core::terminal::frame::Row;
+        let mut frame = Frame::default();
+        frame.lines = vec![Row::default(), Row::default()];
+        assert!(!frame_has_selection(&frame));
+        frame.lines[1].selection = Some((0, 4));
+        assert!(frame_has_selection(&frame));
     }
 
     #[test]
