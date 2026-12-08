@@ -73,6 +73,23 @@ fn walk_order_is_depth_first_by_name_ignoring_case() {
     assert_eq!(sessions, ["c", "d", "a2", "e", "b", "C"]);
 }
 
+/// Dart reads the time with a stat of the folder; on Windows the parent's
+/// listing can still hold the time from before the last change inside it.
+#[test]
+fn a_folder_time_comes_from_a_stat_of_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "F5/a.nxsh", &session(Some("a")));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    put(root, "F5/b.nxsh", &session(Some("b")));
+
+    let load = load(root);
+
+    let stat = fs::metadata(root.join("F5")).unwrap().modified().unwrap();
+    let expected = chrono::DateTime::<chrono::Local>::from(stat).naive_local();
+    assert_eq!(load.folders[0].modified_at, expected);
+}
+
 #[test]
 fn a_broken_or_wrongly_typed_file_is_reported_and_the_rest_load() {
     let dir = tempfile::tempdir().unwrap();

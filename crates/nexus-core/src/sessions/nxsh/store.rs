@@ -142,8 +142,11 @@ fn list(dir: &Path) -> io::Result<Vec<Listed>> {
         } else {
             Kind::Other
         };
+        // A stat of the folder itself (Dart `entity.stat()`), not
+        // `entry.metadata()`: on Windows the parent's listing can hold a
+        // time from before the last change inside the folder.
         let modified = match kind {
-            Kind::Directory => entry.metadata().and_then(|m| m.modified()).ok(),
+            Kind::Directory => fs::symlink_metadata(entry.path()).and_then(|m| m.modified()).ok(),
             _ => None,
         };
         listed.push(Listed { name: entry.file_name().to_string_lossy().into_owned(), kind, modified });
