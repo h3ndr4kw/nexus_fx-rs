@@ -2,8 +2,10 @@
 //! in the Dart repository.
 
 mod format;
+mod store;
 
 pub use format::{
     decode_nxsh, encode_nxsh, file_name_problem, safe_file_name, session_signature, DecodedSession,
     NXSH_EXTENSION, NXSH_FOLDER_FILE,
 };
+pub use store::{NxshLoad, NxshStore};
