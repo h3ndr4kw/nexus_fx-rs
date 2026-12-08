@@ -2,7 +2,7 @@
 //! (`lib/models/session_models.dart`). Parsing mirrors Dart `fromJson`: a
 //! missing or wrongly typed field takes its default, except `id`.
 
-use chrono::{DateTime, Local, NaiveDateTime};
+use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use serde_json::{Map, Number, Value};
 
 use super::vault::{decrypt, encrypt};
@@ -263,8 +263,13 @@ fn parse_local_time(text: &str) -> Option<NaiveDateTime> {
         .map(|t| t.with_timezone(&Local).naive_local())
 }
 
+/// Dart `toIso8601String`: milliseconds, or microseconds when there are some.
 fn format_time(t: &NaiveDateTime) -> String {
-    t.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    if (t.nanosecond() / 1000).is_multiple_of(1000) {
+        t.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
+    } else {
+        t.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    }
 }
 
 fn required_id(o: &Map<String, Value>, what: &str) -> Result<String, SessionsError> {
@@ -302,7 +307,7 @@ fn parse_web_links(o: &Map<String, Value>) -> Vec<WebLink> {
     }
 }
 
-fn parse_session(v: &Value) -> Result<SessionProfile, SessionsError> {
+pub(crate) fn parse_session(v: &Value) -> Result<SessionProfile, SessionsError> {
     let o = v
         .as_object()
         .ok_or_else(|| SessionsError::Parse("session is not an object".into()))?;
@@ -374,8 +379,8 @@ fn opt_string(v: &Option<String>) -> Value {
     v.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))
 }
 
-fn opt_secret(v: &Option<String>) -> Value {
-    v.as_ref().map_or(Value::Null, |s| Value::String(encrypt(s)))
+fn opt_secret(v: &Option<String>, secret: &dyn Fn(&str) -> String) -> Value {
+    v.as_ref().map_or(Value::Null, |s| Value::String(secret(s)))
 }
 
 fn folder_json(f: &SessionFolder) -> Value {
@@ -389,6 +394,12 @@ fn folder_json(f: &SessionFolder) -> Value {
 }
 
 fn session_json(s: &SessionProfile) -> Value {
+    Value::Object(session_body(s, &encrypt))
+}
+
+/// The session's JSON object in Dart `toJson` order. `secret` turns a stored
+/// password into the text written for it (encrypted, or as is for a signature).
+pub(crate) fn session_body(s: &SessionProfile, secret: &dyn Fn(&str) -> String) -> Map<String, Value> {
     let mut m = Map::new();
     let mut put = |k: &str, v: Value| {
         m.insert(k.to_owned(), v);
@@ -420,9 +431,9 @@ fn session_json(s: &SessionProfile) -> Value {
     put("reconnectLimitMin", s.reconnect_limit_min.into());
     put("username", s.username.clone().into());
     put("authMethod", s.auth_method.as_str().into());
-    put("password", encrypt(&s.password).into());
+    put("password", secret(&s.password).into());
     put("privateKeyPath", opt_string(&s.private_key_path));
-    put("privateKeyPassphrase", opt_secret(&s.private_key_passphrase));
+    put("privateKeyPassphrase", opt_secret(&s.private_key_passphrase, secret));
     put("loginScript", s.login_script.clone().into());
     put("jumpHostMode", s.jump_host_mode.as_str().into());
     put("jumpSessionId", opt_string(&s.jump_session_id));
@@ -430,7 +441,7 @@ fn session_json(s: &SessionProfile) -> Value {
     put("customJumpPort", s.custom_jump_port.into());
     put("customJumpFallbackHost", opt_string(&s.custom_jump_fallback_host));
     put("customJumpUsername", opt_string(&s.custom_jump_username));
-    put("customJumpPassword", opt_secret(&s.custom_jump_password));
+    put("customJumpPassword", opt_secret(&s.custom_jump_password, secret));
     put("tunnelMode", s.tunnel_mode.as_str().into());
     put("customThemeName", opt_string(&s.custom_theme_name));
     put(
@@ -442,7 +453,7 @@ fn session_json(s: &SessionProfile) -> Value {
     put("scrollbackLines", s.scrollback_lines.into());
     put("enableSessionLogging", s.enable_session_logging.into());
     put("modifiedAt", format_time(&s.modified_at).into());
-    Value::Object(m)
+    m
 }
 
 /// Two-space pretty JSON with the key order of the Dart `toJson`.

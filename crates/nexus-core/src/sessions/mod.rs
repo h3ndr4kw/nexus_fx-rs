@@ -1,5 +1,6 @@
 pub mod manager;
 pub mod model;
+pub mod nxsh;
 pub mod vault;
 
 /// Errors shared by the session model and the session manager.
