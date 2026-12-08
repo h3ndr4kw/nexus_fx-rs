@@ -10,10 +10,11 @@ show_nodes_tab: false
 nexus_pulse_style: "neonSonarWave"
 nexus_pulse_color: "emerald"
 nexus_tab_style: "pill"
+nexus_tab_width: 200
 floating_command_width: 50
 right_sidebar_width: 440
 left_sidebar_width: 170
-app_theme: "antigravity"
+app_theme: "dark2026"
 app_font_size: "medium"
 border_animation_duration: 8.0
 remember_me: true
@@ -38,6 +39,7 @@ update_remote_path: ""
 runbook_folder: ''
 local_shell: ''
 logs_folder: ''
+sessions_folder: ''
 file_explorer_density: "standard"
 file_explorer_font_family: "monospace"
 file_explorer_icon_theme: "smart"
@@ -47,8 +49,9 @@ file_explorer_sort_key: "name"
 file_explorer_sort_descending: false
 nexus_terminal_font_family: "jetbrainsMono"
 nexus_terminal_font_size: 14.0
+status_bar_font_size: 11.5
 nexus_terminal_line_height: 1.25
-nexus_terminal_theme_mode: "antigravityDark"
+nexus_terminal_theme_mode: "followAppTheme"
 notebook_heading_font: "segoeUi"
 notebook_heading_size: 20.0
 notebook_text_font: "segoeUi"

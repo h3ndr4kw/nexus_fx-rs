@@ -1053,8 +1053,8 @@ mod shortcut_tests {
         cx.simulate_keystrokes("ctrl-shift-p");
         cx.run_until_parked();
         // LOCAL, Open Sessions Manager, Toggle Split View, then the themes:
-        // the second is Light.
-        cx.simulate_keystrokes("down down down down enter");
+        // the third is Light.
+        cx.simulate_keystrokes("down down down down down enter");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Light);
         cx.simulate_keystrokes("ctrl-shift-p");

@@ -20,6 +20,7 @@ const KNOWN_KEYS: &[&str] = &[
     "nexus_pulse_style",
     "nexus_pulse_color",
     "nexus_tab_style",
+    "nexus_tab_width",
     "floating_command_width",
     "right_sidebar_width",
     "left_sidebar_width",
@@ -40,6 +41,7 @@ const KNOWN_KEYS: &[&str] = &[
     "runbook_folder",
     "local_shell",
     "logs_folder",
+    "sessions_folder",
     "file_explorer_density",
     "file_explorer_font_family",
     "file_explorer_icon_theme",
@@ -49,6 +51,7 @@ const KNOWN_KEYS: &[&str] = &[
     "file_explorer_sort_descending",
     "nexus_terminal_font_family",
     "nexus_terminal_font_size",
+    "status_bar_font_size",
     "nexus_terminal_line_height",
     "nexus_terminal_theme_mode",
     "notebook_heading_font",
@@ -183,6 +186,11 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     choice_into(m, "app_font_size", &APP_FONT_SIZE, &mut s.app_font_size);
     choice_into(m, "nexus_pulse_style", &PULSE_STYLE, &mut s.nexus_pulse_style);
     enum_into(m, "nexus_tab_style", TabStyle::ALL, |t, v| t.dart_name() == v.trim().to_lowercase(), &mut s.nexus_tab_style);
+    if let Some(w) = text(m, "nexus_tab_width").and_then(|v| v.trim().parse::<i64>().ok())
+        && (w == 0 || TAB_WIDTH_CHOICES.contains(&w))
+    {
+        s.nexus_tab_width = w;
+    }
     choice_into(m, "nexus_pulse_color", &PULSE_COLOR, &mut s.nexus_pulse_color);
     num_into(m, "border_animation_duration", 1.0, 30.0, &mut s.border_animation_duration);
 
@@ -242,6 +250,7 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     path_into(m, "runbook_folder", &mut s.runbook_folder);
     path_into(m, "local_shell", &mut s.local_shell);
     path_into(m, "logs_folder", &mut s.logs_folder);
+    path_into(m, "sessions_folder", &mut s.sessions_folder);
 
     choice_into(m, "file_explorer_density", &FE_DENSITY, &mut s.file_explorer_density);
     choice_into(m, "file_explorer_font_family", &FE_FONT, &mut s.file_explorer_font_family);
@@ -258,6 +267,7 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
         let mono = if f == TerminalFontFamily::Monospace { "monospace".to_string() } else { f.label().to_lowercase() };
         f.dart_name().to_lowercase() == v || f.label().to_lowercase() == v || mono == v
     }, &mut s.nexus_terminal_font_family);
+    num_into(m, "status_bar_font_size", STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX, &mut s.status_bar_font_size);
     num_into(m, "nexus_terminal_font_size", 8.0, 36.0, &mut s.nexus_terminal_font_size);
     num_into(m, "nexus_terminal_line_height", 0.8, 2.0, &mut s.nexus_terminal_line_height);
 
@@ -390,6 +400,7 @@ pub fn render_settings(s: &Settings) -> String {
     line!("nexus_pulse_style: {}", dq(&s.nexus_pulse_style));
     line!("nexus_pulse_color: {}", dq(&s.nexus_pulse_color));
     line!("nexus_tab_style: {}", dq(s.nexus_tab_style.dart_name()));
+    line!("nexus_tab_width: {}", s.nexus_tab_width);
     line!("floating_command_width: {}", s.floating_command_width.round() as i64);
     line!("right_sidebar_width: {}", s.right_sidebar_width.round() as i64);
     line!("left_sidebar_width: {}", s.left_sidebar_width.round() as i64);
@@ -417,6 +428,7 @@ pub fn render_settings(s: &Settings) -> String {
     line!("runbook_folder: {}", sq(&s.runbook_folder));
     line!("local_shell: {}", sq(&s.local_shell));
     line!("logs_folder: {}", sq(&s.logs_folder));
+    line!("sessions_folder: {}", sq(&s.sessions_folder));
     line!("file_explorer_density: {}", dq(&s.file_explorer_density));
     line!("file_explorer_font_family: {}", dq(&s.file_explorer_font_family));
     line!("file_explorer_icon_theme: {}", dq(&s.file_explorer_icon_theme));
@@ -426,6 +438,7 @@ pub fn render_settings(s: &Settings) -> String {
     line!("file_explorer_sort_descending: {}", s.file_explorer_sort_descending);
     line!("nexus_terminal_font_family: {}", dq(s.nexus_terminal_font_family.dart_name()));
     line!("nexus_terminal_font_size: {:?}", s.nexus_terminal_font_size);
+    line!("status_bar_font_size: {:?}", s.status_bar_font_size);
     line!("nexus_terminal_line_height: {:?}", s.nexus_terminal_line_height);
     line!("nexus_terminal_theme_mode: {}", dq(s.nexus_terminal_theme_mode.dart_name()));
     line!("notebook_heading_font: {}", dq(&s.notebook_heading_font));
@@ -457,6 +470,65 @@ mod tests {
     #[test]
     fn defaults_render_exactly_as_dart_writes_them() {
         assert_eq!(render_settings(&Settings::default()), DEFAULT);
+    }
+
+    #[test]
+    fn tab_width_accepts_zero_and_the_listed_values_only() {
+        for (v, want) in [("0", 0), ("140", 140), ("280", 280), ("150", 200), ("-1", 200), ("abc", 200)] {
+            let s = parse_settings(&format!("nexus_tab_width: {v}\n")).unwrap();
+            assert_eq!(s.nexus_tab_width, want, "{v}");
+        }
+        assert!(render_settings(&Settings { nexus_tab_width: 0, ..Default::default() }).contains("nexus_tab_width: 0\n"));
+    }
+
+    #[test]
+    fn status_bar_font_size_outside_10_to_18_keeps_the_default() {
+        for (v, want) in [("10.0", 10.0), ("18", 18.0), ("12.5", 12.5), ("9.9", 11.5), ("18.5", 11.5), ("abc", 11.5)] {
+            let s = parse_settings(&format!("status_bar_font_size: {v}\n")).unwrap();
+            assert_eq!(s.status_bar_font_size, want, "{v}");
+        }
+    }
+
+    #[test]
+    fn sessions_folder_round_trips_with_quotes_and_backslashes() {
+        let s = Settings { sessions_folder: r"C:\Team's\Sessions".into(), ..Default::default() };
+        let out = render_settings(&s);
+        assert!(out.contains("sessions_folder: 'C:\\Team''s\\Sessions'\n"), "{out}");
+        assert_eq!(parse_settings(&out).unwrap().sessions_folder, r"C:\Team's\Sessions");
+    }
+
+    #[test]
+    fn new_keys_are_known_and_not_kept_as_unknown_blocks() {
+        let s = parse_settings("nexus_tab_width: 0\nsessions_folder: 'x'\nstatus_bar_font_size: 12.0\n").unwrap();
+        assert!(s.unknown_blocks.is_empty());
+    }
+
+    #[test]
+    fn a_file_without_the_new_keys_gets_their_defaults() {
+        let s = parse_settings("app_theme: \"antigravity\"\nnexus_terminal_theme_mode: \"antigravityDark\"\n").unwrap();
+        assert_eq!(s.app_theme, AppTheme::Antigravity);
+        assert_eq!(s.nexus_terminal_theme_mode, TerminalThemeMode::AntigravityDark);
+        assert_eq!((s.nexus_tab_width, s.sessions_folder.as_str(), s.status_bar_font_size), (200, "", 11.5));
+        let d = Settings::default();
+        assert_eq!(d.app_theme, AppTheme::Dark2026);
+        assert_eq!(d.nexus_terminal_theme_mode, TerminalThemeMode::FollowAppTheme);
+        assert_eq!(parse_settings("").unwrap().app_theme, AppTheme::Dark2026);
+    }
+
+    #[test]
+    fn the_four_new_themes_use_their_yaml_names() {
+        for (t, name) in [
+            (AppTheme::Dark2026, "dark2026"),
+            (AppTheme::Light2026, "light2026"),
+            (AppTheme::LightModern, "light_modern"),
+            (AppTheme::DarkModern, "dark_modern"),
+        ] {
+            let out = render_settings(&Settings { app_theme: t, ..Default::default() });
+            assert!(out.contains(&format!("app_theme: \"{name}\"\n")), "{name}");
+            assert_eq!(parse_settings(&out).unwrap().app_theme, t);
+            let camel = parse_settings(&format!("app_theme: {}\n", t.dart_name())).unwrap();
+            assert_eq!(camel.app_theme, t);
+        }
     }
 
     #[test]

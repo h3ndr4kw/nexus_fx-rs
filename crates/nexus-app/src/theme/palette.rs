@@ -1,4 +1,4 @@
-//! The 13 app palettes of the Dart app (`lib/theme/app_theme.dart`) with
+//! The 17 app palettes of the Dart app (`lib/theme/app_theme.dart`) with
 //! their derived colours and the WCAG contrast arithmetic (`AppContrast`).
 //!
 //! Arithmetic follows Flutter 3.50 (the SDK `app_theme.dart` was built with,
@@ -368,7 +368,7 @@ impl AppPalette {
 
 /// Base colours: background, surface, primary, accent, text, title,
 /// input border, error, success, warning (`_palettes` in `app_theme.dart`).
-const BASE_COLOURS: [(AppTheme, [u32; 10]); 13] = [
+const BASE_COLOURS: [(AppTheme, [u32; 10]); 17] = [
     (AppTheme::Antigravity, [0x0D0E12, 0x16181F, 0x60A5FA, 0x34D399, 0x9AA0A6, 0xE2E4E9, 0x232630, 0xF87171, 0x34D399, 0xFBBF24]),
     (AppTheme::CatppuccinMocha, [0x1E1E2E, 0x2A2B3D, 0x89B4FA, 0xF9E2AF, 0xCDD6F4, 0xCBA6F7, 0x45475A, 0xF38BA8, 0xA6E3A1, 0xFAB387]),
     (AppTheme::CatppuccinMacchiato, [0x24273A, 0x303446, 0x8AADF4, 0xEED49F, 0xCAD3F5, 0xC6A0F6, 0x494D64, 0xED8796, 0xA6DA95, 0xF5A97F]),
@@ -382,6 +382,10 @@ const BASE_COLOURS: [(AppTheme, [u32; 10]); 13] = [
     (AppTheme::MonokaiPro, [0x2D2A2E, 0x3A373B, 0xFFD866, 0xFC9867, 0xFCFCFA, 0x78DCE8, 0x49464E, 0xFF7295, 0xA9DC76, 0xFFD866]),
     (AppTheme::GruvboxDark, [0x282828, 0x32302F, 0x83A598, 0xFABD2F, 0xEBDBB2, 0x8EC07C, 0x504945, 0xFC6857, 0xB8BB26, 0xFE8019]),
     (AppTheme::Light, [0xFFFFFF, 0xF4F5F7, 0x2563EB, 0x047857, 0x4B5563, 0x111827, 0xE2E5EA, 0xB91C1C, 0x047857, 0xA16207]),
+    (AppTheme::Dark2026, [0x121314, 0x191A1B, 0x3994BC, 0x73C991, 0xBFBFBF, 0xD7D7D7, 0x2A2B2C, 0xF48771, 0x73C991, 0xE0B97F]),
+    (AppTheme::Light2026, [0xFFFFFF, 0xFAFAFD, 0x0069CC, 0x358231, 0x404040, 0x202020, 0xE2E2E5, 0xAD0707, 0x358231, 0x667309]),
+    (AppTheme::DarkModern, [0x1F1F1F, 0x181818, 0x4DAAFC, 0x73C991, 0xCCCCCC, 0xE0E0E0, 0x2B2B2B, 0xF85149, 0x73C991, 0xCCA700]),
+    (AppTheme::LightModern, [0xFFFFFF, 0xF8F8F8, 0x005FB8, 0x587C0C, 0x3B3B3B, 0x1F1F1F, 0xE5E5E5, 0xC72E0F, 0x587C0C, 0x8A6A00]),
 ];
 
 fn base_colours(theme: AppTheme) -> [u32; 10] {
@@ -408,7 +412,7 @@ fn build(theme: AppTheme) -> AppPalette {
         error: c[7],
         success: c[8],
         warning: c[9],
-        is_light: theme == AppTheme::Light,
+        is_light: matches!(theme, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern),
         surface_secondary_override: surface_secondary.map(Rgba8::hex),
         muted_override: muted.map(Rgba8::hex),
         primary_text_override: primary_text.map(Rgba8::hex),
@@ -420,7 +424,7 @@ fn build(theme: AppTheme) -> AppPalette {
 
 /// The palette of `theme`, built on first use and cached.
 pub fn palette(theme: AppTheme) -> &'static AppPalette {
-    static CACHE: [OnceLock<AppPalette>; 13] = [const { OnceLock::new() }; 13];
+    static CACHE: [OnceLock<AppPalette>; AppTheme::ALL.len()] = [const { OnceLock::new() }; AppTheme::ALL.len()];
     let i = AppTheme::ALL.iter().position(|t| *t == theme).expect("AppTheme::ALL lists every theme");
     CACHE[i].get_or_init(|| build(theme))
 }
@@ -494,8 +498,8 @@ mod tests {
     use super::*;
     use nexus_core::settings::TerminalThemeMode;
 
-    /// Literals of `_palettes` in `app_theme.dart` at 313ba7f.
-    const DART_BASE: [(AppTheme, [u32; 10]); 13] = [
+    /// Literals of `_palettes` in `app_theme.dart` at b9040a3.
+    const DART_BASE: [(AppTheme, [u32; 10]); 17] = [
         (AppTheme::Antigravity, [0x0D0E12, 0x16181F, 0x60A5FA, 0x34D399, 0x9AA0A6, 0xE2E4E9, 0x232630, 0xF87171, 0x34D399, 0xFBBF24]),
         (AppTheme::CatppuccinMocha, [0x1E1E2E, 0x2A2B3D, 0x89B4FA, 0xF9E2AF, 0xCDD6F4, 0xCBA6F7, 0x45475A, 0xF38BA8, 0xA6E3A1, 0xFAB387]),
         (AppTheme::CatppuccinMacchiato, [0x24273A, 0x303446, 0x8AADF4, 0xEED49F, 0xCAD3F5, 0xC6A0F6, 0x494D64, 0xED8796, 0xA6DA95, 0xF5A97F]),
@@ -509,6 +513,10 @@ mod tests {
         (AppTheme::MonokaiPro, [0x2D2A2E, 0x3A373B, 0xFFD866, 0xFC9867, 0xFCFCFA, 0x78DCE8, 0x49464E, 0xFF7295, 0xA9DC76, 0xFFD866]),
         (AppTheme::GruvboxDark, [0x282828, 0x32302F, 0x83A598, 0xFABD2F, 0xEBDBB2, 0x8EC07C, 0x504945, 0xFC6857, 0xB8BB26, 0xFE8019]),
         (AppTheme::Light, [0xFFFFFF, 0xF4F5F7, 0x2563EB, 0x047857, 0x4B5563, 0x111827, 0xE2E5EA, 0xB91C1C, 0x047857, 0xA16207]),
+        (AppTheme::Dark2026, [0x121314, 0x191A1B, 0x3994BC, 0x73C991, 0xBFBFBF, 0xD7D7D7, 0x2A2B2C, 0xF48771, 0x73C991, 0xE0B97F]),
+        (AppTheme::Light2026, [0xFFFFFF, 0xFAFAFD, 0x0069CC, 0x358231, 0x404040, 0x202020, 0xE2E2E5, 0xAD0707, 0x358231, 0x667309]),
+        (AppTheme::DarkModern, [0x1F1F1F, 0x181818, 0x4DAAFC, 0x73C991, 0xCCCCCC, 0xE0E0E0, 0x2B2B2B, 0xF85149, 0x73C991, 0xCCA700]),
+        (AppTheme::LightModern, [0xFFFFFF, 0xF8F8F8, 0x005FB8, 0x587C0C, 0x3B3B3B, 0x1F1F1F, 0xE5E5E5, 0xC72E0F, 0x587C0C, 0x8A6A00]),
     ];
 
     fn all() -> impl Iterator<Item = (AppTheme, &'static AppPalette)> {
@@ -522,7 +530,7 @@ mod tests {
 
     #[test]
     fn every_theme_matches_dart_base_colours() {
-        assert_eq!(AppTheme::ALL.len(), 13);
+        assert_eq!(AppTheme::ALL.len(), 17);
         for (theme, expect) in DART_BASE {
             let p = palette(theme);
             let got = [
@@ -540,7 +548,7 @@ mod tests {
             for (i, (g, e)) in got.iter().zip(expect).enumerate() {
                 assert_eq!(*g, Rgba8::hex(e), "{} colour #{i}", theme.dart_name());
             }
-            assert_eq!(p.is_light, theme == AppTheme::Light);
+            assert_eq!(p.is_light, matches!(theme, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern));
         }
     }
 
@@ -607,10 +615,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_light_palette_is_light() {
+    fn the_two_new_light_themes_are_light() {
         for (t, p) in all() {
-            assert_eq!(p.is_light, t == AppTheme::Light, "{}", t.dart_name());
+            let light = matches!(t, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern);
+            assert_eq!(p.is_light, light, "{}", t.dart_name());
         }
+        assert!(palette(AppTheme::Light2026).is_light && palette(AppTheme::LightModern).is_light);
+        assert!(!palette(AppTheme::Dark2026).is_light && !palette(AppTheme::DarkModern).is_light);
     }
 
     #[test]
@@ -682,7 +693,7 @@ mod tests {
     #[test]
     fn adaptive_is_the_identity_on_dark_palettes() {
         let c = Rgba8::hex(0x98C379);
-        for (_, p) in all().filter(|(t, _)| *t != AppTheme::Light) {
+        for (_, p) in all().filter(|(_, p)| !p.is_light) {
             assert_eq!(p.adaptive(c), c);
         }
     }

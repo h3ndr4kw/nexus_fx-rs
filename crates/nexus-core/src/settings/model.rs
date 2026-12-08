@@ -20,8 +20,12 @@ macro_rules! dart_enum {
 }
 
 dart_enum!(AppTheme {
+    Dark2026 => "dark2026", "",
     Antigravity => "antigravity", "",
     Light => "light", "",
+    Light2026 => "light2026", "",
+    LightModern => "lightModern", "",
+    DarkModern => "darkModern", "",
     CatppuccinMocha => "catppuccinMocha", "",
     CatppuccinMacchiato => "catppuccinMacchiato", "",
     VscodeDark => "vscodeDark", "",
@@ -145,6 +149,14 @@ pub(crate) fn choose(c: &Choices, value: &str) -> Option<&'static str> {
     None
 }
 
+/// Fixed tab widths offered in Settings > Session Tabs (0 = Auto).
+pub const TAB_WIDTH_CHOICES: [i64; 6] = [140, 160, 180, 200, 240, 280];
+pub const DEFAULT_TAB_WIDTH: i64 = 200;
+
+pub const STATUS_BAR_FONT_SIZE_DEFAULT: f64 = 11.5;
+pub const STATUS_BAR_FONT_SIZE_MIN: f64 = 10.0;
+pub const STATUS_BAR_FONT_SIZE_MAX: f64 = 18.0;
+
 pub const ZOOM_MIN: f64 = 0.6;
 pub const ZOOM_MAX: f64 = 2.0;
 
@@ -163,6 +175,8 @@ pub struct Settings {
     pub nexus_pulse_style: String,
     pub nexus_pulse_color: String,
     pub nexus_tab_style: TabStyle,
+    /// Width of every tab in px; 0 sizes each tab to its label.
+    pub nexus_tab_width: i64,
     pub floating_command_width: f64,
     pub right_sidebar_width: f64,
     pub left_sidebar_width: f64,
@@ -185,6 +199,7 @@ pub struct Settings {
     pub runbook_folder: String,
     pub local_shell: String,
     pub logs_folder: String,
+    pub sessions_folder: String,
     pub file_explorer_density: String,
     pub file_explorer_font_family: String,
     pub file_explorer_icon_theme: String,
@@ -194,6 +209,7 @@ pub struct Settings {
     pub file_explorer_sort_descending: bool,
     pub nexus_terminal_font_family: TerminalFontFamily,
     pub nexus_terminal_font_size: f64,
+    pub status_bar_font_size: f64,
     pub nexus_terminal_line_height: f64,
     pub nexus_terminal_theme_mode: TerminalThemeMode,
     pub notebook_heading_font: String,
@@ -225,6 +241,7 @@ impl std::fmt::Debug for Settings {
             .field("nexus_pulse_style", &self.nexus_pulse_style)
             .field("nexus_pulse_color", &self.nexus_pulse_color)
             .field("nexus_tab_style", &self.nexus_tab_style)
+            .field("nexus_tab_width", &self.nexus_tab_width)
             .field("floating_command_width", &self.floating_command_width)
             .field("right_sidebar_width", &self.right_sidebar_width)
             .field("left_sidebar_width", &self.left_sidebar_width)
@@ -247,6 +264,7 @@ impl std::fmt::Debug for Settings {
             .field("runbook_folder", &self.runbook_folder)
             .field("local_shell", &self.local_shell)
             .field("logs_folder", &self.logs_folder)
+            .field("sessions_folder", &self.sessions_folder)
             .field("file_explorer_density", &self.file_explorer_density)
             .field("file_explorer_font_family", &self.file_explorer_font_family)
             .field("file_explorer_icon_theme", &self.file_explorer_icon_theme)
@@ -256,6 +274,7 @@ impl std::fmt::Debug for Settings {
             .field("file_explorer_sort_descending", &self.file_explorer_sort_descending)
             .field("nexus_terminal_font_family", &self.nexus_terminal_font_family)
             .field("nexus_terminal_font_size", &self.nexus_terminal_font_size)
+            .field("status_bar_font_size", &self.status_bar_font_size)
             .field("nexus_terminal_line_height", &self.nexus_terminal_line_height)
             .field("nexus_terminal_theme_mode", &self.nexus_terminal_theme_mode)
             .field("notebook_heading_font", &self.notebook_heading_font)
@@ -289,10 +308,11 @@ impl Default for Settings {
             nexus_pulse_style: s("neonSonarWave"),
             nexus_pulse_color: s("emerald"),
             nexus_tab_style: TabStyle::Pill,
+            nexus_tab_width: DEFAULT_TAB_WIDTH,
             floating_command_width: 50.0,
             right_sidebar_width: 440.0,
             left_sidebar_width: 170.0,
-            app_theme: AppTheme::Antigravity,
+            app_theme: AppTheme::Dark2026,
             app_font_size: s("medium"),
             border_animation_duration: 8.0,
             remember_me: true,
@@ -311,6 +331,7 @@ impl Default for Settings {
             runbook_folder: String::new(),
             local_shell: String::new(),
             logs_folder: String::new(),
+            sessions_folder: String::new(),
             file_explorer_density: s("standard"),
             file_explorer_font_family: s("monospace"),
             file_explorer_icon_theme: s("smart"),
@@ -320,8 +341,9 @@ impl Default for Settings {
             file_explorer_sort_descending: false,
             nexus_terminal_font_family: TerminalFontFamily::JetbrainsMono,
             nexus_terminal_font_size: 14.0,
+            status_bar_font_size: STATUS_BAR_FONT_SIZE_DEFAULT,
             nexus_terminal_line_height: 1.25,
-            nexus_terminal_theme_mode: TerminalThemeMode::AntigravityDark,
+            nexus_terminal_theme_mode: TerminalThemeMode::FollowAppTheme,
             notebook_heading_font: s("segoeUi"),
             notebook_heading_size: 20.0,
             notebook_text_font: s("segoeUi"),
@@ -355,6 +377,7 @@ impl Settings {
         c(&mut self.left_sidebar_width, 50.0, 480.0);
         c(&mut self.border_animation_duration, 1.0, 30.0);
         c(&mut self.nexus_terminal_font_size, 8.0, 36.0);
+        c(&mut self.status_bar_font_size, STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX);
         c(&mut self.nexus_terminal_line_height, 0.8, 2.0);
         c(&mut self.notebook_heading_size, 8.0, 48.0);
         c(&mut self.notebook_text_size, 8.0, 36.0);

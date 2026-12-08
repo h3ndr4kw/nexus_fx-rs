@@ -20,6 +20,10 @@ pub enum PaletteEntry {
 /// The name Dart's palette shows for a theme (`AppTheme._palettes` `name`).
 pub fn theme_name(theme: AppTheme) -> &'static str {
     match theme {
+        AppTheme::Dark2026 => "Dark 2026",
+        AppTheme::Light2026 => "Light 2026",
+        AppTheme::LightModern => "Light Modern",
+        AppTheme::DarkModern => "Dark Modern",
         AppTheme::Antigravity => "Dark Mode Antigravity",
         AppTheme::CatppuccinMocha => "Catppuccin Mocha",
         AppTheme::CatppuccinMacchiato => "Catppuccin Macchiato",
@@ -180,13 +184,17 @@ mod tests {
     #[test]
     fn the_full_palette_lists_sessions_then_commands_then_one_theme_each() {
         let entries = all_entries(&sessions(), false);
-        assert_eq!(entries.len(), 4 + 2 + 13);
+        assert_eq!(entries.len(), 4 + 2 + 17);
         assert_eq!(entries[4], PaletteEntry::OpenSessionsManager);
         assert_eq!(entries[5], PaletteEntry::ToggleSplitView);
-        assert_eq!(entries[6], PaletteEntry::SetTheme(AppTheme::Antigravity));
-        assert_eq!(entries[6].label(), "Set Theme: Dark Mode Antigravity");
-        assert_eq!(entries[7].label(), "Set Theme: Light (White)");
-        assert_eq!(entries[18].label(), "Set Theme: Gruvbox Dark");
+        assert_eq!(entries[6], PaletteEntry::SetTheme(AppTheme::Dark2026));
+        assert_eq!(entries[6].label(), "Set Theme: Dark 2026");
+        assert_eq!(entries[7].label(), "Set Theme: Dark Mode Antigravity");
+        assert_eq!(entries[8].label(), "Set Theme: Light (White)");
+        assert_eq!(entries[9].label(), "Set Theme: Light 2026");
+        assert_eq!(entries[10].label(), "Set Theme: Light Modern");
+        assert_eq!(entries[11].label(), "Set Theme: Dark Modern");
+        assert_eq!(entries[22].label(), "Set Theme: Gruvbox Dark");
     }
 
     #[test]
@@ -213,8 +221,8 @@ mod tests {
     fn theme_entries_filter_by_name_and_by_light_subtitle() {
         let entries = all_entries(&[], false);
         assert_eq!(labels(&entries, &filter(&entries, "tokyo")), ["Set Theme: Tokyo Night", "Set Theme: Tokyo Night Storm"]);
-        assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)"]);
-        assert_eq!(filter(&entries, "set theme").len(), 13);
+        assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)", "Set Theme: Light 2026", "Set Theme: Light Modern"]);
+        assert_eq!(filter(&entries, "set theme").len(), 17);
         assert_eq!(entries[1].icon(), IconName::VerticalSplitOutlined);
     }
 
@@ -223,6 +231,6 @@ mod tests {
         let mut names: Vec<_> = AppTheme::ALL.iter().map(|t| theme_name(*t)).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 17);
     }
 }
