@@ -258,7 +258,7 @@ Sumber: `widgets/session_end_overlay.dart`, `widgets/ssh_tab_view.dart`.
   gagal, kotak galat berjudul "Login failed" atau "Connection failed" berisi pesannya.
 - Pilihan awal: Close Tab setelah sesi berakhir, Restart setelah konek gagal. Enter, Enter
   numpad, dan Spasi menjalankan pilihan; Kiri/Kanan/Tab memindah pilihan; hover memilih.
-  Tombol R tidak lagi memulai ulang.
+  Tombol R (tanpa Ctrl, Alt, Shift) tetap memulai ulang, seperti sebelumnya.
 - Kursor terminal tidak digambar selama overlay tampil.
 - Spanduk merah lama hanya tersisa untuk putus sebelum pernah tersambung tanpa pesan gagal.
 
