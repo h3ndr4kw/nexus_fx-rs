@@ -10,7 +10,8 @@ use chrono::Local;
 use nexus_core::connection::algorithms::MAC_OPTIONS;
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::{
-    AuthMethod, DEFAULT_SCROLLBACK_LINES, JumpHostMode, SessionProfile, SessionProtocol, TunnelMode, new_session_id,
+    AuthMethod, DEFAULT_SCROLLBACK_LINES, JumpHostMode, SessionProfile, SessionProtocol, TunnelMode, WebLink, new_session_id,
+    normalize_web_url,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +104,13 @@ pub fn mac_choices() -> Vec<&'static str> {
     MAC_OPTIONS.to_vec()
 }
 
+/// One name/URL row of the web links list (Dart `_webLinkRows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLinkRow {
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropertiesForm {
     /// `None` for a session that does not exist yet.
@@ -115,7 +123,7 @@ pub struct PropertiesForm {
     pub port: String,
     pub fallback_host: String,
     pub web_enabled: bool,
-    pub web_url: String,
+    pub web_links: Vec<WebLinkRow>,
     pub ssh_macs: String,
     pub custom_ssh_options: String,
     pub description: String,
@@ -158,7 +166,11 @@ impl PropertiesForm {
             port: p.port.to_string(),
             fallback_host: p.fallback_host.clone().unwrap_or_default(),
             web_enabled: p.web_enabled,
-            web_url: p.web_url.clone(),
+            web_links: if p.web_links.is_empty() {
+                vec![WebLinkRow { name: "Web".into(), url: String::new() }]
+            } else {
+                p.web_links.iter().map(|l| WebLinkRow { name: l.name.clone(), url: l.url.clone() }).collect()
+            },
             ssh_macs: p.ssh_macs.clone(),
             custom_ssh_options: p.custom_ssh_options.clone(),
             description: p.description.clone(),
@@ -194,6 +206,21 @@ impl PropertiesForm {
         let mut form = Self::from_profile(&p);
         form.id = None;
         form
+    }
+
+    /// Dart "Add link": the first row is named `Web`, later ones `Link N`.
+    pub fn add_web_link(&mut self) {
+        let n = self.web_links.len() + 1;
+        let name = if n == 1 { "Web".to_owned() } else { format!("Link {n}") };
+        self.web_links.push(WebLinkRow { name, url: String::new() });
+    }
+
+    /// Dart's remove button on a link row; an index past the end is ignored.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the row list UI of Task 24 calls it; remove this attribute there"))]
+    pub fn remove_web_link(&mut self, index: usize) {
+        if index < self.web_links.len() {
+            self.web_links.remove(index);
+        }
     }
 
     /// Dart `_buildFolderDropdown`: root first, then every folder by its
@@ -255,6 +282,23 @@ impl PropertiesForm {
             }
         }
 
+        let mut web_links = Vec::new();
+        for row in &self.web_links {
+            let url = row.url.trim();
+            if url.is_empty() {
+                continue;
+            }
+            let link_name = if row.name.trim().is_empty() { "Web" } else { row.name.trim() };
+            if self.web_enabled && normalize_web_url(url).is_none() {
+                return Err(error(
+                    Category::Connection,
+                    "web_links",
+                    &format!("Web link \"{link_name}\" is not a valid address."),
+                ));
+            }
+            web_links.push(WebLink { name: link_name.to_owned(), url: url.to_owned() });
+        }
+
         let now = Local::now();
         let id = self.id.clone().unwrap_or_else(|| new_session_id(now.timestamp_micros()));
         let mut p = SessionProfile::new(id, name.to_owned(), now.naive_local());
@@ -267,7 +311,7 @@ impl PropertiesForm {
         p.custom_ssh_options = self.custom_ssh_options.trim().to_owned();
         p.description = self.description.trim().to_owned();
         p.web_enabled = self.web_enabled;
-        p.web_url = self.web_url.trim().to_owned();
+        p.web_links = web_links;
         p.auto_reconnect = self.auto_reconnect;
         p.reconnect_interval_sec = self.reconnect_interval_sec.trim().parse().unwrap_or(30);
         p.reconnect_limit_min = self.reconnect_limit_min.trim().parse().unwrap_or(0);
@@ -291,10 +335,6 @@ impl PropertiesForm {
         p.custom_font_size = self.custom_font_size.trim().parse::<f64>().ok().filter(|f| f.is_finite());
         p.scrollback_lines = self.scrollback_lines.trim().parse().unwrap_or(DEFAULT_SCROLLBACK_LINES);
         p.enable_session_logging = self.enable_session_logging;
-
-        if p.web_enabled && !p.web_url.is_empty() && resolved_web_url(&p).is_none() {
-            return Err(error(Category::Connection, "web_url", "Web URL is not a valid address."));
-        }
         Ok(p)
     }
 }
@@ -310,28 +350,6 @@ fn parse_u16(text: &str) -> Option<u16> {
 /// Dart `int.tryParse` then `1..=65535`.
 fn parse_port(text: &str) -> Option<u16> {
     parse_u16(text).filter(|p| *p >= 1)
-}
-
-/// Dart `SessionProfile.resolvedWebUrl`: a bare host or `host:port` gets
-/// `https://`; `None` when no host can be read from it.
-fn resolved_web_url(p: &SessionProfile) -> Option<String> {
-    if p.is_local() || !p.web_enabled {
-        return None;
-    }
-    let raw = if p.web_url.trim().is_empty() { p.host.trim() } else { p.web_url.trim() };
-    if raw.is_empty() {
-        return None;
-    }
-    let with_scheme = if raw.contains("://") { raw.to_owned() } else { format!("https://{raw}") };
-    let (_, rest) = with_scheme.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    let host = match host_port.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host_port.split(':').next().unwrap_or(""),
-    };
-    let valid = !host.is_empty() && !with_scheme.chars().any(|c| c.is_whitespace() || c.is_control());
-    valid.then_some(with_scheme)
 }
 
 #[cfg(test)]
@@ -417,7 +435,10 @@ mod tests {
         p.custom_ssh_options = "-o MACs=hmac-sha1".into();
         p.description = "the edge".into();
         p.web_enabled = true;
-        p.web_url = "https://edge.example:8443".into();
+        p.web_links = vec![
+            WebLink { name: "Edge".into(), url: "https://edge.example:8443".into() },
+            WebLink { name: "Admin".into(), url: "admin.example".into() },
+        ];
         p.auto_reconnect = true;
         p.reconnect_interval_sec = 45;
         p.reconnect_limit_min = 10;
@@ -463,7 +484,7 @@ mod tests {
         f.custom_font_size = "13.5".into();
         f.login_script = "ls\npwd".into();
         f.web_enabled = true;
-        f.web_url = "device.local:8080".into();
+        f.web_links[0].url = " device.local:8080 ".into();
         let p = f.validate(&m).unwrap();
         assert!(p.auto_reconnect);
         assert_eq!((p.reconnect_interval_sec, p.reconnect_limit_min), (12, 7));
@@ -471,7 +492,7 @@ mod tests {
         assert_eq!(p.custom_font_size, Some(13.5));
         assert_eq!(p.login_script, "ls\npwd");
         assert!(p.web_enabled);
-        assert_eq!(p.web_url, "device.local:8080");
+        assert_eq!(p.web_links, vec![WebLink { name: "Web".into(), url: "device.local:8080".into() }]);
     }
 
     #[test]
@@ -617,24 +638,70 @@ mod tests {
         assert_eq!(ids, vec!["sess_a", "sess_b"]);
     }
 
+    fn row(name: &str, url: &str) -> WebLinkRow {
+        WebLinkRow { name: name.into(), url: url.into() }
+    }
+
     #[test]
-    fn invalid_web_url_is_rejected_only_when_enabled_and_set() {
+    fn a_new_form_has_one_empty_row_named_web_and_add_names_later_rows() {
+        let mut f = PropertiesForm::new_session(None);
+        assert_eq!(f.web_links, vec![row("Web", "")]);
+        f.add_web_link();
+        f.add_web_link();
+        assert_eq!(f.web_links, vec![row("Web", ""), row("Link 2", ""), row("Link 3", "")]);
+        f.remove_web_link(1);
+        f.remove_web_link(9);
+        assert_eq!(f.web_links, vec![row("Web", ""), row("Link 3", "")]);
+        f.web_links.clear();
+        f.add_web_link();
+        assert_eq!(f.web_links, vec![row("Web", "")]);
+    }
+
+    #[test]
+    fn blank_url_rows_are_dropped_and_blank_names_become_web() {
         let (_d, m) = setup();
         let mut f = valid_form();
-        f.web_url = "https://".into();
+        f.web_links = vec![row("Skipped", "   "), row("  ", " grafana.example:3000 "), row(" Admin ", "https://a.example")];
+        let p = f.validate(&m).unwrap();
+        assert_eq!(
+            p.web_links,
+            vec![
+                WebLink { name: "Web".into(), url: "grafana.example:3000".into() },
+                WebLink { name: "Admin".into(), url: "https://a.example".into() },
+            ]
+        );
+        f.web_links = vec![row("Web", "")];
+        assert!(f.validate(&m).unwrap().web_links.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_link_is_named_in_the_error() {
+        let (_d, m) = setup();
+        let mut f = valid_form();
+        f.web_links = vec![row("Good", "device.local:8080"), row("Panel", "https://"), row("", "has space.com")];
         assert!(f.validate(&m).is_ok(), "disabled: not checked");
         f.web_enabled = true;
         let e = only_error(&f, &m);
         assert_eq!(
-            (e.category, e.field, e.message.as_str()),
-            (Category::Connection, "web_url", "Web URL is not a valid address.")
+            (e.category, e.message.as_str()),
+            (Category::Connection, "Web link \"Panel\" is not a valid address.")
         );
-        f.web_url = "has space.com".into();
-        assert_eq!(only_error(&f, &m).field, "web_url");
-        for ok in ["", "device.local:8080", "http://10.0.0.1/ui", "https://[::1]:8443/"] {
-            f.web_url = ok.into();
-            assert!(f.validate(&m).is_ok(), "{ok:?}");
-        }
+        f.web_links[1].url = "http://10.0.0.1/ui".into();
+        assert_eq!(only_error(&f, &m).message, "Web link \"Web\" is not a valid address.");
+        f.web_links[2].url = "https://[::1]:8443/".into();
+        assert!(f.validate(&m).is_ok());
+    }
+
+    #[test]
+    fn links_beyond_the_first_survive_an_edit_of_the_first() {
+        let (_d, m) = setup();
+        let mut p = full_profile();
+        p.web_links.push(WebLink { name: "Third".into(), url: "third.example".into() });
+        let mut f = PropertiesForm::from_profile(&p);
+        f.web_links[0].url = "edited.example".into();
+        let saved = f.validate(&m).unwrap();
+        let got: Vec<(&str, &str)> = saved.web_links.iter().map(|l| (l.name.as_str(), l.url.as_str())).collect();
+        assert_eq!(got, [("Edge", "edited.example"), ("Admin", "admin.example"), ("Third", "third.example")]);
     }
 
     #[test]

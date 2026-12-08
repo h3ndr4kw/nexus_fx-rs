@@ -82,7 +82,7 @@ impl Inputs {
         let host = line(&f.host, Some("192.168.1.100 or domain"), false);
         let port = line(&f.port, None, false);
         let fallback_host = line(&f.fallback_host, Some("Optional secondary IP/host"), false);
-        let web_url = line(&f.web_url, Some("Optional, defaults to https://<Host>"), false);
+        let web_url = line(f.web_links.first().map_or("", |r| r.url.as_str()), Some("Optional, defaults to https://<Host>"), false);
         let custom_ssh_options = line(
             &f.custom_ssh_options,
             Some("e.g. -o MACs=hmac-sha1 -o KexAlgorithms=+diffie-hellman-group1-sha1"),
@@ -141,7 +141,11 @@ impl Inputs {
         f.host = v(&self.host);
         f.port = v(&self.port);
         f.fallback_host = v(&self.fallback_host);
-        f.web_url = v(&self.web_url);
+        // The single input edits the first link; the other rows are untouched.
+        if f.web_links.is_empty() {
+            f.add_web_link();
+        }
+        f.web_links[0].url = v(&self.web_url);
         f.custom_ssh_options = v(&self.custom_ssh_options);
         f.description = self.description.read(cx).value().to_string();
         f.reconnect_interval_sec = v(&self.reconnect_interval);

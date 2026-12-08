@@ -50,6 +50,32 @@ pub struct SessionFolder {
     pub modified_at: NaiveDateTime,
 }
 
+/// A named web address of a session (Dart `WebLink`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLink {
+    pub name: String,
+    pub url: String,
+}
+
+/// Dart `SessionProfile.normalizeWebUrl`: `url` with an `https://` scheme
+/// added when it has none, or `None` when it names no host.
+pub fn normalize_web_url(url: &str) -> Option<String> {
+    let raw = url.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let with_scheme = if raw.contains("://") { raw.to_owned() } else { format!("https://{raw}") };
+    let (_, rest) = with_scheme.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    let valid = !host.is_empty() && !with_scheme.chars().any(|c| c.is_whitespace() || c.is_control());
+    valid.then_some(with_scheme)
+}
+
 /// Every field of the Dart `SessionProfile`, in `toJson` order. Passwords are
 /// held in plain text in memory and encrypted only when rendered.
 #[derive(Clone, PartialEq)]
@@ -65,7 +91,7 @@ pub struct SessionProfile {
     pub custom_ssh_options: String,
     pub description: String,
     pub web_enabled: bool,
-    pub web_url: String,
+    pub web_links: Vec<WebLink>,
     pub auto_reconnect: bool,
     pub reconnect_interval_sec: i64,
     pub reconnect_limit_min: i64,
@@ -104,7 +130,7 @@ impl std::fmt::Debug for SessionProfile {
             .field("custom_ssh_options", &self.custom_ssh_options)
             .field("description", &self.description)
             .field("web_enabled", &self.web_enabled)
-            .field("web_url", &self.web_url)
+            .field("web_links", &self.web_links)
             .field("auto_reconnect", &self.auto_reconnect)
             .field("reconnect_interval_sec", &self.reconnect_interval_sec)
             .field("reconnect_limit_min", &self.reconnect_limit_min)
@@ -146,7 +172,7 @@ impl SessionProfile {
             custom_ssh_options: String::new(),
             description: String::new(),
             web_enabled: false,
-            web_url: String::new(),
+            web_links: Vec::new(),
             auto_reconnect: false,
             reconnect_interval_sec: 30,
             reconnect_limit_min: 0,
@@ -258,6 +284,24 @@ fn parse_folder(v: &Value) -> Result<SessionFolder, SessionsError> {
     })
 }
 
+/// `webLinks`, or a saved single `webUrl` as a link named "Web".
+fn parse_web_links(o: &Map<String, Value>) -> Vec<WebLink> {
+    if let Some(list) = o.get("webLinks").and_then(Value::as_array) {
+        return list
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|l| WebLink { name: str_or(l, "name", ""), url: str_or(l, "url", "") })
+            .collect();
+    }
+    let legacy = str_or(o, "webUrl", "");
+    let legacy = legacy.trim();
+    if legacy.is_empty() {
+        Vec::new()
+    } else {
+        vec![WebLink { name: "Web".into(), url: legacy.to_owned() }]
+    }
+}
+
 fn parse_session(v: &Value) -> Result<SessionProfile, SessionsError> {
     let o = v
         .as_object()
@@ -281,7 +325,7 @@ fn parse_session(v: &Value) -> Result<SessionProfile, SessionsError> {
         custom_ssh_options: str_or(o, "customSshOptions", ""),
         description: str_or(o, "description", ""),
         web_enabled: bool_or(o, "webEnabled", false),
-        web_url: str_or(o, "webUrl", ""),
+        web_links: parse_web_links(o),
         auto_reconnect: bool_or(o, "autoReconnect", false),
         reconnect_interval_sec: opt_int(o, "reconnectIntervalSec").unwrap_or(30),
         reconnect_limit_min: opt_int(o, "reconnectLimitMin").unwrap_or(0),
@@ -360,7 +404,17 @@ fn session_json(s: &SessionProfile) -> Value {
     put("customSshOptions", s.custom_ssh_options.clone().into());
     put("description", s.description.clone().into());
     put("webEnabled", s.web_enabled.into());
-    put("webUrl", s.web_url.clone().into());
+    put(
+        "webLinks",
+        s.web_links
+            .iter()
+            .map(|l| serde_json::json!({ "name": l.name, "url": l.url }))
+            .collect(),
+    );
+    // Read by builds from before webLinks, so a downgrade keeps the address.
+    if let Some(first) = s.web_links.first() {
+        put("webUrl", first.url.clone().into());
+    }
     put("autoReconnect", s.auto_reconnect.into());
     put("reconnectIntervalSec", s.reconnect_interval_sec.into());
     put("reconnectLimitMin", s.reconnect_limit_min.into());
@@ -413,7 +467,8 @@ mod tests {
     {
       "id": "sess_1", "parentId": "folder_1", "name": "web-01", "protocol": "ssh",
       "host": "10.0.0.5", "port": 2222, "fallbackHost": null, "sshMacs": "hmac-sha1",
-      "customSshOptions": "", "description": "", "webEnabled": true, "webUrl": "",
+      "customSshOptions": "", "description": "", "webEnabled": true,
+      "webLinks": [{ "name": "Web", "url": "https://edge.example" }], "webUrl": "https://edge.example",
       "autoReconnect": false, "reconnectIntervalSec": 30, "reconnectLimitMin": 0,
       "username": "ops", "authMethod": "password",
       "password": "enc:v1:AAECAwQFBgcICQoLDA0ODw==:OKDVPRvLUg7r8xCMebGydA==",
@@ -429,7 +484,7 @@ mod tests {
 
     const DART_KEY_ORDER: &[&str] = &[
         "id", "parentId", "name", "protocol", "host", "port", "fallbackHost", "sshMacs",
-        "customSshOptions", "description", "webEnabled", "webUrl", "autoReconnect",
+        "customSshOptions", "description", "webEnabled", "webLinks", "webUrl", "autoReconnect",
         "reconnectIntervalSec", "reconnectLimitMin", "username", "authMethod", "password",
         "privateKeyPath", "privateKeyPassphrase", "loginScript", "jumpHostMode", "jumpSessionId",
         "customJumpHost", "customJumpPort", "customJumpFallbackHost", "customJumpUsername",
@@ -445,6 +500,7 @@ mod tests {
         assert_eq!(s.port, 2222);
         assert_eq!(s.ssh_macs, "hmac-sha1");
         assert!(s.web_enabled);
+        assert_eq!(s.web_links, vec![WebLink { name: "Web".into(), url: "https://edge.example".into() }]);
         assert_eq!(s.jump_host_mode, JumpHostMode::ExistingSession);
         assert_eq!(s.tunnel_mode, TunnelMode::LegacyInteractive);
         assert_eq!(s.scrollback_lines, 10_000);
@@ -550,5 +606,69 @@ mod tests {
         let delta = Local::now().naive_local() - f.sessions[1].modified_at;
         assert!(delta.num_seconds().abs() < 60);
         assert_eq!(f.sessions[2].modified_at.to_string(), "2026-11-03 21:28:05");
+    }
+
+    fn first_session(json: &str) -> SessionProfile {
+        parse_sessions(json).unwrap().sessions.remove(0)
+    }
+
+    fn rendered_session(s: SessionProfile) -> Value {
+        let f = SessionsFile { version: 1, folders: vec![], sessions: vec![s] };
+        serde_json::from_str::<Value>(&render_sessions(&f)).unwrap()["sessions"][0].clone()
+    }
+
+    #[test]
+    fn a_legacy_web_url_becomes_one_link_named_web() {
+        let s = first_session(r#"{"sessions":[{"id":"s","webUrl":"  https://edge.example:8443  "}]}"#);
+        assert_eq!(s.web_links, vec![WebLink { name: "Web".into(), url: "https://edge.example:8443".into() }]);
+        assert!(first_session(r#"{"sessions":[{"id":"s","webUrl":"   "}]}"#).web_links.is_empty());
+        assert!(first_session(r#"{"sessions":[{"id":"s"}]}"#).web_links.is_empty());
+    }
+
+    #[test]
+    fn web_links_win_over_a_legacy_web_url() {
+        let s = first_session(
+            r#"{"sessions":[{"id":"s","webUrl":"old.example","webLinks":[{"name":"Grafana","url":"grafana.example:3000"},{"url":"x"},3,{"name":7}]}]}"#,
+        );
+        let got: Vec<(&str, &str)> = s.web_links.iter().map(|l| (l.name.as_str(), l.url.as_str())).collect();
+        assert_eq!(got, [("Grafana", "grafana.example:3000"), ("", "x"), ("", "")]);
+        // an empty list is still a list: the legacy key is ignored
+        assert!(first_session(r#"{"sessions":[{"id":"s","webUrl":"old.example","webLinks":[]}]}"#).web_links.is_empty());
+    }
+
+    #[test]
+    fn render_writes_web_links_then_the_first_url_as_web_url() {
+        let mut s = SessionProfile::new("sess_1".into(), "n".into(), chrono::Local::now().naive_local());
+        s.web_links = vec![
+            WebLink { name: "Grafana".into(), url: "grafana.example:3000".into() },
+            WebLink { name: "Admin".into(), url: "https://admin.example".into() },
+        ];
+        let o = rendered_session(s);
+        assert_eq!(
+            o["webLinks"],
+            serde_json::json!([
+                {"name": "Grafana", "url": "grafana.example:3000"},
+                {"name": "Admin", "url": "https://admin.example"}
+            ])
+        );
+        assert_eq!(o["webUrl"], "grafana.example:3000");
+    }
+
+    #[test]
+    fn no_links_writes_no_web_url_key() {
+        let s = SessionProfile::new("sess_1".into(), "n".into(), chrono::Local::now().naive_local());
+        let o = rendered_session(s);
+        assert_eq!(o["webLinks"], serde_json::json!([]));
+        assert!(o.as_object().unwrap().get("webUrl").is_none());
+    }
+
+    #[test]
+    fn normalize_web_url_adds_https_and_rejects_hostless_input() {
+        assert_eq!(normalize_web_url("device.local:8080").as_deref(), Some("https://device.local:8080"));
+        assert_eq!(normalize_web_url("  http://10.0.0.1/ui ").as_deref(), Some("http://10.0.0.1/ui"));
+        assert_eq!(normalize_web_url("https://[::1]:8443/").as_deref(), Some("https://[::1]:8443/"));
+        for bad in ["", "   ", "https://", "has space.com"] {
+            assert_eq!(normalize_web_url(bad), None, "{bad:?}");
+        }
     }
 }
