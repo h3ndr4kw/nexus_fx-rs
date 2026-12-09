@@ -3,6 +3,7 @@
 //! clipboard, delete, move and jump-route rules of the Dart
 //! `SessionManagerService`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
@@ -87,6 +88,65 @@ impl ResolvedRoute {
 struct Clipboard {
     cut: bool,
     item: ItemRef,
+}
+
+/// A new login for the SSH sessions of a folder (Dart `changeCredentials`).
+/// No `Debug`: it holds a password.
+#[derive(Clone, Copy)]
+pub struct CredentialChange<'a> {
+    pub folder_id: &'a str,
+    pub include_subfolders: bool,
+    /// Only sessions logging in as this user; `Some("")` is the sessions
+    /// without one, `None` every session.
+    pub only_username: Option<&'a str>,
+    /// Trimmed; blank leaves usernames alone.
+    pub new_username: &'a str,
+    /// Taken as typed; empty leaves passwords alone.
+    pub new_password: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CredentialChangeSummary {
+    pub sessions: usize,
+    pub usernames: usize,
+    pub passwords: usize,
+}
+
+impl CredentialChange<'_> {
+    /// `s` with the new login, or `None` when it is filtered out or already
+    /// holds it. A password is only given to sessions that log in with one.
+    /// Jump host logins are not touched.
+    fn apply_to(&self, s: &SessionProfile) -> Option<SessionProfile> {
+        if self.only_username.is_some_and(|only| s.username != only) {
+            return None;
+        }
+        let username = self.new_username.trim();
+        let set_username = !username.is_empty() && username != s.username;
+        let set_password = !self.new_password.is_empty()
+            && s.auth_method == AuthMethod::Password
+            && self.new_password != s.password;
+        if !set_username && !set_password {
+            return None;
+        }
+        let mut changed = s.clone();
+        if set_username {
+            changed.username = username.to_owned();
+        }
+        if set_password {
+            changed.password = self.new_password.to_owned();
+        }
+        Some(changed)
+    }
+}
+
+/// `Storage` means part of a change was not saved; the lists are then what is
+/// really there, so the next step still runs and the error is returned last.
+fn carry_on(result: Result<(), SessionsError>) -> Result<Option<SessionsError>, SessionsError> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(e @ SessionsError::Storage(_)) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
 }
 
 pub struct SessionManager {
@@ -402,52 +462,134 @@ impl SessionManager {
             .collect()
     }
 
-    /// In memory: dependants of `id` go back to a direct connection, then the
-    /// session is removed.
-    fn remove_session_in_memory(&mut self, id: &str) {
+    pub fn delete_session(&mut self, id: &str) -> Result<(), SessionsError> {
+        self.delete_sessions(&[id.to_owned()])
+    }
+
+    /// Dart `deleteSessions`. Sessions that used a deleted one as jump host go
+    /// back to a direct connection; one that could not be deleted keeps its
+    /// dependants.
+    pub fn delete_sessions(&mut self, ids: &[String]) -> Result<(), SessionsError> {
+        self.writable()?;
+        let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if !self.sessions.iter().any(|s| ids.contains(s.id.as_str())) {
+            return Ok(());
+        }
+        self.sessions.retain(|s| !ids.contains(s.id.as_str()));
+        let held = carry_on(self.save())?;
+        // The folder itself is gone: what was deleted is not known.
+        if self.load_error().is_some() {
+            return held.map_or(Ok(()), Err);
+        }
+        let gone: HashSet<&str> = ids.iter().copied().filter(|id| self.session(id).is_none()).collect();
         let stamp = Local::now().naive_local();
+        let mut reset = false;
         for s in &mut self.sessions {
             if s.jump_host_mode == JumpHostMode::ExistingSession
-                && s.jump_session_id.as_deref() == Some(id)
+                && s.jump_session_id.as_deref().is_some_and(|jump| gone.contains(jump))
             {
                 s.jump_host_mode = JumpHostMode::Direct;
                 s.jump_session_id = None;
                 s.modified_at = stamp;
+                reset = true;
             }
         }
-        self.sessions.retain(|s| s.id != id);
+        let then = if reset { self.save() } else { Ok(()) };
+        held.map_or(then, Err)
     }
 
-    pub fn delete_session(&mut self, id: &str) -> Result<(), SessionsError> {
-        self.writable()?;
-        self.remove_session_in_memory(id);
-        self.save()
-    }
-
-    pub fn delete_folder(&mut self, id: &str) -> Result<(), SessionsError> {
-        self.writable()?;
-        let mut doomed = vec![id.to_string()];
-        let mut i = 0;
-        while i < doomed.len() {
-            let current = doomed[i].clone();
+    /// `id` and every folder below it.
+    fn folder_subtree(&self, id: &str) -> HashSet<String> {
+        // The set doubles as the visited guard against a parent cycle.
+        let mut found = HashSet::from([id.to_owned()]);
+        let mut pending = vec![id.to_owned()];
+        while let Some(current) = pending.pop() {
             for f in &self.folders {
-                if f.parent_id.as_deref() == Some(current.as_str()) && !doomed.contains(&f.id) {
-                    doomed.push(f.id.clone());
+                if f.parent_id.as_deref() == Some(current.as_str()) && found.insert(f.id.clone()) {
+                    pending.push(f.id.clone());
                 }
             }
-            i += 1;
         }
+        found
+    }
+
+    /// Dart `deleteFolder`: the folder, everything below it and their
+    /// sessions. A session that could not be deleted keeps its folder and
+    /// those above.
+    pub fn delete_folder(&mut self, id: &str) -> Result<(), SessionsError> {
+        self.writable()?;
+        let mut doomed = self.folder_subtree(id);
         let victims: Vec<String> = self
             .sessions
             .iter()
             .filter(|s| s.parent_id.as_ref().is_some_and(|p| doomed.contains(p)))
             .map(|s| s.id.clone())
             .collect();
-        for sid in victims {
-            self.remove_session_in_memory(&sid);
+        let held = carry_on(self.delete_sessions(&victims))?;
+        if self.load_error().is_some() {
+            return held.map_or(Ok(()), Err);
+        }
+        for s in &self.sessions {
+            for folder in self.breadcrumb(s.parent_id.as_deref()) {
+                doomed.remove(&folder.id);
+            }
         }
         self.folders.retain(|f| !doomed.contains(&f.id));
-        self.save()
+        let then = self.save();
+        held.map_or(then, Err)
+    }
+
+    /// The SSH sessions directly in `folder_id`, or in it and every folder
+    /// below it.
+    pub fn sessions_in_folder(&self, folder_id: &str, include_subfolders: bool) -> Vec<&SessionProfile> {
+        let folders = if include_subfolders {
+            self.folder_subtree(folder_id)
+        } else {
+            HashSet::from([folder_id.to_owned()])
+        };
+        self.sessions
+            .iter()
+            .filter(|s| {
+                s.protocol == SessionProtocol::Ssh && s.parent_id.as_ref().is_some_and(|p| folders.contains(p))
+            })
+            .collect()
+    }
+
+    /// What `change_credentials` would do with the same `change`.
+    pub fn summarize_credential_change(&self, change: &CredentialChange) -> CredentialChangeSummary {
+        let mut summary = CredentialChangeSummary::default();
+        for s in self.sessions_in_folder(change.folder_id, change.include_subfolders) {
+            if let Some(changed) = change.apply_to(s) {
+                summary.sessions += 1;
+                summary.usernames += usize::from(changed.username != s.username);
+                summary.passwords += usize::from(changed.password != s.password);
+            }
+        }
+        summary
+    }
+
+    /// Sets the username and/or password of the SSH sessions `change` names
+    /// and returns how many changed.
+    pub fn change_credentials(&mut self, change: &CredentialChange) -> Result<usize, SessionsError> {
+        self.writable()?;
+        let changed: Vec<SessionProfile> = self
+            .sessions_in_folder(change.folder_id, change.include_subfolders)
+            .into_iter()
+            .filter_map(|s| change.apply_to(s))
+            .collect();
+        let count = changed.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let stamp = Local::now().naive_local();
+        for mut new in changed {
+            new.modified_at = stamp;
+            if let Some(slot) = self.sessions.iter_mut().find(|s| s.id == new.id) {
+                *slot = new;
+            }
+        }
+        self.save()?;
+        Ok(count)
     }
 
     pub fn copy_item(&mut self, item: ItemRef) {
@@ -1353,5 +1495,213 @@ mod tests {
         assert!(got.modified_at > old);
         mgr.update_session(ssh("ghost", "G", "h")).unwrap();
         assert!(mgr.session("ghost").is_none());
+    }
+
+    // Dart `session_manager_service_test.dart`: deleteSessions, changeCredentials.
+
+    fn year_2020() -> chrono::NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap()
+    }
+
+    fn login(id: &str, parent: Option<&str>, username: &str, password: &str) -> SessionProfile {
+        let mut p = SessionProfile::new(id.into(), id.into(), year_2020());
+        p.parent_id = parent.map(str::to_owned);
+        p.host = "10.0.0.1".into();
+        p.username = username.into();
+        p.password = password.into();
+        p
+    }
+
+    fn jumping(id: &str, via: &str) -> SessionProfile {
+        let mut p = login(id, None, "", "");
+        p.jump_host_mode = JumpHostMode::ExistingSession;
+        p.jump_session_id = Some(via.into());
+        p
+    }
+
+    fn ids<'a>(sessions: impl IntoIterator<Item = &'a SessionProfile>) -> Vec<&'a str> {
+        let mut ids: Vec<&str> = sessions.into_iter().map(|s| s.id.as_str()).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn of<'a>(mgr: &'a SessionManager, id: &str) -> &'a SessionProfile {
+        mgr.session(id).unwrap()
+    }
+
+    /// `a`, `b`, and `c` and `d` behind `a`.
+    fn four() -> (TempDir, std::path::PathBuf, SessionManager) {
+        let (dir, path, mut mgr) = setup();
+        for p in [login("a", None, "", ""), login("b", None, "", ""), jumping("c", "a"), jumping("d", "a")] {
+            mgr.create_session(p).unwrap();
+        }
+        (dir, path, mgr)
+    }
+
+    fn gone(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn deleting_several_removes_all_of_them_and_persists() {
+        let (_d, path, mut mgr) = four();
+        mgr.delete_sessions(&gone(&["a", "b"])).unwrap();
+        assert_eq!(ids(mgr.sessions()), ["c", "d", "sess_local_default"]);
+        assert_eq!(ids(SessionManager::load(path).sessions()), ["c", "d", "sess_local_default"]);
+    }
+
+    #[test]
+    fn deleting_several_resets_only_dependants_of_what_is_gone() {
+        let (_d, path, mut mgr) = four();
+        mgr.create_session(jumping("e", "b")).unwrap();
+        mgr.delete_sessions(&gone(&["a", "d"])).unwrap();
+        let reloaded = SessionManager::load(path);
+        let c = of(&reloaded, "c");
+        assert_eq!((c.jump_host_mode, c.jump_session_id.as_deref()), (JumpHostMode::Direct, None));
+        let e = of(&reloaded, "e");
+        assert_eq!((e.jump_host_mode, e.jump_session_id.as_deref()), (JumpHostMode::ExistingSession, Some("b")));
+        assert_eq!(e.modified_at, year_2020());
+    }
+
+    #[test]
+    fn deleting_unknown_ids_changes_nothing() {
+        let (_d, path, mut mgr) = four();
+        let before = std::fs::read(&path).unwrap();
+        mgr.delete_sessions(&gone(&["missing"])).unwrap();
+        assert_eq!(mgr.sessions().len(), 5);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// F holds a1, a2 (key), r1 (own jump login), n1 (no user) and a local
+    /// l1; Sub below F holds s1; Other holds o1.
+    fn team() -> (TempDir, std::path::PathBuf, SessionManager, String) {
+        let (dir, path, mut mgr) = setup();
+        let f = mgr.create_folder(None, "F", "").unwrap().id;
+        let sub = mgr.create_folder(Some(&f), "Sub", "").unwrap().id;
+        let other = mgr.create_folder(None, "Other", "").unwrap().id;
+        let mut a2 = login("a2", Some(&f), "admin", "");
+        a2.auth_method = AuthMethod::PrivateKey;
+        let mut r1 = login("r1", Some(&f), "root", "old");
+        r1.jump_host_mode = JumpHostMode::CustomJumpHost;
+        r1.custom_jump_username = Some("jump".into());
+        r1.custom_jump_password = Some("jumppw".into());
+        let mut l1 = login("l1", Some(&f), "", "");
+        l1.protocol = SessionProtocol::Local;
+        for p in [
+            login("a1", Some(&f), "admin", "old"),
+            a2,
+            r1,
+            login("n1", Some(&f), "", "old"),
+            l1,
+            login("s1", Some(&sub), "admin", "old"),
+            login("o1", Some(&other), "admin", "old"),
+        ] {
+            mgr.create_session(p).unwrap();
+        }
+        (dir, path, mgr, f)
+    }
+
+    fn change<'a>(folder_id: &'a str, new_username: &'a str, new_password: &'a str) -> CredentialChange<'a> {
+        CredentialChange { folder_id, include_subfolders: false, only_username: None, new_username, new_password }
+    }
+
+    #[test]
+    fn sessions_in_folder_lists_the_ssh_sessions_of_the_folder() {
+        let (_d, _p, mgr, f) = team();
+        assert_eq!(ids(mgr.sessions_in_folder(&f, false)), ["a1", "a2", "n1", "r1"]);
+        assert_eq!(ids(mgr.sessions_in_folder(&f, true)), ["a1", "a2", "n1", "r1", "s1"]);
+    }
+
+    #[test]
+    fn changing_only_the_password_leaves_key_auth_sessions_alone() {
+        let (_d, _p, mut mgr, f) = team();
+        assert_eq!(mgr.change_credentials(&change(&f, "", "new")).unwrap(), 3);
+        for (id, password) in [("a1", "new"), ("r1", "new"), ("n1", "new"), ("a2", ""), ("s1", "old"), ("o1", "old"), ("l1", "")] {
+            assert_eq!(of(&mgr, id).password, password, "{id}");
+        }
+        assert_eq!(of(&mgr, "a2").modified_at, year_2020());
+        assert_eq!(of(&mgr, "l1").modified_at, year_2020());
+    }
+
+    #[test]
+    fn a_change_can_be_limited_to_one_current_username() {
+        let (_d, _p, mut mgr, f) = team();
+        let only = CredentialChange { only_username: Some("admin"), ..change(&f, "ops", "new") };
+        assert_eq!(mgr.change_credentials(&only).unwrap(), 2);
+        assert_eq!((of(&mgr, "a1").username.as_str(), of(&mgr, "a1").password.as_str()), ("ops", "new"));
+        assert_eq!((of(&mgr, "a2").username.as_str(), of(&mgr, "a2").password.as_str()), ("ops", ""));
+        assert_eq!((of(&mgr, "r1").username.as_str(), of(&mgr, "r1").password.as_str()), ("root", "old"));
+    }
+
+    #[test]
+    fn the_empty_username_filter_matches_only_sessions_without_a_user() {
+        let (_d, _p, mut mgr, f) = team();
+        let only = CredentialChange { only_username: Some(""), ..change(&f, "ops", "") };
+        assert_eq!(mgr.change_credentials(&only).unwrap(), 1);
+        assert_eq!(of(&mgr, "n1").username, "ops");
+        assert_eq!(of(&mgr, "a1").username, "admin");
+        assert_eq!(of(&mgr, "r1").username, "root");
+    }
+
+    #[test]
+    fn a_change_includes_subfolders_when_asked() {
+        let (_d, _p, mut mgr, f) = team();
+        let all = CredentialChange { include_subfolders: true, ..change(&f, "", "new") };
+        assert_eq!(mgr.change_credentials(&all).unwrap(), 4);
+        assert_eq!(of(&mgr, "s1").password, "new");
+        assert_eq!(of(&mgr, "o1").password, "old");
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_updates_no_modified_at() {
+        let (_d, path, mut mgr, f) = team();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(mgr.change_credentials(&change(&f, "   ", "")).unwrap(), 0);
+        let same = CredentialChange { only_username: Some("admin"), ..change(&f, "admin", "old") };
+        assert_eq!(mgr.change_credentials(&same).unwrap(), 0);
+        assert_eq!(mgr.change_credentials(&change("missing", "", "x")).unwrap(), 0);
+        assert_eq!(of(&mgr, "a1").modified_at, year_2020());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_change_trims_the_username_and_keeps_the_password_verbatim() {
+        let (_d, path, mut mgr, f) = team();
+        let only = CredentialChange { only_username: Some("root"), ..change(&f, "  ops ", " p w ") };
+        mgr.change_credentials(&only).unwrap();
+        let reloaded = SessionManager::load(path);
+        assert_eq!((of(&reloaded, "r1").username.as_str(), of(&reloaded, "r1").password.as_str()), ("ops", " p w "));
+        assert!(of(&reloaded, "r1").modified_at > year_2020());
+    }
+
+    #[test]
+    fn jump_logins_are_never_changed() {
+        let (_d, _p, mut mgr, f) = team();
+        mgr.change_credentials(&change(&f, "ops", "new")).unwrap();
+        let r1 = of(&mgr, "r1");
+        assert_eq!(r1.username, "ops");
+        assert_eq!(r1.custom_jump_username.as_deref(), Some("jump"));
+        assert_eq!(r1.custom_jump_password.as_deref(), Some("jumppw"));
+    }
+
+    #[test]
+    fn the_summary_matches_what_a_change_does() {
+        let (_d, _p, mgr, f) = team();
+        let summary = mgr.summarize_credential_change(&change(&f, "ops", "new"));
+        assert_eq!(summary, CredentialChangeSummary { sessions: 4, usernames: 4, passwords: 3 });
+        assert_eq!((of(&mgr, "a1").username.as_str(), of(&mgr, "a1").password.as_str()), ("admin", "old"));
+    }
+
+    #[test]
+    fn listing_a_folder_cycle_terminates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"folders":[{"id":"x","parentId":"y","name":"X"},{"id":"y","parentId":"x","name":"Y"}],
+                "sessions":[{"id":"c1","parentId":"x","name":"c1","protocol":"ssh","host":"h"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(SessionManager::load(path).sessions_in_folder("x", true).len(), 1);
     }
 }

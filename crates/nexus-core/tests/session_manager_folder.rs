@@ -766,3 +766,63 @@ fn a_rename_the_store_had_to_adjust_shows_in_memory() {
     assert!(e.tree().contains("web (2).nxsh"));
     assert_eq!(m.storage_warning(), None);
 }
+
+// Dart `nxsh_safety_test.dart`: the delete tests.
+
+#[test]
+fn a_folder_with_a_session_that_could_not_be_deleted_stays() {
+    let e = env();
+    let mut m = e.open();
+    let f5 = m.create_folder(None, "F5", "lbs").unwrap();
+    let sub = m.create_folder(Some(&f5.id), "Sub", "").unwrap();
+    let empty = m.create_folder(Some(&f5.id), "Empty", "").unwrap();
+    m.create_session(session("one", "one", Some(&sub.id), "pw", None)).unwrap();
+    m.create_session(session("two", "two", Some(&f5.id), "pw", None)).unwrap();
+    e.edit_outside("F5/Sub/one.nxsh");
+
+    assert!(matches!(m.delete_folder(&f5.id), Err(SessionsError::Storage(_))));
+    m.create_session(simple("other", "other")).unwrap();
+
+    assert!(e.folder.join("F5/Sub/one.nxsh").is_file());
+    assert!(!e.folder.join("F5/two.nxsh").exists());
+    assert!(!e.folder.join("F5/Empty").exists());
+    assert!(e.folder.join("F5/folder.nxfolder").is_file());
+    let path: Vec<_> = m.breadcrumb(Some(&sub.id)).iter().map(|f| f.name.clone()).collect();
+    assert_eq!(path, ["F5", "Sub"]);
+    assert!(m.folders().iter().all(|f| f.id != empty.id));
+    assert_eq!(by_id(&m, "one").host, "one.outside");
+}
+
+#[test]
+fn a_jump_host_that_could_not_be_deleted_keeps_its_dependents() {
+    let e = env();
+    let mut m = e.open();
+    m.create_session(simple("jh", "jh")).unwrap();
+    m.create_session(session("t", "t", None, "pw", Some("jh"))).unwrap();
+    m.create_session(simple("free", "free")).unwrap();
+    m.create_session(session("u", "u", None, "pw", Some("free"))).unwrap();
+    e.edit_outside("jh.nxsh");
+
+    let result = m.delete_sessions(&["jh".to_owned(), "free".to_owned()]);
+
+    assert!(matches!(result, Err(SessionsError::Storage(_))), "{result:?}");
+    let t = by_id(&m, "t");
+    assert_eq!((t.jump_host_mode, t.jump_session_id.as_deref()), (JumpHostMode::ExistingSession, Some("jh")));
+    // The one that is really gone releases its dependants, on disk too.
+    assert_eq!(by_id(&e.open(), "u").jump_host_mode, JumpHostMode::Direct);
+}
+
+#[test]
+fn deleting_while_the_folder_is_gone_resets_nobody() {
+    let e = env();
+    let mut m = e.open();
+    m.create_session(simple("jh", "jh")).unwrap();
+    m.create_session(session("t", "t", None, "pw", Some("jh"))).unwrap();
+    fs::remove_dir_all(&e.folder).unwrap();
+    fs::write(&e.folder, "not a folder").unwrap();
+
+    assert!(matches!(m.delete_session("jh"), Err(SessionsError::Storage(_))));
+
+    assert_eq!(by_id(&m, "t").jump_session_id.as_deref(), Some("jh"));
+    assert!(m.load_error().is_some());
+}
