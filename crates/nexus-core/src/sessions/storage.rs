@@ -69,6 +69,41 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The marker present while a move is under way.
+fn marker_path(legacy: &Path) -> PathBuf {
+    beside(legacy, ".migrating")
+}
+
+/// Whether the marker beside `legacy` means a move was interrupted. The
+/// marker holds the folder (as Dart) and, on a second line, the name the old
+/// file is renamed to (a Rust addition). A marker counts only while the old
+/// file exists and the named file does not: otherwise its move finished, and
+/// taking it for an interrupted one would let the old file overwrite newer
+/// files. A marker without a second line (Dart's) counts while the old file
+/// exists.
+fn interrupted_move(legacy: &Path) -> bool {
+    let marker = marker_path(legacy);
+    if !marker.exists() || !legacy.is_file() {
+        return false;
+    }
+    let kept = fs::read_to_string(&marker).ok().and_then(|text| {
+        let name = text.lines().nth(1)?.trim();
+        Path::new(name).file_name().map(|n| legacy.with_file_name(n))
+    });
+    !kept.is_some_and(|kept| kept.exists())
+}
+
+/// The first free name of `.migrated`, `.migrated.2`, ... for the old file.
+fn kept_name(legacy: &Path) -> PathBuf {
+    let mut kept = beside(legacy, ".migrated");
+    let mut n = 2;
+    while kept.exists() {
+        kept = beside(legacy, &format!(".migrated.{n}"));
+        n += 1;
+    }
+    kept
+}
+
 /// Dart `_wasMigrated`.
 fn was_migrated(legacy: &Path) -> bool {
     beside(legacy, ".migrated").exists()
@@ -171,7 +206,12 @@ impl Storage {
             || !load.sessions.is_empty()
             || load.unreadable.iter().any(|p| p.to_lowercase().ends_with(NXSH_EXTENSION));
 
-        let interrupted = beside(&legacy_file, ".migrating").exists();
+        let interrupted = interrupted_move(&legacy_file);
+        if !interrupted {
+            // A stale marker: its move finished or there is nothing to move.
+            // What is used next never depends on this working.
+            let _ = fs::remove_file(marker_path(&legacy_file));
+        }
         if (!in_use || interrupted) && legacy_file.is_file() {
             let mut opened = Self::read_file(legacy_file, folder, true, write_seed);
             let storage = &mut opened.storage;
@@ -358,8 +398,8 @@ impl Storage {
             return Err("There is nothing to move.".into());
         }
         // Present while a move is under way, so an interrupted one is offered again.
-        let marker = beside(&self.file, ".migrating");
-        let resuming = marker.exists();
+        let marker = marker_path(&self.file);
+        let resuming = interrupted_move(&self.file);
         if !resuming && NxshStore::holds_sessions(&self.folder) {
             return Err(format!(
                 "{} already holds sessions. Use Import Sessions to add the old ones.",
@@ -371,9 +411,10 @@ impl Storage {
         }
         // Not loaded, so nothing already in the folder is considered ours.
         let mut store = NxshStore::new(self.folder.clone());
+        let kept = kept_name(&self.file);
         let moved = self
-            .write_and_check(&mut store, &marker, resuming, folders, sessions)
-            .and_then(|()| self.keep_legacy());
+            .write_and_check(&mut store, &marker, &kept, resuming, folders, sessions)
+            .and_then(|()| self.keep_legacy(&kept));
         if let Err(reason) = moved {
             store.remove_created();
             if !resuming && marker.exists() {
@@ -397,6 +438,7 @@ impl Storage {
         &self,
         store: &mut NxshStore,
         marker: &Path,
+        kept: &Path,
         resuming: bool,
         folders: &[SessionFolder],
         sessions: &[SessionProfile],
@@ -407,7 +449,11 @@ impl Storage {
         if resuming {
             store.adopt_sessions(&sessions.iter().map(|s| s.id.clone()).collect::<BTreeSet<_>>());
         }
-        write_atomic(marker, self.folder.display().to_string().as_bytes()).map_err(|e| e.to_string())?;
+        // The folder (as Dart), then the name the old file will get, so a
+        // marker left after that rename is known to be stale.
+        let kept_name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = format!("{}\n{kept_name}", self.folder.display());
+        write_atomic(marker, text.as_bytes()).map_err(|e| e.to_string())?;
         let report = store.save(folders, sessions);
         let check = NxshStore::new(self.folder.clone()).load();
         if let Some(failed) = report.failed.first() {
@@ -422,15 +468,13 @@ impl Storage {
         }
     }
 
-    /// Renames the old file to `.migrated`, or `.migrated.N` when taken.
-    fn keep_legacy(&self) -> Result<(), String> {
-        let mut kept = beside(&self.file, ".migrated");
-        let mut n = 2;
-        while kept.exists() {
-            kept = beside(&self.file, &format!(".migrated.{n}"));
-            n += 1;
+    /// Renames the old file to `kept`, the name on the marker; a file that
+    /// took that name meanwhile is never replaced.
+    fn keep_legacy(&self, kept: &Path) -> Result<(), String> {
+        if kept.exists() {
+            return Err(format!("{} already exists.", kept.display()));
         }
-        fs::rename(&self.file, &kept).map_err(|e| e.to_string())
+        fs::rename(&self.file, kept).map_err(|e| e.to_string())
     }
 }
 

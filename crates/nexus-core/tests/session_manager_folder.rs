@@ -2,7 +2,7 @@
 //! `sessions.json`. Port of `test/services/session_manager_folder_test.dart`
 //! and of the manager tests of `test/services/nxsh_safety_test.dart`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,11 @@ impl Env {
             walk(&self.folder, "", &mut out);
         }
         out
+    }
+
+    /// Every file below the sessions folder with its bytes.
+    fn bytes(&self) -> BTreeMap<String, Vec<u8>> {
+        self.tree().into_iter().map(|rel| (rel.clone(), fs::read(self.folder.join(&rel)).unwrap())).collect()
     }
 
     fn put(&self, rel: &str, text: &str) {
@@ -440,6 +445,92 @@ fn a_move_killed_halfway_starts_again_from_the_legacy_file() {
     assert!(e.beside(".migrated").exists());
     assert!(!e.legacy.exists());
     assert!(!e.beside(".migrating").exists());
+}
+
+// The `.migrating` marker names the file the old one is renamed to (a Rust
+// addition): a marker whose move finished is stale and never hides the folder.
+
+#[test]
+fn a_finished_moves_marker_never_hides_the_folder() {
+    let e = env();
+    let mut old = SessionManager::load(e.legacy.clone());
+    old.create_session(simple("a", "a")).unwrap();
+    drop(old);
+    let mut m = e.open();
+    assert_eq!(m.migrate_to_folder(), Ok(()));
+    let mut a = by_id(&m, "a").clone();
+    a.host = "new.example".into();
+    m.update_session(a).unwrap();
+    drop(m);
+    let before = e.bytes();
+    // What a move killed after its rename leaves, then an old sessions.json
+    // coming back (an older build, a restored backup).
+    fs::write(e.beside(".migrating"), format!("{}\nsessions.json.migrated", e.folder.display())).unwrap();
+    fs::copy(e.beside(".migrated"), &e.legacy).unwrap();
+
+    let mut m = e.open();
+
+    assert!(m.uses_folder());
+    assert_eq!(m.pending_migration(), None);
+    assert_eq!(by_id(&m, "a").host, "new.example");
+    assert_eq!(e.bytes(), before);
+    assert!(!e.beside(".migrating").exists());
+    assert_eq!(m.migrate_to_folder(), Err("There is nothing to move.".to_string()));
+    assert_eq!(e.bytes(), before);
+}
+
+#[test]
+fn the_marker_the_move_writes_names_the_kept_file() {
+    let e = env();
+    e.write_safety_legacy();
+    fs::write(e.beside(".migrating"), e.folder.display().to_string()).unwrap();
+    // A directory where the second file goes makes that write fail.
+    fs::create_dir_all(e.folder.join("b.nxsh.tmp")).unwrap();
+    let mut m = e.open();
+    assert_eq!(m.pending_migration(), Some(3));
+
+    assert!(m.migrate_to_folder().is_err());
+
+    // A resumed move that fails keeps its marker.
+    let marker = fs::read_to_string(e.beside(".migrating")).unwrap();
+    let lines: Vec<&str> = marker.lines().collect();
+    assert_eq!(lines, [e.folder.display().to_string().as_str(), "sessions.json.migrated"]);
+}
+
+#[test]
+fn a_marker_without_an_old_file_is_removed() {
+    let e = env();
+    let mut m = e.open();
+    m.create_session(simple("a", "a")).unwrap();
+    drop(m);
+    let before = e.bytes();
+    fs::write(e.beside(".migrating"), e.folder.display().to_string()).unwrap();
+
+    let m = e.open();
+
+    assert!(m.uses_folder());
+    assert_eq!(m.pending_migration(), None);
+    assert!(!e.beside(".migrating").exists());
+    assert!(!e.legacy.exists());
+    assert_eq!(e.bytes(), before);
+}
+
+#[test]
+fn an_interruption_next_to_an_older_migrated_file_is_still_offered() {
+    let e = env();
+    e.write_legacy(&[]);
+    fs::write(e.beside(".migrated"), "{}").unwrap();
+    fs::write(e.beside(".migrating"), format!("{}\nsessions.json.migrated.2", e.folder.display())).unwrap();
+
+    let mut m = e.open();
+    assert_eq!(m.pending_migration(), Some(3));
+    assert_eq!(m.migrate_to_folder(), Ok(()));
+
+    assert!(e.beside(".migrated.2").is_file());
+    assert_eq!(fs::read_to_string(e.beside(".migrated")).unwrap(), "{}");
+    assert!(!e.legacy.exists());
+    assert!(!e.beside(".migrating").exists());
+    assert_eq!(names(&e.open()), set(&["LOCAL", "JH1", "node"]));
 }
 
 #[test]
