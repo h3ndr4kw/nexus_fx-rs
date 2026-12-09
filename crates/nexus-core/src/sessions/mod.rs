@@ -1,6 +1,7 @@
 pub mod manager;
 pub mod model;
 pub mod nxsh;
+mod storage;
 pub mod vault;
 
 /// Errors shared by the session model and the session manager.
@@ -18,4 +19,8 @@ pub enum SessionsError {
     NotFound(String),
     #[error("invalid move: {0}")]
     InvalidMove(String),
+    /// A change was not (completely) saved to the sessions folder; the text
+    /// is the storage warning.
+    #[error("{0}")]
+    Storage(String),
 }

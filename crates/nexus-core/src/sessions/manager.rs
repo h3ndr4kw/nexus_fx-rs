@@ -1,4 +1,5 @@
-//! The session tree: folders and profiles stored in `sessions.json`, with the
+//! The session tree: folders and profiles kept in a folder of `.nxsh` files
+//! or in the older single `sessions.json` (see `storage`), with the
 //! clipboard, delete, move and jump-route rules of the Dart
 //! `SessionManagerService`.
 
@@ -9,8 +10,10 @@ use regex::Regex;
 
 use super::model::{
     new_folder_id, new_session_id, parse_sessions, render_sessions, AuthMethod, JumpHostMode,
-    SessionFolder, SessionProfile, SessionProtocol, SessionsFile,
+    SessionFolder, SessionProfile, SessionProtocol,
 };
+use super::nxsh::file_name_problem;
+use super::storage::{snapshot, Opened, Storage};
 use super::SessionsError;
 use crate::fsio::write_atomic;
 
@@ -87,20 +90,17 @@ struct Clipboard {
 }
 
 pub struct SessionManager {
-    path: PathBuf,
+    storage: Storage,
     folders: Vec<SessionFolder>,
     sessions: Vec<SessionProfile>,
     clipboard: Option<Clipboard>,
-    load_error: Option<String>,
-    /// What the file on disk holds; memory is rolled back to it when a save fails.
-    saved: SessionsFile,
 }
 
 fn now_micros() -> i64 {
     Local::now().timestamp_micros()
 }
 
-fn local_session() -> SessionProfile {
+pub(super) fn local_session() -> SessionProfile {
     let mut s = SessionProfile::new(LOCAL_ID.into(), "LOCAL".into(), Local::now().naive_local());
     s.protocol = SessionProtocol::Local;
     s.description = "Local system shell".into();
@@ -119,11 +119,11 @@ fn by_name_key(name: &str) -> String {
 }
 
 impl SessionManager {
-    /// Reads `path`. A missing file is seeded with the LOCAL session and
-    /// saved. A file that cannot be read or parsed is left untouched and the
-    /// manager turns read-only (`load_error`).
+    /// Reads `path`, a single `sessions.json`. A missing file is seeded with
+    /// the LOCAL session and saved. A file that cannot be read or parsed is
+    /// left untouched and the manager turns read-only (`load_error`).
     pub fn load(path: PathBuf) -> SessionManager {
-        Self::load_inner(path, true)
+        Self::opened(Storage::open_file(path, true))
     }
 
     /// Like `load`, but a missing or empty file is seeded with the local
@@ -131,90 +131,116 @@ impl SessionManager {
     /// created) until the first real change. Used while a failed first-run
     /// import is waiting to be retried.
     pub fn load_without_seed_write(path: PathBuf) -> SessionManager {
-        Self::load_inner(path, false)
+        Self::opened(Storage::open_file(path, false))
     }
 
-    fn load_inner(path: PathBuf, write_seed: bool) -> SessionManager {
-        let mut m = SessionManager {
-            path,
-            folders: Vec::new(),
-            sessions: Vec::new(),
-            clipboard: None,
-            load_error: None,
-            saved: SessionsFile { version: 1, folders: Vec::new(), sessions: Vec::new() },
-        };
-        match std::fs::read_to_string(&m.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                m.sessions.push(local_session());
-                m.seed(write_seed);
-            }
-            Err(e) => m.load_error = Some(e.to_string()),
-            Ok(text) => match parse_sessions(&text) {
-                Err(e) => m.load_error = Some(e.to_string()),
-                Ok(file) => {
-                    m.saved = file.clone();
-                    m.folders = file.folders;
-                    m.sessions = file.sessions;
-                    if m.sessions.is_empty() {
-                        m.sessions.push(local_session());
-                        m.seed(write_seed);
-                    }
-                }
-            },
-        }
-        m
+    /// Dart `openStorage`: the sessions folder. Until an existing
+    /// `legacy_file` has been moved there it stays in use, and
+    /// `pending_migration` says how many sessions wait in it.
+    pub fn open_storage(folder: PathBuf, legacy_file: PathBuf) -> SessionManager {
+        Self::opened(Storage::open(folder, legacy_file, true))
     }
 
-    fn seed(&mut self, write: bool) {
-        if write {
-            self.seed_save();
-        } else {
-            self.saved = self.snapshot();
-        }
+    /// Like `open_storage`, but a seeded LOCAL session stays in memory until
+    /// the first real change (see `load_without_seed_write`).
+    pub fn open_storage_without_seed_write(folder: PathBuf, legacy_file: PathBuf) -> SessionManager {
+        Self::opened(Storage::open(folder, legacy_file, false))
     }
 
-    /// A failed seed save leaves the file as it was, so stay read-only.
-    fn seed_save(&mut self) {
-        if let Err(e) = self.save() {
-            self.load_error = Some(e.to_string());
-        }
+    fn opened(opened: Opened) -> SessionManager {
+        let Opened { storage, folders, sessions } = opened;
+        SessionManager { storage, folders, sessions, clipboard: None }
     }
 
+    /// Why the sessions file or folder could not be read. The manager is
+    /// read-only while this is set.
     pub fn load_error(&self) -> Option<&str> {
-        self.load_error.as_deref()
+        self.storage.load_error()
     }
 
     fn writable(&self) -> Result<(), SessionsError> {
-        if self.load_error.is_some() {
+        if self.load_error().is_some() {
             Err(SessionsError::ReadOnly)
         } else {
             Ok(())
         }
     }
 
-    fn snapshot(&self) -> SessionsFile {
-        SessionsFile {
-            version: 1,
-            folders: self.folders.clone(),
-            sessions: self.sessions.clone(),
-        }
+    /// Writes the tree. With the single file a failure puts memory back to
+    /// what is on disk, so a failed change leaves no trace. In the folder a
+    /// file changed outside the app is never overwritten: the folder is read
+    /// again and the problem is in `storage_warning` and in the error
+    /// (`SessionsError::Storage`).
+    fn save(&mut self) -> Result<(), SessionsError> {
+        self.storage.save(&mut self.folders, &mut self.sessions)
     }
 
-    /// Writes the tree. On failure memory goes back to what is on disk, so a
-    /// failed mutation leaves no trace and a later save cannot revive it.
-    fn save(&mut self) -> Result<(), SessionsError> {
-        let snap = self.snapshot();
-        match write_atomic(&self.path, render_sessions(&snap).as_bytes()) {
-            Ok(()) => {
-                self.saved = snap;
-                Ok(())
-            }
-            Err(e) => {
-                self.folders = self.saved.folders.clone();
-                self.sessions = self.saved.sessions.clone();
-                Err(e.into())
-            }
+    pub fn uses_folder(&self) -> bool {
+        self.storage.uses_folder()
+    }
+
+    /// The sessions folder, also while the old file is still in use.
+    pub fn storage_folder(&self) -> &Path {
+        self.storage.folder()
+    }
+
+    /// How many sessions wait in the old file, when the user should be asked
+    /// to move them.
+    pub fn pending_migration(&self) -> Option<usize> {
+        self.storage.pending_migration()
+    }
+
+    /// Dart `migrateToFolder`. `Err` says why not; the old file is then
+    /// still in use.
+    pub fn migrate_to_folder(&mut self) -> Result<(), String> {
+        self.storage.migrate(&mut self.folders, &mut self.sessions)
+    }
+
+    /// What the user should know about the sessions storage, one problem per
+    /// line.
+    pub fn storage_warning(&self) -> Option<String> {
+        self.storage.warning()
+    }
+
+    /// Called when `storage_warning` is on screen; a later `reload` may then
+    /// drop the save problems.
+    pub fn mark_warning_seen(&mut self) {
+        self.storage.mark_warning_seen();
+    }
+
+    /// Reads the folder again, picking up changes made outside the app.
+    /// Does nothing while the single file is in use.
+    pub fn reload(&mut self) {
+        self.storage.reload(&mut self.folders, &mut self.sessions);
+    }
+
+    /// Dart `nameProblem`: why `name` cannot be used for a session or folder
+    /// in `parent_id`, or `None`. Names only have to be file names once
+    /// sessions are kept as files.
+    pub fn name_problem(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+        is_folder: bool,
+        except_id: Option<&str>,
+    ) -> Option<String> {
+        if !self.uses_folder() {
+            return None;
         }
+        if let Some(problem) = file_name_problem(name) {
+            return Some(problem);
+        }
+        let lower = name.to_lowercase();
+        let taken = if is_folder {
+            self.child_folders(parent_id)
+                .iter()
+                .any(|f| Some(f.id.as_str()) != except_id && f.name.to_lowercase() == lower)
+        } else {
+            self.child_sessions(parent_id)
+                .iter()
+                .any(|s| Some(s.id.as_str()) != except_id && s.name.to_lowercase() == lower)
+        };
+        taken.then(|| format!("\"{name}\" already exists in this folder."))
     }
 
     pub fn folders(&self) -> &[SessionFolder] {
@@ -701,12 +727,12 @@ impl SessionManager {
     /// replace the store with an export (`InvalidMove`).
     pub fn export_to_file(&self, path: &Path) -> Result<(), SessionsError> {
         self.writable()?;
-        if same_file(path, &self.path) {
+        if same_file(path, self.storage.file()) {
             return Err(SessionsError::InvalidMove(
                 "cannot export over the sessions file itself".into(),
             ));
         }
-        write_atomic(path, render_sessions(&self.snapshot()).as_bytes())?;
+        write_atomic(path, render_sessions(&snapshot(&self.folders, &self.sessions)).as_bytes())?;
         Ok(())
     }
 
@@ -778,6 +804,25 @@ mod tests {
         assert_eq!(s.description, "Local system shell");
         assert_eq!(s.parent_id, None);
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_file_loaded_alone_has_no_folder_rules() {
+        let (dir, path, mut mgr) = setup();
+        assert!(!mgr.uses_folder());
+        assert_eq!(mgr.storage_folder(), Path::new(""));
+        assert_eq!(mgr.pending_migration(), None);
+        assert_eq!(mgr.name_problem("a/b", None, false, None), None);
+        assert_eq!(mgr.migrate_to_folder(), Err("There is nothing to move.".to_string()));
+        // The guard for an old file another window moved is only for
+        // `open_storage`: a file loaded alone is saved again.
+        std::fs::write(dir.path().join("sessions.json.migrated"), "{}").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        mgr.create_session(ssh("s", "S", "h")).unwrap();
+        assert!(path.exists());
+        mgr.reload();
+        assert!(mgr.session("s").is_some());
+        assert_eq!(mgr.storage_warning(), None);
     }
 
     #[test]
