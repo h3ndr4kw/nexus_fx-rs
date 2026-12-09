@@ -149,6 +149,11 @@ Sumber: `services/app_paths.dart`, `services/settings_service.dart`.
   ke folder sesi Dart.
 - Folder data Rust yang sudah ada tidak diimpor ulang (aturan lama). Di instalasi seperti itu
   `sessions.json` Rust yang lama tetap dipakai sampai pengguna menyetujui pemindahan.
+- Folder data Rust yang sudah ada tetapi belum bertanda selesai impor (aturan lama: hanya yang
+  belum ada yang disalin): sesi hanya diimpor kalau di sana belum ada `sessions.json` maupun
+  `Sessions`. Pohon folder disalin ke nama sementara dan baru diberi nama `Sessions` setelah
+  lengkap, supaya salinan yang gagal atau terputus tidak pernah dianggap sebagai folder sesi.
+  `sessions_folder` hanya dikosongkan di berkas settings yang disalin saat itu.
 
 ### 5.3 Model sesi dan settings
 
