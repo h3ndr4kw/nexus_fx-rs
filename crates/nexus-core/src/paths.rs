@@ -216,8 +216,18 @@ impl AppPaths {
         if dart.join("sessions.json.migrating").exists() && dart.join(LEGACY_SESSIONS).is_file() {
             return Ok(None);
         }
-        let setting = fs::read_to_string(join_all(&dart, &["config", "settings.yaml"]))
-            .ok()
+        let file = join_all(&dart, &["config", "settings.yaml"]);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => Some(text),
+            // No file, or not text: Dart runs on its defaults then.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => None,
+            // Anything else could hide the folder the sessions are in.
+            Err(e) => {
+                let message = format!("{} cannot be read: {}", file.display(), reason(&e));
+                return Err(io::Error::other(message));
+            }
+        };
+        let setting = text
             .and_then(|text| parse_settings(&text).ok())
             .map(|s| s.sessions_folder.trim().to_owned())
             .filter(|s| !s.is_empty());
@@ -281,13 +291,20 @@ fn without_sessions_folder(bytes: Vec<u8>) -> Vec<u8> {
         }
     }
     // The line above is how Dart writes the key. A hand-edited file may spell
-    // it another way; then the file is written out again without it.
-    match std::str::from_utf8(&out).ok().and_then(|text| parse_settings(text).ok()) {
-        Some(mut settings) if !settings.sessions_folder.is_empty() => {
+    // it another way, or put the value on the next line; then the file is
+    // written out again without it.
+    let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok().and_then(|text| parse_settings(text).ok());
+    let unusual = match parse(&out) {
+        Some(settings) => Some(settings).filter(|s| !s.sessions_folder.is_empty()),
+        // Blanking the line broke a file that was fine.
+        None => parse(&bytes),
+    };
+    match unusual {
+        Some(mut settings) => {
             settings.sessions_folder.clear();
             render_settings(&settings).into_bytes()
         }
-        _ => out,
+        None => out,
     }
 }
 
@@ -807,5 +824,38 @@ mod tests {
         put(&p.settings_file(), "sessions_folder: 'E:\\Mine'\n");
         p.import_from_dart_if_first_run();
         assert_eq!(fs::read_to_string(p.settings_file()).unwrap(), "sessions_folder: 'E:\\Mine'\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_dart_settings_fail_the_import_even_with_rust_settings_there() {
+        let (dir, p) = temp_paths();
+        let shared = dir.path().join("Shared");
+        put(&shared.join("web.nxsh"), "web");
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        put(&settings, &format!("sessions_folder: '{}'\n", shared.display()));
+        // The user changed a setting while an earlier import had failed.
+        put(&p.settings_file(), "a: 1\n");
+        let held = hold(&settings);
+        let reason = failure(&p);
+        assert!(reason.contains("settings.yaml cannot be read"), "{reason}");
+        assert!(!p.import_marker().exists());
+        drop(held);
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), ["web.nxsh"]);
+    }
+
+    #[test]
+    fn a_sessions_folder_on_the_next_line_does_not_break_the_copied_settings() {
+        let (dir, p) = temp_paths();
+        let shared = dir.path().join("Shared");
+        put(&shared.join("web.nxsh"), "web");
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        put(&settings, &format!("sessions_folder:\n  '{}'\n", shared.display()));
+        imports(&p);
+        let copy = fs::read_to_string(p.settings_file()).unwrap();
+        let parsed = crate::settings::parse_settings(&copy).expect(&copy);
+        assert_eq!(parsed.sessions_folder, "", "{copy}");
+        assert_eq!(names(&p.default_sessions_dir()), ["web.nxsh"]);
     }
 }
