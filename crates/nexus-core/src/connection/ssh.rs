@@ -878,6 +878,17 @@ async fn how_it_ended(status: Option<u32>, signal: Option<String>, transport: &m
     SessionEnd::connection_lost(lost_cause(transport).await.as_deref())
 }
 
+/// The reader's verdict, or a lost connection when it ended without one.
+async fn verdict(
+    end: Result<SessionEnd, tokio::sync::oneshot::error::RecvError>,
+    transport: &mut TransportEnd,
+) -> SessionEnd {
+    match end {
+        Ok(end) => end,
+        Err(_) => how_it_ended(None, None, transport).await,
+    }
+}
+
 /// Reads and writes run apart: a write waits for the server's window and for
 /// the session task to take it, and the session task only does that while
 /// someone keeps draining incoming data. So the reader is its own task, and
@@ -976,25 +987,27 @@ async fn session_loop(
                     && size != last_sent
                 {
                     last_sent = size;
+                    // The reader may end meanwhile; its verdict is kept.
                     tokio::select! {
                         _ = writer.window_change(size.0 as u32, size.1 as u32, 0, 0) => {}
-                        _ = &mut end_rx => break how_it_ended(None, None, &mut transport).await,
+                        end = &mut end_rx => break verdict(end, &mut transport).await,
                     }
                 }
             }
-            end = &mut end_rx => match end {
-                Ok(end) => break end,
-                Err(_) => break how_it_ended(None, None, &mut transport).await,
-            },
+            end = &mut end_rx => break verdict(end, &mut transport).await,
             command = commands.recv() => match command {
                 Some(ConnCommand::Send(bytes)) => {
-                    // The reader may end while a large write waits.
+                    // The reader may end while a large write waits; its verdict
+                    // (an exit status, say) is kept, not turned into a lost
+                    // connection.
                     let sent = tokio::select! {
-                        r = writer.data_bytes(bytes) => r.is_ok(),
-                        _ = &mut end_rx => false,
+                        r = writer.data_bytes(bytes) => r.map_err(|_| None),
+                        end = &mut end_rx => Err(Some(end)),
                     };
-                    if !sent {
-                        break how_it_ended(None, None, &mut transport).await;
+                    match sent {
+                        Ok(()) => {}
+                        Err(Some(end)) => break verdict(end, &mut transport).await,
+                        Err(None) => break how_it_ended(None, None, &mut transport).await,
                     }
                 }
                 Some(ConnCommand::Resize(cols, rows)) => {
