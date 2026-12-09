@@ -166,7 +166,7 @@ async fn start_imports_dart_data_on_first_run_and_never_writes_to_the_dart_folde
     let ws = env.start();
     assert!(matches!(ws.first_run_import(), FirstRunImport::CopiedFromDart(_)));
     assert!(ws.sessions().lock().unwrap().session("sess_imported").is_some());
-    assert!(env.paths.sessions_file().is_file());
+    assert!(env.paths.legacy_sessions_file().is_file());
 
     // Use the workspace a bit, then check the Dart side is untouched.
     SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_session_logging = false).unwrap();
@@ -853,4 +853,42 @@ async fn send_command_writes_a_cmd_line_to_the_log() {
     ws.close_session_and_flush(id).await;
     let log = std::fs::read_to_string(&path).unwrap();
     assert!(log.contains("\r\n[CMD] echo cmd-ran-\"\"ok\r\n"), "{log:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_start_seeds_the_local_session_as_a_file() {
+    let env = Env::new();
+    let ws = env.start();
+    let sessions = ws.sessions();
+    let sessions = sessions.lock().unwrap();
+    assert!(sessions.uses_folder());
+    assert_eq!(sessions.storage_folder(), env.paths.default_sessions_dir());
+    assert!(env.paths.default_sessions_dir().join("LOCAL.nxsh").is_file());
+    assert!(!env.paths.legacy_sessions_file().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_existing_rust_sessions_json_is_pending_migration_and_still_opens_sessions() {
+    let env = Env::new();
+    drop(SessionManager::load(env.paths.legacy_sessions_file()));
+    let ws = env.start();
+    {
+        let sessions = ws.sessions();
+        let sessions = sessions.lock().unwrap();
+        assert!(!sessions.uses_folder());
+        assert_eq!(sessions.pending_migration(), Some(1));
+    }
+    assert!(ws.open_session("sess_local_default", (80, 24)).is_ok());
+    assert!(!env.paths.default_sessions_dir().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sessions_folder_setting_is_where_sessions_are_opened() {
+    let env = Env::new();
+    let shared = env.dir.path().join("shared");
+    std::fs::create_dir_all(env.paths.settings_file().parent().unwrap()).unwrap();
+    std::fs::write(env.paths.settings_file(), format!("sessions_folder: '{}'\n", shared.display())).unwrap();
+    let ws = env.start();
+    assert_eq!(ws.sessions().lock().unwrap().storage_folder(), shared);
+    assert!(shared.join("LOCAL.nxsh").is_file());
 }

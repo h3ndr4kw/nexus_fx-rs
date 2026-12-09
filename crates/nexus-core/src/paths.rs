@@ -1,7 +1,11 @@
 //! Where the app keeps its files, and the one-time import from the Dart app.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::sessions::nxsh::{NXSH_EXTENSION, NXSH_FOLDER_FILE, reason};
+use crate::settings::{Settings, parse_settings, render_settings};
 
 #[derive(Clone, Debug)]
 pub struct AppPaths {
@@ -14,8 +18,14 @@ pub const IMPORT_MARKER: &str = ".import-complete";
 
 const STAGING_PREFIX: &str = ".nexus_fx-rs.importing-";
 
-const DART_FILES: [&[&str]; 4] =
-    [&["sessions.json"], &["known_hosts.json"], &["snippets.json"], &["config", "settings.yaml"]];
+const SESSIONS_STAGING_PREFIX: &str = "Sessions.importing-";
+
+const SESSIONS_DIR: &str = "Sessions";
+
+const LEGACY_SESSIONS: &str = "sessions.json";
+
+/// Copied as they are; the sessions are handled apart.
+const DART_FILES: [&[&str]; 3] = [&["known_hosts.json"], &["snippets.json"], &["config", "settings.yaml"]];
 
 #[derive(Clone, Debug)]
 pub enum FirstRunImport {
@@ -74,8 +84,26 @@ impl AppPaths {
         self.data_root().join("config").join("settings.yaml")
     }
 
-    pub fn sessions_file(&self) -> PathBuf {
-        self.data_root().join("sessions.json")
+    /// The single file sessions were kept in before `.nxsh` files.
+    pub fn legacy_sessions_file(&self) -> PathBuf {
+        self.data_root().join(LEGACY_SESSIONS)
+    }
+
+    pub fn default_sessions_dir(&self) -> PathBuf {
+        self.data_root().join(SESSIONS_DIR)
+    }
+
+    /// Where the Dart app keeps its sessions unless its settings say else.
+    pub fn dart_default_sessions_dir(&self) -> PathBuf {
+        self.documents.join("NexusFX").join(SESSIONS_DIR)
+    }
+
+    /// The `sessions_folder` setting, or the default when it is blank.
+    pub fn sessions_folder(&self, settings: &Settings) -> PathBuf {
+        match settings.sessions_folder.trim() {
+            "" => self.default_sessions_dir(),
+            folder => PathBuf::from(folder),
+        }
     }
 
     pub fn known_hosts_file(&self) -> PathBuf {
@@ -99,13 +127,13 @@ impl AppPaths {
     }
 
     /// Runs until the import marker exists in the data root. With no data
-    /// root, copies the Dart app's data files (read-only on the Dart side)
-    /// into a temporary sibling folder, writes the marker there and renames
-    /// it to the data root only after every copy succeeded. With a data root
-    /// but no marker (something wrote there first, or an older version
-    /// imported), copies only the files whose destination does not exist yet
-    /// and then writes the marker. An existing file is never overwritten. On
-    /// failure no marker exists, so the import can be retried.
+    /// root, copies the Dart app's data (read-only on the Dart side) into a
+    /// temporary sibling folder, writes the marker there and renames it to the
+    /// data root only after every copy succeeded. With a data root but no
+    /// marker (something wrote there first, or an older version imported),
+    /// copies only what is not there yet and then writes the marker. An
+    /// existing file is never overwritten. On failure no marker exists, so the
+    /// import can be retried.
     pub fn import_from_dart_if_first_run(&self) -> FirstRunImport {
         match self.import_inner() {
             Ok(outcome) => outcome,
@@ -113,70 +141,216 @@ impl AppPaths {
         }
     }
 
-    fn import_inner(&self) -> std::io::Result<FirstRunImport> {
+    fn import_inner(&self) -> io::Result<FirstRunImport> {
         let root = self.data_root();
         if self.import_marker().exists() {
             return Ok(FirstRunImport::AlreadyInitialised);
         }
-        self.remove_stale_staging();
-        let dart = self.dart_data_root();
+        remove_stale(&self.home, STAGING_PREFIX);
         if root.exists() {
-            let outcome = if dart.is_dir() {
-                self.copy_missing(&dart, &root, &root)?
-            } else {
-                FirstRunImport::NothingToCopy
-            };
+            remove_stale(&root, SESSIONS_STAGING_PREFIX);
+            let copied = self.copy_missing(&root, &root)?;
             crate::fsio::write_atomic(&self.import_marker(), b"")?;
-            return Ok(outcome);
+            return Ok(outcome_of(copied));
         }
-        if !dart.is_dir() {
-            crate::fsio::write_atomic(&self.import_marker(), b"")?;
-            return Ok(FirstRunImport::NothingToCopy);
-        }
-
         let staging = self.home.join(format!("{STAGING_PREFIX}{}", std::process::id()));
-        let result = self.copy_into(&dart, &staging, &root);
+        let result = self.copy_into(&staging, &root);
         if result.is_err() {
             let _ = fs::remove_dir_all(&staging);
         }
         result
     }
 
-    /// Removes `.nexus_fx-rs.importing-*` folders left by killed runs (any pid).
-    fn remove_stale_staging(&self) {
-        let Ok(entries) = fs::read_dir(&self.home) else { return };
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-
-    /// Copies each Dart file whose destination under `dest` does not exist
-    /// yet; returns the copied paths as they will be named under `root`.
-    fn copy_missing(&self, dart: &Path, dest: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
-        let mut copied = Vec::new();
-        for parts in DART_FILES {
-            let from: PathBuf = parts.iter().fold(dart.to_path_buf(), |p, part| p.join(part));
-            let to: PathBuf = parts.iter().fold(dest.to_path_buf(), |p, part| p.join(part));
-            // A destination that exists is never overwritten. A source that
-            // exists but is not a readable file is an error, not skipped.
-            if !from.exists() || to.exists() {
-                continue;
-            }
-            crate::fsio::write_atomic(&to, &fs::read(&from)?)?;
-            copied.push(parts.iter().fold(root.to_path_buf(), |p, part| p.join(part)));
-        }
-        Ok(if copied.is_empty() { FirstRunImport::NothingToCopy } else { FirstRunImport::CopiedFromDart(copied) })
-    }
-
-    fn copy_into(&self, dart: &Path, staging: &Path, root: &Path) -> std::io::Result<FirstRunImport> {
+    fn copy_into(&self, staging: &Path, root: &Path) -> io::Result<FirstRunImport> {
         fs::create_dir_all(staging)?;
-        let outcome = self.copy_missing(dart, staging, root)?;
+        let copied = self.copy_missing(staging, root)?;
         crate::fsio::write_atomic(&staging.join(IMPORT_MARKER), b"")?;
         fs::rename(staging, root)?;
-        Ok(outcome)
+        Ok(outcome_of(copied))
     }
+
+    /// Copies what `dest` does not hold yet; returns the copied paths as they
+    /// will be named under `root`.
+    fn copy_missing(&self, dest: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
+        let dart = self.dart_data_root();
+        let mut copied = Vec::new();
+        for parts in DART_FILES {
+            if copy_file(&dart, dest, parts)? {
+                copied.push(join_all(root, parts));
+            }
+        }
+        // Sessions come as one whole or not at all: the old file and a folder
+        // of files would otherwise be mixed.
+        if dest.join(LEGACY_SESSIONS).exists() || dest.join(SESSIONS_DIR).exists() {
+            return Ok(copied);
+        }
+        match self.dart_sessions()? {
+            Some((source, entries)) => {
+                // Renamed into place when complete, so a copy that stopped
+                // half way is never taken for the sessions folder.
+                let temp = dest.join(format!("{SESSIONS_STAGING_PREFIX}{}", std::process::id()));
+                let result = copy_tree(&source, &temp, &entries)
+                    .and_then(|()| fs::rename(&temp, dest.join(SESSIONS_DIR)));
+                if result.is_err() {
+                    let _ = fs::remove_dir_all(&temp);
+                }
+                result?;
+                copied.push(root.join(SESSIONS_DIR));
+            }
+            None => {
+                if copy_file(&dart, dest, &[LEGACY_SESSIONS])? {
+                    copied.push(root.join(LEGACY_SESSIONS));
+                }
+            }
+        }
+        Ok(copied)
+    }
+
+    /// The sessions folder the Dart app uses and what to copy from it, or
+    /// `None` when Dart still keeps its sessions in the single file. Only
+    /// reads: `NxshStore::load` would finish interrupted renames there.
+    fn dart_sessions(&self) -> io::Result<Option<(PathBuf, Vec<TreeEntry>)>> {
+        let dart = self.dart_data_root();
+        // Dart's own rule for a move that was interrupted: the old file is
+        // still the one in use.
+        if dart.join("sessions.json.migrating").exists() && dart.join(LEGACY_SESSIONS).is_file() {
+            return Ok(None);
+        }
+        let setting = fs::read_to_string(join_all(&dart, &["config", "settings.yaml"]))
+            .ok()
+            .and_then(|text| parse_settings(&text).ok())
+            .map(|s| s.sessions_folder.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let source = setting.map(PathBuf::from).unwrap_or_else(|| self.dart_default_sessions_dir());
+        match list_session_tree(&source) {
+            Ok(entries) => Ok(entries.filter(|e| holds_session_files(e)).map(|entries| (source, entries))),
+            // Without a Dart install there is nothing that could be missed.
+            Err(_) if !dart.is_dir() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A directory (`true`) or file below a sessions folder.
+type TreeEntry = (PathBuf, bool);
+
+fn outcome_of(copied: Vec<PathBuf>) -> FirstRunImport {
+    if copied.is_empty() { FirstRunImport::NothingToCopy } else { FirstRunImport::CopiedFromDart(copied) }
+}
+
+fn join_all(base: &Path, parts: &[&str]) -> PathBuf {
+    parts.iter().fold(base.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Removes folders left in `dir` by killed runs (any pid).
+fn remove_stale(dir: &Path, prefix: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Copies one Dart file unless `dest` already has it. A source that exists but
+/// is not a readable file is an error, not skipped.
+fn copy_file(dart: &Path, dest: &Path, parts: &[&str]) -> io::Result<bool> {
+    let (from, to) = (join_all(dart, parts), join_all(dest, parts));
+    if !from.exists() || to.exists() {
+        return Ok(false);
+    }
+    let mut bytes = fs::read(&from)?;
+    if parts.last() == Some(&"settings.yaml") {
+        bytes = without_sessions_folder(bytes);
+    }
+    crate::fsio::write_atomic(&to, &bytes)?;
+    Ok(true)
+}
+
+/// Dart's settings with `sessions_folder` blanked, so this app never writes
+/// into the Dart app's sessions folder.
+fn without_sessions_folder(bytes: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"sessions_folder:") {
+            let text = line.trim_ascii_end();
+            out.extend_from_slice(b"sessions_folder: ''");
+            out.extend_from_slice(&line[text.len()..]);
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    // The line above is how Dart writes the key. A hand-edited file may spell
+    // it another way; then the file is written out again without it.
+    match std::str::from_utf8(&out).ok().and_then(|text| parse_settings(text).ok()) {
+        Some(mut settings) if !settings.sessions_folder.is_empty() => {
+            settings.sessions_folder.clear();
+            render_settings(&settings).into_bytes()
+        }
+        _ => out,
+    }
+}
+
+/// Every directory and session file below `root`, links not followed; `None`
+/// when there is no such folder. The errors are the store's wording.
+fn list_session_tree(root: &Path) -> io::Result<Option<Vec<TreeEntry>>> {
+    let shown = root.display();
+    let unreadable = |e: &io::Error| io::Error::other(format!("{shown} cannot be read: {}", reason(e)));
+    match fs::metadata(root) {
+        Ok(meta) if !meta.is_dir() => return Err(io::Error::other(format!("{shown} is not a folder."))),
+        Ok(_) => {}
+        Err(e) => {
+            let reachable =
+                std::path::absolute(root).is_ok_and(|dir| dir.ancestors().take(64).any(Path::is_dir));
+            if !reachable {
+                return Err(io::Error::other(format!("{shown} is not available. Is its drive connected?")));
+            }
+            return if e.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(unreadable(&e)) };
+        }
+    }
+    let mut entries = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        for entry in fs::read_dir(root.join(&rel)).map_err(|e| unreadable(&e))? {
+            let entry = entry.map_err(|e| unreadable(&e))?;
+            let kind = entry.file_type().map_err(|e| unreadable(&e))?;
+            let name = entry.file_name();
+            let child = rel.join(&name);
+            if kind.is_dir() {
+                pending.push(child.clone());
+                entries.push((child, true));
+            } else if kind.is_file() {
+                let name = name.to_string_lossy().to_ascii_lowercase();
+                if is_session_file(&name) || name == NXSH_FOLDER_FILE {
+                    entries.push((child, false));
+                }
+            }
+        }
+    }
+    Ok(Some(entries))
+}
+
+/// A lower-cased name of a session file, or of one an interrupted rename left.
+fn is_session_file(name: &str) -> bool {
+    name.strip_suffix(".renaming").unwrap_or(name).ends_with(NXSH_EXTENSION)
+}
+
+fn holds_session_files(entries: &[TreeEntry]) -> bool {
+    entries.iter().any(|(path, is_dir)| {
+        !is_dir && path.file_name().is_some_and(|n| is_session_file(&n.to_string_lossy().to_ascii_lowercase()))
+    })
+}
+
+fn copy_tree(source: &Path, dest: &Path, entries: &[TreeEntry]) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for (rel, is_dir) in entries {
+        if *is_dir {
+            fs::create_dir_all(dest.join(rel))?;
+        } else {
+            crate::fsio::write_atomic(&dest.join(rel), &fs::read(source.join(rel))?)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -189,7 +363,7 @@ mod tests {
         assert_eq!(p.data_root(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs"));
         assert_eq!(p.dart_data_root(), PathBuf::from(r"C:\Users\u\.nexus_fx"));
         assert_eq!(p.settings_file(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\config\settings.yaml"));
-        assert_eq!(p.sessions_file(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\sessions.json"));
+        assert_eq!(p.legacy_sessions_file(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\sessions.json"));
         assert_eq!(p.default_logs_dir(), PathBuf::from(r"D:\Docs\NexusFX\logs"));
         assert_eq!(p.default_runbook_dir(), PathBuf::from(r"D:\Docs\NexusFX\nxnb"));
         assert_eq!(p.app_log_file(), PathBuf::from(r"D:\Docs\NexusFX\logs\app-rs.log"));
@@ -242,7 +416,7 @@ mod tests {
             panic!("expected CopiedFromDart");
         };
         assert_eq!(copied.len(), 4);
-        let dests = [p.sessions_file(), p.known_hosts_file(), p.snippets_file(), p.settings_file()];
+        let dests = [p.legacy_sessions_file(), p.known_hosts_file(), p.snippets_file(), p.settings_file()];
         for (dest, (src, bytes)) in dests.iter().zip(&sources) {
             assert!(copied.contains(dest));
             assert_eq!(&fs::read(dest).unwrap(), bytes);
@@ -260,7 +434,7 @@ mod tests {
             p.import_from_dart_if_first_run(),
             FirstRunImport::AlreadyInitialised
         ));
-        assert_eq!(fs::read(p.sessions_file()).unwrap(), b"[1]");
+        assert_eq!(fs::read(p.legacy_sessions_file()).unwrap(), b"[1]");
     }
 
     fn temp_paths_with_dart(files: &[(&str, &str)]) -> (AppPaths, tempfile::TempDir) {
@@ -279,7 +453,7 @@ mod tests {
         let outcome = paths.import_from_dart_if_first_run();
         assert!(matches!(outcome, FirstRunImport::CopiedFromDart(ref v) if v.len() == 1), "{outcome:?}");
         assert_eq!(fs::read_to_string(paths.settings_file()).unwrap(), "app_theme: nord\n");
-        assert_eq!(fs::read_to_string(paths.sessions_file()).unwrap(), "{\"version\":1}");
+        assert_eq!(fs::read_to_string(paths.legacy_sessions_file()).unwrap(), "{\"version\":1}");
         assert!(paths.import_marker().exists());
     }
 
@@ -291,7 +465,7 @@ mod tests {
         fs::write(paths.dart_data_root().join("sessions.json"), "changed").unwrap();
         fs::write(paths.dart_data_root().join("snippets.json"), "new").unwrap();
         assert!(matches!(paths.import_from_dart_if_first_run(), FirstRunImport::AlreadyInitialised));
-        assert_eq!(fs::read_to_string(paths.sessions_file()).unwrap(), "[1]");
+        assert_eq!(fs::read_to_string(paths.legacy_sessions_file()).unwrap(), "[1]");
         assert!(!paths.snippets_file().exists());
     }
 
@@ -350,6 +524,288 @@ mod tests {
         assert_eq!(copied.len(), 4);
         assert_eq!(fs::read(p.settings_file()).unwrap(), b"a: 1
 ");
-        assert_eq!(fs::read(p.sessions_file()).unwrap(), b"[1]");
+        assert_eq!(fs::read(p.legacy_sessions_file()).unwrap(), b"[1]");
+    }
+
+    fn put(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Every entry under `dir`, relative, with the bytes of the files.
+    fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    out.push((rel, None));
+                    walk(base, &path, out);
+                } else {
+                    out.push((rel, Some(fs::read(&path).unwrap())));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        snapshot(dir).into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// A Dart install that already moved to `.nxsh` files in `dir`.
+    fn seed_dart_folder(p: &AppPaths, dir: &Path) {
+        put(&p.dart_data_root().join("known_hosts.json"), "{}");
+        put(&dir.join("web.nxsh"), "web");
+        put(&dir.join("F5").join("lb").join("a.nxsh"), "a");
+        put(&dir.join("F5").join("folder.nxfolder"), "{}");
+        fs::create_dir_all(dir.join("Empty")).unwrap();
+        put(&dir.join("notes.txt"), "mine");
+    }
+
+    const TREE: [&str; 6] = ["Empty", "F5", "F5/folder.nxfolder", "F5/lb", "F5/lb/a.nxsh", "web.nxsh"];
+
+    fn failure(p: &AppPaths) -> String {
+        match p.import_from_dart_if_first_run() {
+            FirstRunImport::Failed(reason) => reason,
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    fn imports(p: &AppPaths) -> Vec<PathBuf> {
+        match p.import_from_dart_if_first_run() {
+            FirstRunImport::CopiedFromDart(copied) => copied,
+            other => panic!("expected CopiedFromDart, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_default_sessions_folder_is_inside_the_rust_data_root() {
+        let p = AppPaths::with_roots(Path::new(r"C:\Users\u"), Path::new(r"D:\Docs"));
+        assert_eq!(p.default_sessions_dir(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\Sessions"));
+        assert_eq!(p.dart_default_sessions_dir(), PathBuf::from(r"D:\Docs\NexusFX\Sessions"));
+        assert_eq!(p.sessions_folder(&Settings::default()), p.default_sessions_dir());
+    }
+
+    #[test]
+    fn a_sessions_folder_setting_wins() {
+        let (_dir, p) = temp_paths();
+        let mut s = Settings { sessions_folder: r"  E:\Shared\Sessions  ".into(), ..Default::default() };
+        assert_eq!(p.sessions_folder(&s), PathBuf::from(r"E:\Shared\Sessions"));
+        s.sessions_folder = "   ".into();
+        assert_eq!(p.sessions_folder(&s), p.default_sessions_dir());
+    }
+
+    #[test]
+    fn first_run_copies_darts_sessions_folder_tree() {
+        let (_dir, p) = temp_paths();
+        seed_dart_folder(&p, &p.dart_default_sessions_dir());
+        // The old file Dart no longer uses is not taken as well.
+        put(&p.dart_data_root().join("sessions.json"), "[old]");
+        let copied = imports(&p);
+        assert!(copied.contains(&p.default_sessions_dir()), "{copied:?}");
+        assert_eq!(names(&p.default_sessions_dir()), TREE);
+        assert_eq!(fs::read_to_string(p.default_sessions_dir().join("web.nxsh")).unwrap(), "web");
+        assert!(!p.legacy_sessions_file().exists());
+        assert!(p.import_marker().exists());
+    }
+
+    #[test]
+    fn darts_sessions_folder_is_taken_even_without_a_dart_data_root() {
+        let (_dir, p) = temp_paths();
+        put(&p.dart_default_sessions_dir().join("web.nxsh"), "web");
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), ["web.nxsh"]);
+    }
+
+    #[test]
+    fn darts_sessions_folder_setting_is_followed_and_then_blanked() {
+        let (dir, p) = temp_paths();
+        let shared = dir.path().join("Shared Sessions");
+        seed_dart_folder(&p, &shared);
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        put(&settings, &format!("a: 1\r\nsessions_folder: '{}'\r\nb: 2\r\n", shared.display()));
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), TREE);
+        assert_eq!(fs::read_to_string(p.settings_file()).unwrap(), "a: 1\r\nsessions_folder: ''\r\nb: 2\r\n");
+    }
+
+    #[test]
+    fn a_sessions_folder_written_in_another_yaml_form_is_still_blanked() {
+        let (dir, p) = temp_paths();
+        let shared = dir.path().join("Shared");
+        put(&shared.join("web.nxsh"), "web");
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        put(&settings, &format!("\"sessions_folder\": '{}'\n", shared.display()));
+        imports(&p);
+        let copy = fs::read_to_string(p.settings_file()).unwrap();
+        assert_eq!(crate::settings::parse_settings(&copy).unwrap().sessions_folder, "", "{copy}");
+        assert_eq!(names(&p.default_sessions_dir()), ["web.nxsh"]);
+    }
+
+    #[test]
+    fn an_unmigrated_dart_copies_sessions_json() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        // A folder without a session file does not count.
+        put(&p.dart_default_sessions_dir().join("notes.txt"), "mine");
+        imports(&p);
+        assert_eq!(fs::read(p.legacy_sessions_file()).unwrap(), b"[1]");
+        assert!(!p.default_sessions_dir().exists());
+    }
+
+    #[test]
+    fn an_interrupted_dart_migration_copies_sessions_json_not_the_folder() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        put(&p.dart_default_sessions_dir().join("web.nxsh"), "half");
+        put(&p.dart_data_root().join("sessions.json.migrating"), "x");
+        imports(&p);
+        assert_eq!(fs::read(p.legacy_sessions_file()).unwrap(), b"[1]");
+        assert!(!p.default_sessions_dir().exists());
+    }
+
+    #[test]
+    fn a_marker_dart_left_without_an_old_file_does_not_hide_its_folder() {
+        let (_dir, p) = temp_paths();
+        put(&p.dart_data_root().join("sessions.json.migrating"), "x");
+        put(&p.dart_default_sessions_dir().join("web.nxsh"), "web");
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), ["web.nxsh"]);
+    }
+
+    #[test]
+    fn the_import_changes_nothing_in_darts_folders() {
+        let (_dir, p) = temp_paths();
+        let folder = p.dart_default_sessions_dir();
+        seed_dart_folder(&p, &folder);
+        // A rename Dart did not finish stays as it is there, and arrives.
+        put(&folder.join("x.nxsh.renaming"), "x");
+        put(&p.dart_data_root().join("config").join("settings.yaml"), "sessions_folder: ''\n");
+        let (data, sessions) = (snapshot(&p.dart_data_root()), snapshot(&folder));
+        imports(&p);
+        assert_eq!(snapshot(&p.dart_data_root()), data);
+        assert_eq!(snapshot(&folder), sessions);
+        assert!(p.default_sessions_dir().join("x.nxsh.renaming").is_file());
+    }
+
+    #[test]
+    fn a_dart_sessions_folder_that_is_a_file_fails_the_import() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        put(&p.dart_default_sessions_dir(), "not a folder");
+        let reason = failure(&p);
+        assert!(reason.ends_with("is not a folder."), "{reason}");
+        assert!(!p.data_root().exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dart_sessions_folder_on_a_missing_drive_fails_the_import() {
+        let Some(drive) = ('D'..='Z').rev().find(|d| !Path::new(&format!("{d}:\\")).exists()) else {
+            return;
+        };
+        let (_dir, p) = temp_paths();
+        put(
+            &p.dart_data_root().join("config").join("settings.yaml"),
+            &format!("sessions_folder: '{drive}:\\NexusFX\\Sessions'\n"),
+        );
+        let reason = failure(&p);
+        assert!(reason.ends_with("is not available. Is its drive connected?"), "{reason}");
+        assert!(!p.data_root().exists());
+    }
+
+    #[test]
+    fn a_missing_dart_sessions_folder_is_not_an_error() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        assert!(!p.dart_default_sessions_dir().exists());
+        imports(&p);
+        assert_eq!(fs::read(p.legacy_sessions_file()).unwrap(), b"[1]");
+    }
+
+    #[test]
+    fn a_broken_sessions_folder_without_a_dart_install_is_ignored() {
+        let (_dir, p) = temp_paths();
+        put(&p.dart_default_sessions_dir(), "not a folder");
+        assert!(matches!(p.import_from_dart_if_first_run(), FirstRunImport::NothingToCopy));
+        assert!(p.import_marker().exists());
+    }
+
+    /// Opened with no sharing, so reading it fails until dropped.
+    #[cfg(windows)]
+    fn hold(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_tree_copy_fails_the_import_and_leaves_no_data_root() {
+        let (_dir, p) = temp_paths();
+        let folder = p.dart_default_sessions_dir();
+        seed_dart_folder(&p, &folder);
+        let held = hold(&folder.join("web.nxsh"));
+        failure(&p);
+        assert!(!p.data_root().exists());
+        assert!(!fs::read_dir(p.home())
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".nexus_fx-rs")));
+        drop(held);
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), TREE);
+    }
+
+    #[test]
+    fn an_existing_root_with_sessions_json_gets_no_sessions_tree() {
+        let (_dir, p) = temp_paths();
+        seed_dart_folder(&p, &p.dart_default_sessions_dir());
+        put(&p.legacy_sessions_file(), "[mine]");
+        imports(&p);
+        assert!(!p.default_sessions_dir().exists());
+        assert_eq!(fs::read_to_string(p.legacy_sessions_file()).unwrap(), "[mine]");
+    }
+
+    #[test]
+    fn an_existing_root_with_a_sessions_folder_gets_no_sessions_at_all() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        put(&p.default_sessions_dir().join("mine.nxsh"), "mine");
+        imports(&p);
+        assert!(!p.legacy_sessions_file().exists());
+        assert_eq!(names(&p.default_sessions_dir()), ["mine.nxsh"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_tree_copy_into_an_existing_root_leaves_no_sessions_folder() {
+        let (_dir, p) = temp_paths();
+        let folder = p.dart_default_sessions_dir();
+        seed_dart_folder(&p, &folder);
+        fs::create_dir_all(p.data_root()).unwrap();
+        // Left by a killed run.
+        put(&p.data_root().join("Sessions.importing-999").join("old.nxsh"), "old");
+        let held = hold(&folder.join("web.nxsh"));
+        failure(&p);
+        assert!(!p.import_marker().exists());
+        assert!(!p.default_sessions_dir().exists());
+        let left: Vec<_> = names(&p.data_root()).into_iter().filter(|n| n.starts_with("Sessions")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        drop(held);
+        imports(&p);
+        assert_eq!(names(&p.default_sessions_dir()), TREE);
+        assert!(p.import_marker().exists());
+    }
+
+    #[test]
+    fn an_existing_rust_settings_file_keeps_its_sessions_folder() {
+        let (_dir, p) = temp_paths();
+        seed_dart(&p);
+        put(&p.settings_file(), "sessions_folder: 'E:\\Mine'\n");
+        p.import_from_dart_if_first_run();
+        assert_eq!(fs::read_to_string(p.settings_file()).unwrap(), "sessions_folder: 'E:\\Mine'\n");
     }
 }

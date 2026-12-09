@@ -18,7 +18,7 @@ use crate::session_log::{LogFailure, SessionLogger, saved_output_path, session_l
 use crate::sessions::SessionsError;
 use crate::sessions::manager::{ResolvedRoute, SessionManager};
 use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
-use crate::settings::{SettingsStore, TerminalThemeMode};
+use crate::settings::{Settings, SettingsStore, TerminalThemeMode};
 use crate::terminal::actor::{TapId, TerminalConfig, TerminalHandle, spawn_terminal};
 use crate::terminal::{TerminalColors, TextScope, builtin_colors};
 
@@ -196,6 +196,17 @@ impl Drop for Inner {
     }
 }
 
+/// While a failed import waits for its retry, opening must not create the
+/// data root (it would end the retry).
+fn open_sessions(paths: &AppPaths, settings: &Settings, import: &FirstRunImport) -> SessionManager {
+    let (folder, legacy) = (paths.sessions_folder(settings), paths.legacy_sessions_file());
+    if matches!(import, FirstRunImport::Failed(_)) {
+        SessionManager::open_storage_without_seed_write(folder, legacy)
+    } else {
+        SessionManager::open_storage(folder, legacy)
+    }
+}
+
 #[derive(Clone)]
 pub struct Workspace {
     inner: Arc<Inner>,
@@ -219,14 +230,7 @@ impl Workspace {
             }
         };
         let settings = Arc::new(Mutex::new(SettingsStore::load(paths.settings_file())));
-        // While a failed import waits for its retry, loading must not
-        // create the data root (it would end the retry).
-        let sessions_path = paths.sessions_file();
-        let sessions = Arc::new(Mutex::new(if matches!(import, FirstRunImport::Failed(_)) {
-            SessionManager::load_without_seed_write(sessions_path)
-        } else {
-            SessionManager::load(sessions_path)
-        }));
+        let sessions = Arc::new(Mutex::new(open_sessions(&paths, lock(&settings).get(), &import)));
         let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
         let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
         Workspace {
@@ -282,7 +286,8 @@ impl Workspace {
         }
         if !matches!(outcome, FirstRunImport::Failed(_)) {
             *lock(&inner.settings) = SettingsStore::load(inner.paths.settings_file());
-            *lock(&inner.sessions) = SessionManager::load(inner.paths.sessions_file());
+            let sessions = open_sessions(&inner.paths, lock(&inner.settings).get(), &outcome);
+            *lock(&inner.sessions) = sessions;
             *lock(&inner.known_hosts) = KnownHosts::load(inner.paths.known_hosts_file());
         }
         *lock(&inner.import) = outcome.clone();

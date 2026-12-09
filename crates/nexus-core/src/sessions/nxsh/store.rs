@@ -150,7 +150,7 @@ fn path_id(rel: &str) -> String {
 
 /// The operating system's message for `e`, without Rust's `(os error N)`,
 /// as Dart's `osError.message`.
-fn reason(e: &io::Error) -> String {
+pub(crate) fn reason(e: &io::Error) -> String {
     let text = e.to_string();
     match text.rfind(" (os error ") {
         Some(i) if text.ends_with(')') => text[..i].to_owned(),

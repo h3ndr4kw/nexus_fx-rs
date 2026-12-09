@@ -186,9 +186,14 @@ impl Root {
         let settings = workspace.settings();
         let sessions = workspace.sessions();
         let known_hosts = workspace.known_hosts();
+        let (sessions_at, sessions_error) = {
+            let m = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let at = if m.uses_folder() { m.storage_folder().to_path_buf() } else { paths.legacy_sessions_file() };
+            (at, m.load_error().map(str::to_owned))
+        };
         let errors = [
             (paths.settings_file(), settings.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned)),
-            (paths.sessions_file(), sessions.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned)),
+            (sessions_at, sessions_error),
             (
                 paths.known_hosts_file(),
                 known_hosts.lock().unwrap_or_else(|e| e.into_inner()).load_error().map(str::to_owned),

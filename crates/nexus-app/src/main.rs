@@ -53,8 +53,8 @@ fn run_smoke(workspace: Workspace, tab: Option<SessionId>, cx: &mut App) {
 
 fn smoke_check(workspace: &Workspace, tab: Option<SessionId>) -> bool {
     let Some(id) = tab else {
-        // A corrupt sessions.json leaves no profile to open; the load error
-        // is the real cause.
+        // Sessions that cannot be loaded leave no profile to open; the load
+        // error is the real cause.
         let sessions = workspace.sessions();
         let load_error = sessions.lock().unwrap_or_else(|p| p.into_inner()).load_error().map(str::to_owned);
         match load_error {
