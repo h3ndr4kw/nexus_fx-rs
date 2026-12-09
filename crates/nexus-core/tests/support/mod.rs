@@ -198,6 +198,52 @@ impl TestServer {
             let _ = handle.close(id).await;
         }
     }
+
+    /// The exit status alone: the channel stays open, as when a background
+    /// job still holds the terminal.
+    pub async fn exit_but_stay_open(&self, code: u32) {
+        let shell = self.recorded.shell.lock().unwrap().as_ref().map(|(h, c)| (h.clone(), *c));
+        if let Some((handle, id)) = shell {
+            let _ = handle.exit_status_request(id, code).await;
+        }
+    }
+
+    /// Ends the shell like a program killed by `SIGKILL`.
+    pub async fn kill_shell(&self) {
+        let shell = self.recorded.shell.lock().unwrap().as_ref().map(|(h, c)| (h.clone(), *c));
+        if let Some((handle, id)) = shell {
+            let _ = handle.exit_signal_request(id, russh::Sig::KILL, false, String::new(), String::new()).await;
+            let _ = handle.close(id).await;
+        }
+    }
+}
+
+/// A TCP pass-through to the server that can be cut, as a lost network.
+pub struct Relay {
+    pub port: u16,
+    cut: tokio::sync::watch::Sender<bool>,
+}
+
+impl Relay {
+    pub async fn to(server: u16) -> Relay {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let (cut, mut watching) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.expect("accept");
+            let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.expect("connect");
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                _ = watching.wait_for(|cut| *cut) => {}
+            }
+        });
+        Relay { port, cut }
+    }
+
+    /// Drops both sockets.
+    pub fn cut(&self) {
+        let _ = self.cut.send(true);
+    }
 }
 
 struct Factory {

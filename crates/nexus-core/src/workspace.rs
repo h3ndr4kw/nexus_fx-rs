@@ -730,7 +730,7 @@ mod tests {
     }
 
     fn stopped() -> ConnectionStatus {
-        ConnectionStatus::Stopped { message: "gone".into() }
+        ConnectionStatus::Stopped { end: crate::connection::end::SessionEnd::exited(0) }
     }
 
     #[tokio::test]

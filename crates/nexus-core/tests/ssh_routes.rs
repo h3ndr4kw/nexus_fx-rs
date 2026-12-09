@@ -244,7 +244,7 @@ async fn a_wrong_jump_password_fails_naming_the_jump_host() {
     match outcome(&mut s).await {
         ConnectionStatus::Failed { message } => {
             assert!(
-                message.starts_with(&format!("Jump host 127.0.0.1:{} failed", jump.port)),
+                message.starts_with("Jump host 127.0.0.1 failed:"),
                 "{message}"
             );
             assert!(message.contains("Authentication"), "{message}");
@@ -467,8 +467,11 @@ async fn both_hosts_dead_reports_failed_naming_the_last_error() {
     let mut s = start(spec(ep, None, &env.home()), env.verifier(trust_always()));
     match outcome(&mut s).await {
         ConnectionStatus::Failed { message } => {
-            assert!(message.contains("localhost"), "{message}");
-            assert!(!message.contains("127.0.0.2"), "{message}");
+            // Every red line of the attempt, one per line (Dart `connectFailure`).
+            let lines: Vec<&str> = message.lines().collect();
+            assert_eq!(lines.len(), 2, "{message}");
+            assert!(lines[0].starts_with("Direct connection to 127.0.0.2 failed:"), "{message}");
+            assert!(lines[1].starts_with("Direct connection to localhost failed:"), "{message}");
         }
         other => panic!("expected Failed, got {other:?}"),
     }

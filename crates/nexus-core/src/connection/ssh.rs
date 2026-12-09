@@ -8,10 +8,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
+use regex::Regex;
+use russh::client::{self, DisconnectReason, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,6 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use super::algorithms::{AlgorithmPrefs, build_algorithms, to_russh};
+use super::end::SessionEnd;
 use super::keys::load_private_key;
 use super::{ConnCommand, ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::known_hosts::HostKeyVerifier;
@@ -177,6 +180,8 @@ struct ClientHandler {
     rejected: Arc<AtomicBool>,
     /// True while a host-key question is open (pauses the banner clock).
     prompting: watch::Sender<bool>,
+    /// Set when the transport goes away, with its error when it had one.
+    closed: watch::Sender<Option<Option<String>>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -208,10 +213,41 @@ impl client::Handler for ClientHandler {
         }
         Ok(allowed)
     }
+
+    async fn disconnected(&mut self, reason: DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
+        match reason {
+            DisconnectReason::ReceivedDisconnect(_) => {
+                self.closed.send_replace(Some(None));
+                Ok(())
+            }
+            DisconnectReason::Error(e) => {
+                self.closed.send_replace(Some(Some(e.to_string())));
+                Err(e)
+            }
+        }
+    }
 }
 
 async fn fail(io: &ConnectionIo, message: String) {
     let _ = io.status.send(ConnectionStatus::Failed { message });
+}
+
+/// A red line as Dart's `connectFailure` keeps it: without its mark, and
+/// `SSHAuthFailError(All methods failed)` reduced to the reason.
+fn readable(line: &str) -> String {
+    static WRAPPED: OnceLock<Regex> = OnceLock::new();
+    let wrapped = WRAPPED.get_or_init(|| Regex::new(r"SSH\w*Error\((.*)\)").expect("valid regex"));
+    let line = line.replace('✖', "");
+    wrapped.replace_all(line.trim(), "$1").into_owned()
+}
+
+/// Shows a failure in red and remembers it for the `Failed` message.
+async fn red(io: &ConnectionIo, errors: &mut Vec<String>, text: &str) {
+    say(io, 31, text).await;
+    let line = readable(text);
+    if !line.is_empty() {
+        errors.push(line);
+    }
 }
 
 /// Progress on screen, as Dart's `_log`: cyan and green lines (the key and
@@ -328,6 +364,9 @@ async fn run(
             let latest = *size.lock().unwrap_or_else(|e| e.into_inner());
             session_loop(*session, latest, &io, &mut commands).await;
         }
+        Outcome::Failed(message) if message.is_empty() => {
+            fail(&io, format!("Could not connect to {}.", spec.target.host)).await
+        }
         Outcome::Failed(message) => fail(&io, message).await,
     }
 }
@@ -374,30 +413,29 @@ async fn connect_direct(
     io: &ConnectionIo,
 ) -> Outcome {
     let hosts = candidate_hosts(&spec.target);
-    let mut last_error = String::new();
+    let mut errors: Vec<String> = Vec::new();
     for (i, host) in hosts.iter().enumerate() {
         if i > 0 {
             say(io, 33, &format!("⏳ Switching to fallback target {host}...")).await;
         }
         let attempt = async {
             let stream = tcp_connect(host, spec.target.port).await?;
-            let handle =
+            let (handle, transport) =
                 open_client(config, stream, &spec.target, key, host, None, check).await?;
-            open_shell(handle, host, spec.target.port, size).await
+            open_shell(handle, transport, host, spec.target.port, size).await
         };
         match attempt.await {
             Ok(session) => return Outcome::Connected { session: Box::new(session), used_fallback: i > 0, via: None },
             Err(AttemptError::HostKeyRejected(message)) => {
-                say(io, 31, &format!("✖ {message}")).await;
-                return Outcome::Failed(message);
+                red(io, &mut errors, &format!("✖ {message}")).await;
+                return Outcome::Failed(errors.join("\n"));
             }
             Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
-                say(io, 31, &format!("✖ Direct connection to {host} failed: {message}")).await;
-                last_error = message;
+                red(io, &mut errors, &format!("✖ Direct connection to {host} failed: {message}")).await;
             }
         }
     }
-    Outcome::Failed(last_error)
+    Outcome::Failed(errors.join("\n"))
 }
 
 /// Primary jump host, then its fallback; through each reachable jump host the
@@ -413,7 +451,7 @@ async fn connect_via_jump(
     io: &ConnectionIo,
 ) -> Outcome {
     let targets = candidate_hosts(&spec.target);
-    let mut last_error = String::new();
+    let mut errors: Vec<String> = Vec::new();
     for (ji, jump_host) in candidate_hosts(jump).iter().enumerate() {
         if ji > 0 {
             say(io, 33, &format!("⏳ Switching to fallback jump host {jump_host}...")).await;
@@ -424,17 +462,18 @@ async fn connect_via_jump(
         }
         let jump_attempt = async {
             let stream = tcp_connect(jump_host, jump.port).await?;
-            open_client(configs.jump, stream, jump, keys.jump, jump_host, None, check).await
+            open_client(configs.jump, stream, jump, keys.jump, jump_host, None, check)
+                .await
+                .map(|(handle, _)| handle)
         };
         let jump_handle = match jump_attempt.await {
             Ok(h) => h,
             Err(AttemptError::HostKeyRejected(message)) => {
-                say(io, 31, &format!("✖ Jump host: {message}")).await;
-                return Outcome::Failed(format!("Jump host: {message}"));
+                red(io, &mut errors, &format!("✖ Jump host: {message}")).await;
+                return Outcome::Failed(errors.join("\n"));
             }
             Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
-                say(io, 31, &format!("✖ Jump host {jump_host} failed: {message}")).await;
-                last_error = format!("Jump host {jump_host}:{} failed: {message}", jump.port);
+                red(io, &mut errors, &format!("✖ Jump host {jump_host} failed: {message}")).await;
                 continue;
             }
         };
@@ -456,7 +495,7 @@ async fn connect_via_jump(
                 say(io, 32, &format!("✔ Tunnel via {jump_host} to {target_host}:{port} open"))
                     .await;
                 let (stream, relay) = relay_tunnel(channel);
-                let handle = open_client(
+                let (handle, transport) = open_client(
                     configs.target,
                     stream,
                     &spec.target,
@@ -466,7 +505,7 @@ async fn connect_via_jump(
                     check,
                 )
                 .await?;
-                let mut session = open_shell(handle, target_host, port, size).await?;
+                let mut session = open_shell(handle, transport, target_host, port, size).await?;
                 session.relay = Some(relay);
                 Ok(session)
             };
@@ -480,26 +519,16 @@ async fn connect_via_jump(
                     };
                 }
                 Err(AttemptError::HostKeyRejected(message)) => {
-                    say(io, 31, &format!("✖ {message}")).await;
-                    return Outcome::Failed(message);
+                    red(io, &mut errors, &format!("✖ {message}")).await;
+                    return Outcome::Failed(errors.join("\n"));
                 }
                 Err(AttemptError::Failed(message)) => {
-                    say(
-                        io,
-                        31,
-                        &format!("✖ Connection to {target_host} via {jump_host} failed: {message}"),
-                    )
-                    .await;
-                    last_error = message;
+                    let line = format!("✖ Connection to {target_host} via {jump_host} failed: {message}");
+                    red(io, &mut errors, &line).await;
                 }
                 Err(AttemptError::AuthRefused(message)) => {
-                    say(
-                        io,
-                        31,
-                        &format!("✖ Connection to {target_host} via {jump_host} failed: {message}"),
-                    )
-                    .await;
-                    last_error = message;
+                    let line = format!("✖ Connection to {target_host} via {jump_host} failed: {message}");
+                    red(io, &mut errors, &line).await;
                     refused = true;
                 }
             }
@@ -510,7 +539,7 @@ async fn connect_via_jump(
             break;
         }
     }
-    Outcome::Failed(last_error)
+    Outcome::Failed(errors.join("\n"))
 }
 
 struct Established {
@@ -525,6 +554,11 @@ struct Established {
     early: Vec<Vec<u8>>,
     /// The size the PTY was opened with.
     opened: (u16, u16),
+    /// Says when, and why, the connection to the server went away.
+    transport: TransportEnd,
+    /// The host and port that answered, for the lost-connection line.
+    host: String,
+    port: u16,
 }
 
 async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, AttemptError> {
@@ -574,7 +608,7 @@ async fn open_client<S>(
     host: &str,
     via: Option<String>,
     check: &HostCheck,
-) -> Result<Handle<ClientHandler>, AttemptError>
+) -> Result<(Handle<ClientHandler>, TransportEnd), AttemptError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -582,6 +616,7 @@ where
     let failed = |m: String| AttemptError::Failed(m);
     let rejected = Arc::new(AtomicBool::new(false));
     let (prompting, prompting_rx) = watch::channel(false);
+    let (closed, transport) = watch::channel(None);
     let handler = ClientHandler {
         check: check.clone(),
         host: host.to_string(),
@@ -589,6 +624,7 @@ where
         via,
         rejected: rejected.clone(),
         prompting: prompting.clone(),
+        closed,
     };
     let connecting = client::connect_stream(config.clone(), stream, handler);
     let mut handle = match with_banner_clock(connecting, prompting_rx).await {
@@ -624,11 +660,12 @@ where
             "Authentication failed for {user}@{host}:{port} ({how})"
         )));
     }
-    Ok(handle)
+    Ok((handle, transport))
 }
 
 async fn open_shell(
     handle: Handle<ClientHandler>,
+    transport: TransportEnd,
     host: &str,
     port: u16,
     size: &SharedSize,
@@ -667,7 +704,17 @@ async fn open_shell(
             Some(_) => {}
         }
     }
-    Ok(Established { handle, jump: None, relay: None, channel, early, opened })
+    Ok(Established {
+        handle,
+        jump: None,
+        relay: None,
+        channel,
+        early,
+        opened,
+        transport,
+        host: host.to_string(),
+        port,
+    })
 }
 
 /// Aborts the relay tasks when dropped.
@@ -781,13 +828,54 @@ async fn authenticate(
 /// How long after EOF the reader waits for the exit status and the close.
 const EXIT_STATUS_WAIT: Duration = Duration::from_secs(2);
 
-/// The text of `Stopped` for a shell that ended; the Dart app words the exit
-/// of a program as `Process terminated with code N`.
-fn stopped_message(exit_status: Option<u32>) -> String {
-    match exit_status {
-        Some(code) => format!("Process terminated with code {code}"),
-        None => "Connection closed".to_string(),
+/// How long after the exit status (or signal) the channel gets to close on
+/// its own, so the last output gets in (Dart `_closeOnExitStatus`).
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+/// How long the transport gets to say why it went away (Dart waits 300 ms for
+/// `client.done`).
+const CAUSE_WAIT: Duration = Duration::from_millis(300);
+
+/// Turns `Some` when the transport has gone; the inner value is its error.
+type TransportEnd = watch::Receiver<Option<Option<String>>>;
+
+async fn lost_cause(transport: &mut TransportEnd) -> Option<String> {
+    let end = tokio::time::timeout(CAUSE_WAIT, transport.wait_for(|end| end.is_some()))
+        .await
+        .ok()
+        .and_then(|r| r.ok().map(|end| end.clone()));
+    end.flatten().flatten()
+}
+
+/// The signal name without the `SIG` prefix.
+fn signal_name(signal: &russh::Sig) -> String {
+    use russh::Sig;
+    match signal {
+        Sig::ABRT => "ABRT".into(),
+        Sig::ALRM => "ALRM".into(),
+        Sig::FPE => "FPE".into(),
+        Sig::HUP => "HUP".into(),
+        Sig::ILL => "ILL".into(),
+        Sig::INT => "INT".into(),
+        Sig::KILL => "KILL".into(),
+        Sig::PIPE => "PIPE".into(),
+        Sig::QUIT => "QUIT".into(),
+        Sig::SEGV => "SEGV".into(),
+        Sig::TERM => "TERM".into(),
+        Sig::USR1 => "USR1".into(),
+        Sig::Custom(name) => name.clone(),
     }
+}
+
+/// Why the shell's output ended: its exit status, a signal, or (neither) a
+/// lost connection (Dart `_onShellClosed`).
+async fn how_it_ended(status: Option<u32>, signal: Option<String>, transport: &mut TransportEnd) -> SessionEnd {
+    if let Some(code) = status {
+        return SessionEnd::exited(code as i32);
+    }
+    if let Some(signal) = signal {
+        return SessionEnd::signaled(&signal);
+    }
+    SessionEnd::connection_lost(lost_cause(transport).await.as_deref())
 }
 
 /// Reads and writes run apart: a write waits for the server's window and for
@@ -805,26 +893,36 @@ async fn session_loop(
     io: &ConnectionIo,
     commands: &mut UnboundedReceiver<ConnCommand>,
 ) {
-    let Established { handle, jump, relay, channel, early, opened } = session;
+    let Established { handle, jump, relay, channel, early, opened, transport, host, port } = session;
     let (mut reader, writer) = channel.split();
     let terminal = io.terminal.clone();
-    let (end_tx, mut end_rx) = tokio::sync::oneshot::channel::<String>();
+    let mut reader_transport = transport.clone();
+    let mut transport = transport;
+    let (end_tx, mut end_rx) = tokio::sync::oneshot::channel::<SessionEnd>();
     let read_task = tokio::spawn(async move {
         for chunk in early {
             terminal.feed(chunk).await;
         }
         let mut exit_status: Option<u32> = None;
+        let mut signal: Option<String> = None;
         let mut eof = false;
-        let message = loop {
-            // After EOF the server still sends the exit status and then the
-            // close; wait for those, but not forever.
-            let next = if eof {
-                match tokio::time::timeout(EXIT_STATUS_WAIT, reader.wait()).await {
+        let mut grace: Option<tokio::time::Instant> = None;
+        let end = loop {
+            // After the exit status the channel normally closes right away;
+            // if a background job still holds the terminal it may not, so the
+            // session ends once the grace time is over. After EOF the server
+            // still sends the status and the close; wait for those, but not
+            // forever.
+            let next = match grace {
+                Some(at) => tokio::select! {
+                    msg = reader.wait() => msg,
+                    _ = tokio::time::sleep_until(at) => Some(ChannelMsg::Close),
+                },
+                None if eof => match tokio::time::timeout(EXIT_STATUS_WAIT, reader.wait()).await {
                     Ok(msg) => msg,
                     Err(_) => Some(ChannelMsg::Close),
-                }
-            } else {
-                reader.wait().await
+                },
+                None => reader.wait().await,
             };
             match next {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
@@ -834,16 +932,25 @@ async fn session_loop(
                     exit_status = Some(code);
                     // Nothing follows the status but the close.
                     if eof {
-                        break stopped_message(exit_status);
+                        break how_it_ended(exit_status, signal, &mut reader_transport).await;
                     }
+                    grace.get_or_insert(tokio::time::Instant::now() + EXIT_GRACE);
+                }
+                Some(ChannelMsg::ExitSignal { signal_name: name, .. }) => {
+                    signal = Some(signal_name(&name));
+                    if eof {
+                        break how_it_ended(exit_status, signal, &mut reader_transport).await;
+                    }
+                    grace.get_or_insert(tokio::time::Instant::now() + EXIT_GRACE);
                 }
                 Some(ChannelMsg::Eof) => eof = true,
-                Some(ChannelMsg::Close) => break stopped_message(exit_status),
-                None => break "Connection lost".to_string(),
+                Some(ChannelMsg::Close) | None => {
+                    break how_it_ended(exit_status, signal, &mut reader_transport).await;
+                }
                 Some(_) => {}
             }
         };
-        let _ = end_tx.send(message);
+        let _ = end_tx.send(end);
     });
 
     // Resizes wait RESIZE_DEBOUNCE for a quiet moment and are dropped when the
@@ -854,7 +961,9 @@ async fn session_loop(
         pending = Some((latest, tokio::time::Instant::now() + RESIZE_DEBOUNCE));
     }
 
-    let message = loop {
+    // The user closing the session is not a lost connection.
+    let mut user_closed = false;
+    let end = loop {
         let deadline = pending.map(|(_, at)| at);
         tokio::select! {
             _ = async {
@@ -869,11 +978,14 @@ async fn session_loop(
                     last_sent = size;
                     tokio::select! {
                         _ = writer.window_change(size.0 as u32, size.1 as u32, 0, 0) => {}
-                        _ = &mut end_rx => break "Connection lost".to_string(),
+                        _ = &mut end_rx => break how_it_ended(None, None, &mut transport).await,
                     }
                 }
             }
-            end = &mut end_rx => break end.unwrap_or_else(|_| "Connection lost".to_string()),
+            end = &mut end_rx => match end {
+                Ok(end) => break end,
+                Err(_) => break how_it_ended(None, None, &mut transport).await,
+            },
             command = commands.recv() => match command {
                 Some(ConnCommand::Send(bytes)) => {
                     // The reader may end while a large write waits.
@@ -882,7 +994,7 @@ async fn session_loop(
                         _ = &mut end_rx => false,
                     };
                     if !sent {
-                        break "Connection lost".to_string();
+                        break how_it_ended(None, None, &mut transport).await;
                     }
                 }
                 Some(ConnCommand::Resize(cols, rows)) => {
@@ -897,17 +1009,25 @@ async fn session_loop(
                     // deadlock against it, and a closed channel just fails.
                     // Then wait (bounded) for the server's own close, so the
                     // bytes are flushed before the transport goes away.
-                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    user_closed = true;
+                    let ended = tokio::time::timeout(Duration::from_secs(2), async {
                         let _ = writer.data_bytes(CLOSE_COURTESY.to_vec()).await;
                         let _ = writer.close().await;
-                        let _ = (&mut end_rx).await;
+                        (&mut end_rx).await.ok()
                     })
-                    .await;
-                    break "Connection closed".to_string();
+                    .await
+                    .ok()
+                    .flatten();
+                    break ended.unwrap_or_else(|| SessionEnd::connection_lost(None));
                 }
             },
         }
     };
+    if end.is_connection_lost() && !user_closed {
+        io.terminal
+            .feed(format!("\r\n\x1b[31mConnection to {host} port {port}: {}\x1b[0m\r\n", end.reason).into_bytes())
+            .await;
+    }
     // Stop reading and drop the channel first, so the session task never
     // waits on a receiver nobody drains while it handles the disconnect.
     read_task.abort();
@@ -926,5 +1046,17 @@ async fn session_loop(
         .await;
     }
     drop(writer);
-    let _ = io.status.send(ConnectionStatus::Stopped { message });
+    let _ = io.status.send(ConnectionStatus::Stopped { end });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readable;
+
+    #[test]
+    fn a_red_line_loses_its_mark_and_its_error_wrapper() {
+        assert_eq!(readable("✖ Direct connection to h failed: boom"), "Direct connection to h failed: boom");
+        assert_eq!(readable("✖ SSHAuthFailError(All authentication methods failed)"), "All authentication methods failed");
+        assert_eq!(readable("✖"), "");
+    }
 }

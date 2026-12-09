@@ -2,6 +2,7 @@
 //! Every kind is driven the same way, through a `ConnectionHandle`.
 
 pub mod algorithms;
+pub mod end;
 pub mod keys;
 pub mod local;
 pub mod ssh;
@@ -13,14 +14,17 @@ use tokio::sync::watch;
 
 use crate::terminal::actor::TerminalHandle;
 
+use end::SessionEnd;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionStatus {
     Connecting,
     Connected { used_fallback: bool, via: Option<String> },
-    /// Never connected.
+    /// Never connected. `message` is what Dart's `connectFailure` holds: the
+    /// red lines of the attempt, one per line, or `Could not connect to <host>.`
     Failed { message: String },
-    /// Was connected, then ended.
-    Stopped { message: String },
+    /// Was connected, then ended; `end` says how.
+    Stopped { end: SessionEnd },
 }
 
 /// What a connection writes to: the terminal it feeds and a status channel.

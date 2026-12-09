@@ -480,8 +480,8 @@ async fn stopped_message_has_the_exit_status() {
     wait_for_text(&s, "READY").await;
     server.exit_shell(3).await;
     match next_status(&mut s).await {
-        ConnectionStatus::Stopped { message } => {
-            assert_eq!(message, "Process terminated with code 3");
+        ConnectionStatus::Stopped { end } => {
+            assert_eq!(end.badge(), "Exit status (3)");
         }
         other => panic!("expected Stopped, got {other:?}"),
     }

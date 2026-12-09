@@ -260,7 +260,7 @@ mod tests {
         for s in [
             ConnectionStatus::Connecting,
             ConnectionStatus::Failed { message: "x".into() },
-            ConnectionStatus::Stopped { message: "x".into() },
+            ConnectionStatus::Stopped { end: nexus_core::connection::end::SessionEnd::exited(0) },
         ] {
             assert_eq!(status_dot_color(Some(&s), p()), p().error);
         }

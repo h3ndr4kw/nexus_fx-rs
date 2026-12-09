@@ -9,6 +9,7 @@ use std::time::Duration;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem, native_pty_system};
 use regex::Regex;
 
+use super::end::SessionEnd;
 use super::{ConnCommand, ConnectionHandle, ConnectionIo, ConnectionStatus};
 
 /// The local shell when the setting is empty (Dart `windowsDefaultShell`).
@@ -208,12 +209,10 @@ fn run(
                 let _ = killer.kill();
             }
             ConnCommand::Exited(code) => {
+                // Let the console hand over its last output. Dart prints no line
+                // of its own here: the overlay says how the shell ended.
                 thread::sleep(EXIT_FLUSH);
-                io.terminal
-                    .feed_blocking(format!("\r\n[Process terminated with code {code}]\r\n").into_bytes());
-                let _ = io.status.send(ConnectionStatus::Stopped {
-                    message: format!("Process terminated with code {code}"),
-                });
+                let _ = io.status.send(ConnectionStatus::Stopped { end: SessionEnd::exited(code as i32) });
                 break;
             }
         }
@@ -353,10 +352,12 @@ mod tests {
         wait_for_text(&s, "nexus-local-ok").await;
         s.conn.send(b"exit 3\n".to_vec());
         match next_status(&mut s).await {
-            ConnectionStatus::Stopped { message } => assert!(message.contains('3'), "{message}"),
+            ConnectionStatus::Stopped { end } => assert_eq!(end.badge(), "Exit status (3)"),
             other => panic!("expected Stopped, got {other:?}"),
         }
-        wait_for_text(&s, "[Process terminated with code 3]").await;
+        // Dart prints no line of its own; the overlay says it.
+        let text = wait_for_text(&s, "nexus-local-ok").await;
+        assert!(!text.contains("Process terminated"), "{text}");
     }
 
     #[tokio::test]

@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     fn disconnect_before_connect_shows_disconnected_banner() {
-        let stopped = ConnectionStatus::Stopped { message: "Connection cancelled".into() };
+        let stopped = ConnectionStatus::Stopped { end: nexus_core::connection::end::SessionEnd::connection_lost(None) };
         assert_eq!(
             next_phase(&TabPhase::Connecting, &stopped, false, "web01"),
             TabPhase::FailedBanner("Disconnected from web01".into())
@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn stop_after_connect_is_stopped_phase() {
-        let stopped = ConnectionStatus::Stopped { message: "Process terminated with code 0".into() };
+        let stopped = ConnectionStatus::Stopped { end: nexus_core::connection::end::SessionEnd::exited(0) };
         assert_eq!(next_phase(&TabPhase::Connected, &stopped, true, "h"), TabPhase::Stopped);
         let failed = ConnectionStatus::Failed { message: "x".into() };
         assert_eq!(next_phase(&TabPhase::Connected, &failed, true, "h"), TabPhase::Stopped);
