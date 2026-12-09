@@ -363,3 +363,84 @@ fn a_session_never_lands_in_a_directory_named_like_the_unreadable_one() {
     assert!(!report.failed.is_empty(), "{report:?}");
     assert_eq!(everything(&dir), before);
 }
+
+// A rename never replaces a file that is not the item's own (unlike Dart).
+
+#[test]
+fn a_stranded_renaming_file_survives_a_case_only_rename() {
+    let (_temp, dir) = setup();
+    let mut store = NxshStore::new(dir.clone());
+    store.load();
+    store.save(&[], &[session("a", "a", None)]);
+    // Left by an earlier rename that load cannot finish: a.nxsh is taken.
+    let stranded = r#"{"format":"nxsh","version":1,"id":"stranded","host":"left.example"}"#;
+    put(&dir, "a.nxsh.renaming", stranded);
+    let load = store.load();
+    assert!(dir.join("a.nxsh.renaming").is_file());
+
+    let mut a = load.sessions[0].clone();
+    a.name = "A".into();
+    let report = store.save(&[], &[a]);
+
+    assert_eq!(report.failed, ["A: a.nxsh.renaming is in the way"]);
+    assert_eq!(fs::read_to_string(dir.join("a.nxsh.renaming")).unwrap(), stranded);
+    assert!(exact_names(&dir).contains("a.nxsh"));
+}
+
+/// The exact names in `dir`, letter case included.
+fn exact_names(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+}
+
+/// Makes the new, empty directory `dir` case-sensitive; false where that is
+/// not possible.
+fn case_sensitive_dir(dir: &Path) -> bool {
+    fs::create_dir_all(dir).unwrap();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(dir)
+            .arg("enable")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(not(windows))]
+    {
+        let probe = dir.join("probe");
+        fs::write(&probe, "").unwrap();
+        let sensitive = !dir.join("PROBE").exists();
+        fs::remove_file(probe).unwrap();
+        sensitive
+    }
+}
+
+#[test]
+fn a_case_only_rename_onto_another_sessions_file_takes_a_free_name() {
+    let (_temp, dir) = setup();
+    if !case_sensitive_dir(&dir) {
+        eprintln!("skipped: no case-sensitive directory can be made here");
+        return;
+    }
+    let mut store = NxshStore::new(dir.clone());
+    store.load();
+    store.save(&[], &[session("lower", "web", None), session("upper", "Web", None)]);
+    assert_eq!(exact_names(&dir), BTreeSet::from(["Web.nxsh".to_string(), "web.nxsh".to_string()]));
+    let upper_before = fs::read_to_string(dir.join("Web.nxsh")).unwrap();
+    let load = store.load();
+
+    let sessions: Vec<_> = load.sessions.iter().cloned().map(|mut s| {
+        if s.id == "lower" {
+            s.name = "Web".into();
+        }
+        s
+    }).collect();
+    let report = store.save(&[], &sessions);
+
+    assert_eq!(report.renamed, std::collections::BTreeMap::from([("lower".to_string(), "Web (2)".to_string())]));
+    assert!(report.failed.is_empty() && report.skipped.is_empty(), "{report:?}");
+    assert_eq!(fs::read_to_string(dir.join("Web.nxsh")).unwrap(), upper_before);
+    assert_eq!(exact_names(&dir), BTreeSet::from(["Web (2).nxsh".to_string(), "Web.nxsh".to_string()]));
+    let names: BTreeSet<_> = NxshStore::new(dir.clone()).load().sessions.into_iter().map(|s| (s.id, s.name)).collect();
+    assert_eq!(names, BTreeSet::from([("lower".to_string(), "Web (2)".to_string()), ("upper".to_string(), "Web".to_string())]));
+}

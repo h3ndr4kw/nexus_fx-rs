@@ -472,9 +472,19 @@ impl NxshStore {
         let mut n = 1;
         loop {
             let name = if n == 1 { base.clone() } else { format!("{base} ({n})") };
-            let rel = join(parent_rel, &format!("{name}{extension}"));
-            if own_rel.is_some_and(|own| own.to_lowercase() == rel.to_lowercase()) {
-                return Ok(name);
+            let file_name = format!("{name}{extension}");
+            let rel = join(parent_rel, &file_name);
+            if let Some(own) = own_rel
+                && own.to_lowercase() == rel.to_lowercase()
+            {
+                // Its own name in other letter case, unless a case-sensitive
+                // directory holds a separate entry of exactly that name
+                // (unlike Dart, which would replace that file).
+                if own == rel || !exact_entry_exists(&self.full(parent_rel), &file_name)? {
+                    return Ok(name);
+                }
+                n += 1;
+                continue;
             }
             match fs::symlink_metadata(self.full(&rel)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(name),
@@ -490,6 +500,16 @@ impl NxshStore {
         // source, so go through another name.
         if from.to_lowercase() == to.to_lowercase() {
             let via = format!("{from}{RENAMING_SUFFIX}");
+            // A file stranded there by an earlier rename is not replaced
+            // (unlike Dart): the rename fails and is reported.
+            match fs::symlink_metadata(self.full(&via)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    let name = &via[via.rfind('/').map_or(0, |i| i + 1)..];
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} is in the way")));
+                }
+            }
             rename(from, &via)?;
             if let Err(e) = rename(&via, to) {
                 rename(&via, from)?;
@@ -799,6 +819,18 @@ impl NxshStore {
     }
 }
 
+/// Whether `dir` holds an entry named exactly `name`, letter case included.
+/// A stat cannot tell: a case-insensitive directory finds `web.nxsh` for
+/// `Web.nxsh`.
+fn exact_entry_exists(dir: &Path, name: &str) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The name of the item at `rel`, without `.nxsh` for a session file.
 fn stem(rel: &str) -> &str {
     let name = &rel[rel.rfind('/').map_or(0, |i| i + 1)..];
@@ -808,4 +840,18 @@ fn stem(rel: &str) -> &str {
 /// Why a folder whose name on disk is not valid Unicode is not changed.
 fn left_alone() -> io::Error {
     io::Error::other("its name on disk cannot be read exactly, so it is left as it is")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exact_entry_matches_letter_case_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("web.nxsh"), "{}").unwrap();
+        assert!(exact_entry_exists(dir.path(), "web.nxsh").unwrap());
+        assert!(!exact_entry_exists(dir.path(), "Web.nxsh").unwrap());
+        assert!(!exact_entry_exists(dir.path(), "other.nxsh").unwrap());
+    }
 }
