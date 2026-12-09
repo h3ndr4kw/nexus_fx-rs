@@ -147,6 +147,12 @@ Sumber: `services/app_paths.dart`, `services/settings_service.dart`.
     menawarkan pemindahan ke berkas.
 - `sessions_folder` di salinan settings dikosongkan, supaya versi Rust tidak diam-diam menulis
   ke folder sesi Dart.
+- Folder sesi Dart hanya dibaca. Impor tidak memakai pemuat folder biasa (pemuat itu
+  menyelesaikan ganti nama yang terputus, artinya menulis); berkas `.nxsh.renaming` ikut
+  disalin dan diselesaikan di salinan Rust.
+- Folder sesi Dart yang ada tetapi tidak bisa dibaca (bukan folder, drive tidak terhubung,
+  tidak bisa didaftar) menggagalkan impor dengan alasannya, dan impor ditawarkan ulang seperti
+  kegagalan impor lain. Folder yang memang belum ada berarti Dart belum punya folder sesi.
 - Folder data Rust yang sudah ada tidak diimpor ulang (aturan lama). Di instalasi seperti itu
   `sessions.json` Rust yang lama tetap dipakai sampai pengguna menyetujui pemindahan.
 - Folder data Rust yang sudah ada tetapi belum bertanda selesai impor (aturan lama: hanya yang
