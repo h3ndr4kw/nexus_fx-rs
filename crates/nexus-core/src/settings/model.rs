@@ -211,6 +211,14 @@ pub struct Settings {
     pub nexus_terminal_font_size: f64,
     pub status_bar_font_size: f64,
     pub nexus_terminal_line_height: f64,
+    /// 100 to 900; the terminal draws with the hundred at or below it.
+    pub nexus_terminal_font_weight: i64,
+    /// Weight of bold terminal text; Dart only sets it in settings.yaml.
+    pub nexus_terminal_font_weight_bold: i64,
+    /// Multiplier on the font's own cell width, 0.8 to 1.5.
+    pub nexus_terminal_cell_width: f64,
+    /// Multiplier on wheel movement while a program owns the screen, 0.25 to 4.
+    pub nexus_terminal_scroll_speed: f64,
     pub nexus_terminal_theme_mode: TerminalThemeMode,
     pub notebook_heading_font: String,
     pub notebook_heading_size: f64,
@@ -276,6 +284,10 @@ impl std::fmt::Debug for Settings {
             .field("nexus_terminal_font_size", &self.nexus_terminal_font_size)
             .field("status_bar_font_size", &self.status_bar_font_size)
             .field("nexus_terminal_line_height", &self.nexus_terminal_line_height)
+            .field("nexus_terminal_font_weight", &self.nexus_terminal_font_weight)
+            .field("nexus_terminal_font_weight_bold", &self.nexus_terminal_font_weight_bold)
+            .field("nexus_terminal_cell_width", &self.nexus_terminal_cell_width)
+            .field("nexus_terminal_scroll_speed", &self.nexus_terminal_scroll_speed)
             .field("nexus_terminal_theme_mode", &self.nexus_terminal_theme_mode)
             .field("notebook_heading_font", &self.notebook_heading_font)
             .field("notebook_heading_size", &self.notebook_heading_size)
@@ -343,6 +355,10 @@ impl Default for Settings {
             nexus_terminal_font_size: 14.0,
             status_bar_font_size: STATUS_BAR_FONT_SIZE_DEFAULT,
             nexus_terminal_line_height: 1.25,
+            nexus_terminal_font_weight: 400,
+            nexus_terminal_font_weight_bold: 700,
+            nexus_terminal_cell_width: 1.0,
+            nexus_terminal_scroll_speed: 1.0,
             nexus_terminal_theme_mode: TerminalThemeMode::FollowAppTheme,
             notebook_heading_font: s("segoeUi"),
             notebook_heading_size: 20.0,
@@ -379,6 +395,10 @@ impl Settings {
         c(&mut self.nexus_terminal_font_size, 8.0, 36.0);
         c(&mut self.status_bar_font_size, STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX);
         c(&mut self.nexus_terminal_line_height, 0.8, 2.0);
+        self.nexus_terminal_font_weight = self.nexus_terminal_font_weight.clamp(100, 900);
+        self.nexus_terminal_font_weight_bold = self.nexus_terminal_font_weight_bold.clamp(100, 900);
+        c(&mut self.nexus_terminal_cell_width, 0.8, 1.5);
+        c(&mut self.nexus_terminal_scroll_speed, 0.25, 4.0);
         c(&mut self.notebook_heading_size, 8.0, 48.0);
         c(&mut self.notebook_text_size, 8.0, 36.0);
         c(&mut self.notebook_text_line_height, 1.0, 2.5);

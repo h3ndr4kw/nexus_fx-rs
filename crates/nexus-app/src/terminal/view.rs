@@ -129,6 +129,18 @@ pub fn terminal_key_action(key: &str, mods: Mods) -> KeyAction {
     KeyAction::Send
 }
 
+/// Dart `_weight`: the setting cut down to a hundred, 100 to 900.
+pub fn terminal_font_weight(setting: i64) -> gpui::FontWeight {
+    gpui::FontWeight(((setting / 100).clamp(1, 9) * 100) as f32)
+}
+
+/// Wheel movement with the "Scroll Speed" setting: Dart's scroll handler
+/// applies it only while a program owns the screen; the scrollback scrolls
+/// as before.
+pub fn wheel_delta(delta_px: f32, speed: f32, alt_screen: bool) -> f32 {
+    if alt_screen { delta_px * speed } else { delta_px }
+}
+
 /// Whole rows for `delta_px` of wheel movement plus the carried `rest_px`,
 /// and the new rest. Negative scrolls up.
 pub fn wheel_rows(rest_px: f32, delta_px: f32, row_height: f32) -> (i32, f32) {
@@ -257,6 +269,17 @@ struct FontSettings {
     family: TerminalFontFamily,
     size: f64,
     line_height: f64,
+    weight: i64,
+    bold_weight: i64,
+    cell_width: f64,
+    scroll_speed: f64,
+}
+
+/// The terminal's font at its normal weight.
+fn terminal_font(settings: &FontSettings, window: &Window) -> Font {
+    let mut font = gpui::font(terminal_font_family(settings.family, &window.text_system().all_font_names()));
+    font.weight = terminal_font_weight(settings.weight);
+    font
 }
 
 pub struct TerminalView {
@@ -297,7 +320,7 @@ impl TerminalView {
         let status = workspace.status(id);
         let workspace_for_host = workspace.clone();
         let settings = read_font_settings(&workspace);
-        let family = terminal_font_family(settings.family, &window.text_system().all_font_names());
+        let font = terminal_font(&settings, window);
         let colors = cx.global::<Theme>().terminal_colors();
         terminal.set_colors(colors.clone());
 
@@ -336,7 +359,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             colors,
             settings,
-            font: gpui::font(family),
+            font,
             font_size: clamp_font_size(settings.size),
             metrics: None,
             grid: Rc::new(Cell::new(None)),
@@ -755,6 +778,7 @@ impl TerminalView {
             ScrollDelta::Lines(d) => -d.y * WHEEL_PX_PER_LINE,
             ScrollDelta::Pixels(d) => -f32::from(d.y),
         };
+        let dy_px = wheel_delta(dy_px, self.settings.scroll_speed as f32, self.terminal.frame().alt_screen);
         let mo = event.modifiers;
         if (mo.control || mo.platform) && mo.shift {
             // `_handlePointerSignal`: Ctrl+Shift+wheel zooms one step per event.
@@ -784,7 +808,8 @@ impl TerminalView {
             Some((size, m)) if size == self.font_size => m,
             _ => {
                 let lh = clamp_line_height(self.settings.line_height) as f32;
-                let m = measure_cell(window, &self.font.family, self.font_size as f32, lh);
+                let cell_width = self.settings.cell_width.clamp(0.8, 1.5) as f32;
+                let m = measure_cell(window, &self.font, self.font_size as f32, lh, cell_width);
                 self.metrics = Some((self.font_size, m));
                 m
             }
@@ -794,8 +819,8 @@ impl TerminalView {
     fn sync_settings(&mut self, window: &mut Window) {
         let now = read_font_settings(&self.workspace);
         if now != self.settings {
-            if now.family != self.settings.family {
-                self.font = gpui::font(terminal_font_family(now.family, &window.text_system().all_font_names()));
+            if now.family != self.settings.family || now.weight != self.settings.weight {
+                self.font = terminal_font(&now, window);
             }
             self.settings = now;
             self.font_size = clamp_font_size(now.size);
@@ -850,6 +875,10 @@ fn read_font_settings(workspace: &Workspace) -> FontSettings {
         family: s.nexus_terminal_font_family,
         size: s.nexus_terminal_font_size,
         line_height: s.nexus_terminal_line_height,
+        weight: s.nexus_terminal_font_weight,
+        bold_weight: s.nexus_terminal_font_weight_bold,
+        cell_width: s.nexus_terminal_cell_width,
+        scroll_speed: s.nexus_terminal_scroll_speed,
     }
 }
 
@@ -911,6 +940,7 @@ impl Render for TerminalView {
                 metrics,
                 focused,
                 self.font.clone(),
+                terminal_font_weight(self.settings.bold_weight),
                 px(self.font_size as f32),
             )))
             // `thumbVisibility: _isFocused`.
@@ -1141,6 +1171,22 @@ mod tests {
         assert!(!frame_has_selection(&frame));
         frame.lines[1].selection = Some((0, 4));
         assert!(frame_has_selection(&frame));
+    }
+
+    #[test]
+    fn a_font_weight_is_cut_down_to_a_hundred() {
+        // Dart `_weight`: FontWeight.values[(value ~/ 100 - 1).clamp(0, 8)].
+        for (setting, weight) in [(400, 400.0), (450, 400.0), (500, 500.0), (100, 100.0), (900, 900.0), (50, 100.0), (5000, 900.0), (-3, 100.0)] {
+            assert_eq!(terminal_font_weight(setting), gpui::FontWeight(weight), "{setting}");
+        }
+    }
+
+    #[test]
+    fn the_scroll_speed_applies_only_on_the_alternate_screen() {
+        assert_eq!(wheel_delta(60.0, 1.5, true), 90.0);
+        assert_eq!(wheel_delta(-60.0, 0.25, true), -15.0);
+        // The scrollback scrolls as before.
+        assert_eq!(wheel_delta(60.0, 1.5, false), 60.0);
     }
 
     #[test]

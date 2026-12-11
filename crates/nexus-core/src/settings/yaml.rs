@@ -53,6 +53,10 @@ const KNOWN_KEYS: &[&str] = &[
     "nexus_terminal_font_size",
     "status_bar_font_size",
     "nexus_terminal_line_height",
+    "nexus_terminal_font_weight",
+    "nexus_terminal_font_weight_bold",
+    "nexus_terminal_cell_width",
+    "nexus_terminal_scroll_speed",
     "nexus_terminal_theme_mode",
     "notebook_heading_font",
     "notebook_heading_size",
@@ -270,6 +274,17 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     num_into(m, "status_bar_font_size", STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX, &mut s.status_bar_font_size);
     num_into(m, "nexus_terminal_font_size", 8.0, 36.0, &mut s.nexus_terminal_font_size);
     num_into(m, "nexus_terminal_line_height", 0.8, 2.0, &mut s.nexus_terminal_line_height);
+    // Dart reads the weights as numbers in range and rounds them.
+    for (key, out) in [
+        ("nexus_terminal_font_weight", &mut s.nexus_terminal_font_weight),
+        ("nexus_terminal_font_weight_bold", &mut s.nexus_terminal_font_weight_bold),
+    ] {
+        if let Some(n) = number(m, key, 100.0, 900.0) {
+            *out = n.round() as i64;
+        }
+    }
+    num_into(m, "nexus_terminal_cell_width", 0.8, 1.5, &mut s.nexus_terminal_cell_width);
+    num_into(m, "nexus_terminal_scroll_speed", 0.25, 4.0, &mut s.nexus_terminal_scroll_speed);
 
     choice_into(m, "notebook_heading_font", &NOTEBOOK_FONT, &mut s.notebook_heading_font);
     num_into(m, "notebook_heading_size", 8.0, 48.0, &mut s.notebook_heading_size);
@@ -440,6 +455,10 @@ pub fn render_settings(s: &Settings) -> String {
     line!("nexus_terminal_font_size: {:?}", s.nexus_terminal_font_size);
     line!("status_bar_font_size: {:?}", s.status_bar_font_size);
     line!("nexus_terminal_line_height: {:?}", s.nexus_terminal_line_height);
+    line!("nexus_terminal_font_weight: {}", s.nexus_terminal_font_weight);
+    line!("nexus_terminal_font_weight_bold: {}", s.nexus_terminal_font_weight_bold);
+    line!("nexus_terminal_cell_width: {:?}", s.nexus_terminal_cell_width);
+    line!("nexus_terminal_scroll_speed: {:?}", s.nexus_terminal_scroll_speed);
     line!("nexus_terminal_theme_mode: {}", dq(s.nexus_terminal_theme_mode.dart_name()));
     line!("notebook_heading_font: {}", dq(&s.notebook_heading_font));
     line!("notebook_heading_size: {:?}", s.notebook_heading_size);
@@ -487,6 +506,67 @@ mod tests {
             let s = parse_settings(&format!("status_bar_font_size: {v}\n")).unwrap();
             assert_eq!(s.status_bar_font_size, want, "{v}");
         }
+    }
+
+    #[test]
+    fn terminal_font_weights_accept_100_to_900_only() {
+        for (v, want) in [("100", 100), ("900", 900), ("500", 500), ("450.4", 450), ("99", 400), ("5000", 400), ("bold", 400)] {
+            let s = parse_settings(&format!("nexus_terminal_font_weight: {v}\n")).unwrap();
+            assert_eq!(s.nexus_terminal_font_weight, want, "{v}");
+        }
+        for (v, want) in [("100", 100), ("800", 800), ("901", 700), ("x", 700)] {
+            let s = parse_settings(&format!("nexus_terminal_font_weight_bold: {v}\n")).unwrap();
+            assert_eq!(s.nexus_terminal_font_weight_bold, want, "{v}");
+        }
+    }
+
+    #[test]
+    fn cell_width_and_scroll_speed_outside_their_ranges_keep_the_default() {
+        for (v, want) in [("0.8", 0.8), ("1.5", 1.5), ("1.2", 1.2), ("0.79", 1.0), ("1.51", 1.0), ("wide", 1.0)] {
+            let s = parse_settings(&format!("nexus_terminal_cell_width: {v}\n")).unwrap();
+            assert_eq!(s.nexus_terminal_cell_width, want, "{v}");
+        }
+        for (v, want) in [("0.25", 0.25), ("4", 4.0), ("1.5", 1.5), ("0.2", 1.0), ("4.1", 1.0), ("fast", 1.0)] {
+            let s = parse_settings(&format!("nexus_terminal_scroll_speed: {v}\n")).unwrap();
+            assert_eq!(s.nexus_terminal_scroll_speed, want, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_terminal_font_settings_survive_a_restart() {
+        let s = Settings {
+            nexus_terminal_font_weight: 500,
+            nexus_terminal_font_weight_bold: 800,
+            nexus_terminal_cell_width: 1.2,
+            nexus_terminal_scroll_speed: 1.5,
+            ..Default::default()
+        };
+        let out = render_settings(&s);
+        assert!(
+            out.contains(
+                "nexus_terminal_line_height: 1.25\nnexus_terminal_font_weight: 500\n\
+                 nexus_terminal_font_weight_bold: 800\nnexus_terminal_cell_width: 1.2\n\
+                 nexus_terminal_scroll_speed: 1.5\nnexus_terminal_theme_mode:"
+            ),
+            "{out}"
+        );
+        let back = parse_settings(&out).unwrap();
+        assert_eq!(back, s);
+        assert!(back.unknown_blocks.is_empty());
+    }
+
+    #[test]
+    fn zoom_and_interface_font_are_kept_but_not_ours_yet() {
+        // Dart writes them between the scroll speed and the theme mode; they
+        // are for a later stage, so they only have to survive a save.
+        let text = DEFAULT.replace(
+            "nexus_terminal_theme_mode:",
+            "ui_zoom: 1.3\ninterface_font: \"Segoe UI\"\nnexus_terminal_theme_mode:",
+        );
+        let s = parse_settings(&text).unwrap();
+        assert_eq!(s.unknown_blocks, vec!["ui_zoom: 1.3\n", "interface_font: \"Segoe UI\"\n"]);
+        assert!(render_settings(&s).ends_with("ui_zoom: 1.3\ninterface_font: \"Segoe UI\"\n"));
+        assert!(!DEFAULT.contains("ui_zoom") && !DEFAULT.contains("interface_font"));
     }
 
     #[test]

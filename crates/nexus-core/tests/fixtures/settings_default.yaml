@@ -51,6 +51,10 @@ nexus_terminal_font_family: "jetbrainsMono"
 nexus_terminal_font_size: 14.0
 status_bar_font_size: 11.5
 nexus_terminal_line_height: 1.25
+nexus_terminal_font_weight: 400
+nexus_terminal_font_weight_bold: 700
+nexus_terminal_cell_width: 1.0
+nexus_terminal_scroll_speed: 1.0
 nexus_terminal_theme_mode: "followAppTheme"
 notebook_heading_font: "segoeUi"
 notebook_heading_size: 20.0

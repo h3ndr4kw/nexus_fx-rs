@@ -27,27 +27,42 @@ pub fn row_height(font_size: f32, line_height: f32) -> Pixels {
     px((font_size * line_height).round().max(1.0))
 }
 
-/// Cell size of `font_family` at `font_size`: the advance of "m" and the
-/// rounded row height.
-pub fn measure_cell(window: &mut Window, font_family: &str, font_size: f32, line_height: f32) -> TerminalMetrics {
-    let font = gpui::font(SharedString::from(font_family.to_string()));
+/// The font's own cell width times the "Cell Width" setting (Dart
+/// `TerminalStyle.cellWidth`).
+pub fn scaled_cell_width(natural: Pixels, factor: f32) -> Pixels {
+    natural * factor
+}
+
+/// Cell size of `font` (the normal, not the bold, weight) at `font_size`:
+/// the advance of "m" times `cell_width`, and the rounded row height.
+pub fn measure_cell(
+    window: &mut Window,
+    font: &Font,
+    font_size: f32,
+    line_height: f32,
+    cell_width: f32,
+) -> TerminalMetrics {
     let text_system = window.text_system();
-    let id = text_system.resolve_font(&font);
-    let cell_width = text_system
+    let id = text_system.resolve_font(font);
+    let natural = text_system
         .advance(id, px(font_size), 'm')
         .map(|s| s.width)
         .unwrap_or(px(font_size * 0.6));
-    TerminalMetrics { cell_width, cell_height: row_height(font_size, line_height) }
+    TerminalMetrics {
+        cell_width: scaled_cell_width(natural, cell_width),
+        cell_height: row_height(font_size, line_height),
+    }
 }
 
 fn hsla(c: Rgb, alpha: f32) -> Hsla {
     Rgba { r: c.0 as f32 / 255.0, g: c.1 as f32 / 255.0, b: c.2 as f32 / 255.0, a: alpha }.into()
 }
 
-fn run_font(base: &Font, run: &Run) -> Font {
+/// `base` carries the normal weight; bold runs take `bold`.
+fn run_font(base: &Font, run: &Run, bold: FontWeight) -> Font {
     let mut font = base.clone();
     if run.style.bold {
-        font.weight = FontWeight::BOLD;
+        font.weight = bold;
     }
     if run.style.italic {
         font.style = FontStyle::Italic;
@@ -63,12 +78,13 @@ pub fn terminal_element(
     metrics: TerminalMetrics,
     focused: bool,
     font: Font,
+    bold: FontWeight,
     font_size: Pixels,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
-            paint_frame(&frame, &colors, metrics, focused, &font, font_size, bounds, window, cx);
+            paint_frame(&frame, &colors, metrics, focused, &font, bold, font_size, bounds, window, cx);
         },
     )
     .size_full()
@@ -81,6 +97,7 @@ fn paint_frame(
     m: TerminalMetrics,
     focused: bool,
     font: &Font,
+    bold: FontWeight,
     font_size: Pixels,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -129,7 +146,7 @@ fn paint_frame(
             let alpha = if run.style.faint { 0.5 } else { 1.0 };
             let style = TextRun {
                 len: 0,
-                font: run_font(font, run),
+                font: run_font(font, run, bold),
                 color: hsla(run.fg, alpha),
                 background_color: None,
                 underline: run.style.underline.then(|| UnderlineStyle {
@@ -259,6 +276,25 @@ fn paint_text(
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[test]
+    fn the_cell_width_setting_multiplies_the_fonts_own_width() {
+        assert_eq!(scaled_cell_width(px(8.0), 1.0), px(8.0));
+        assert_eq!(scaled_cell_width(px(8.0), 1.5), px(12.0));
+        assert_eq!(scaled_cell_width(px(10.0), 0.8), px(8.0));
+        // A wider cell fits fewer columns.
+        assert!(600.0 / f32::from(scaled_cell_width(px(8.0), 1.5)) < 600.0 / 8.0);
+    }
+
+    #[test]
+    fn bold_runs_use_the_bold_weight_and_the_rest_the_normal_one() {
+        let mut base = gpui::font("Consolas");
+        base.weight = FontWeight(500.0);
+        let mut plain = run(0, 1, "a", false);
+        assert_eq!(run_font(&base, &plain, FontWeight(800.0)).weight, FontWeight(500.0));
+        plain.style.bold = true;
+        assert_eq!(run_font(&base, &plain, FontWeight(800.0)).weight, FontWeight(800.0));
+    }
 
     #[test]
     fn row_height_is_a_whole_number_of_pixels() {
