@@ -6,6 +6,7 @@ mod nexus;
 mod palette;
 mod properties;
 mod sessions;
+mod settings;
 mod shell;
 mod shortcuts;
 mod terminal;
@@ -132,7 +133,7 @@ fn main() {
         let smoke_tab_in = smoke_tab.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let root = cx.new(|cx| {
-                let mut root = Root::new(root_workspace, SharedString::from(APP_TITLE), cx);
+                let mut root = Root::new(root_workspace, SharedString::from(APP_TITLE), window, cx);
                 root.attach_host_key_prompts(host_key_prompts, cx);
                 root
             });

@@ -579,7 +579,7 @@ mod tests {
             gpui_component::init(cx);
             cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
         });
-        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx));
         root.update(cx, |r, cx| r.attach_host_key_prompts(prompts, cx));
         (root, prompter, cx)
     }

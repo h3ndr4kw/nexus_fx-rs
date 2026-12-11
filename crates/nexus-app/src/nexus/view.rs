@@ -936,7 +936,7 @@ mod tests {
         });
         // Real sessions run on the workspace's own threads.
         cx.executor().allow_parking();
-        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx));
         root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
         (root, cx)
     }

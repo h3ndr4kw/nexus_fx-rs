@@ -85,6 +85,11 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
         self.hint = hint.into();
     }
 
+    /// What the box shows: the label of the selected item.
+    pub(crate) fn current_label(&self) -> Option<String> {
+        self.selected.and_then(|i| self.items.get(i)).map(self.label)
+    }
+
     /// The selection after the parent applied a pick (or any other change).
     pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
         self.selected = selected;
@@ -139,7 +144,7 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
 impl<T: Clone + 'static> Render for FuzzyDropdown<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
-        let current = self.selected.and_then(|i| self.items.get(i)).map(self.label);
+        let current = self.current_label();
         let bounds = self.bounds.clone();
         div()
             .id("fuzzy-dropdown")

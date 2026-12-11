@@ -21,6 +21,7 @@ use crate::host_key::{self, HostKeyQueue, PromptEvent, PromptReceiver, QueueStep
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
+use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::shell::placeholder::Placeholder;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
@@ -163,11 +164,12 @@ pub struct Root {
     nexus_page: Entity<NexusView>,
     _nexus_events: gpui::Subscription,
     file_explorer_page: Entity<Placeholder>,
-    settings_page: Entity<Placeholder>,
+    settings_page: Entity<SettingsPage>,
+    _settings_events: gpui::Subscription,
 }
 
 impl Root {
-    pub fn new(workspace: Workspace, title: SharedString, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: Workspace, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved_width = {
             let settings = workspace.settings();
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,6 +179,12 @@ impl Root {
         let nexus_page = cx.new(|cx| NexusView::new(workspace.clone(), cx));
         let nexus_events = cx.subscribe(&nexus_page, |root, _, event: &NexusEvent, cx| match event {
             NexusEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
+        });
+        let settings_page = cx.new(|cx| SettingsPage::new(workspace.clone(), window, cx));
+        let settings_events = cx.subscribe(&settings_page, |root, _, event: &SettingsEvent, cx| match event {
+            SettingsEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
+            // The page wrote it already.
+            SettingsEvent::AppTheme(theme) => root.show_app_theme(*theme, cx),
         });
         Root {
             title,
@@ -203,7 +211,8 @@ impl Root {
             nexus_page,
             _nexus_events: nexus_events,
             file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
-            settings_page: cx.new(|_| Placeholder::new("Settings")),
+            settings_page,
+            _settings_events: settings_events,
             workspace,
         }
     }
@@ -392,7 +401,22 @@ impl Root {
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.nav.toggle_settings();
+        self.page_shown(cx);
         cx.notify();
+    }
+
+    /// The Settings page shows what the settings file holds, and other
+    /// parts of the app write that file too: it reads it again each time
+    /// it comes up.
+    fn page_shown(&mut self, cx: &mut Context<Self>) {
+        if self.nav.page == Page::Settings {
+            self.settings_page.update(cx, |page, cx| page.sync_from_store(cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_page(&self) -> &Entity<SettingsPage> {
+        &self.settings_page
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -415,6 +439,7 @@ impl Root {
 
     pub fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.nav.select(page);
+        self.page_shown(cx);
         cx.notify();
     }
 
@@ -520,7 +545,7 @@ impl Root {
         });
     }
 
-    fn run_palette_entry(&mut self, entry: PaletteEntry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_palette_entry(&mut self, entry: PaletteEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             PaletteEntry::SetTheme(theme) => self.set_app_theme(theme, cx),
             PaletteEntry::Session { id, .. } => {
@@ -537,9 +562,7 @@ impl Root {
     /// `SettingsService.setAppTheme`: the new theme shows at once and is
     /// saved off the UI thread.
     fn set_app_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
-        let terminal_mode = cx.global::<Theme>().terminal_mode;
-        cx.set_global(Theme { app: theme, terminal_mode });
-        crate::widgets::field::sync_component_theme(cx);
+        self.show_app_theme(theme, cx);
         let store = self.workspace.settings();
         cx.background_executor()
             .spawn(async move {
@@ -547,6 +570,13 @@ impl Root {
                 let _ = SettingsStore::update_blocking(&store, move |s| s.app_theme = theme);
             })
             .detach();
+    }
+
+    /// Makes `theme` the theme of the window, without writing it.
+    fn show_app_theme(&mut self, theme: AppTheme, cx: &mut Context<Self>) {
+        let terminal_mode = cx.global::<Theme>().terminal_mode;
+        cx.set_global(Theme { app: theme, terminal_mode });
+        crate::widgets::field::sync_component_theme(cx);
         cx.notify();
     }
 
@@ -994,7 +1024,7 @@ mod tests {
             gpui_component::init(cx);
             cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
         });
-        cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx))
+        cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx))
     }
 
     fn open_test_modal(cx: &mut VisualTestContext, handles_escape: bool) -> FocusHandle {
@@ -1095,7 +1125,7 @@ mod shortcut_tests {
             gpui_component::init(cx);
             cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
         });
-        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx));
         let focus = root.read_with(cx, |r, _| r.focus.clone());
         cx.update(|window, cx| window.focus(&focus, cx));
         (root, cx)
@@ -1451,7 +1481,7 @@ pub mod test_support {
             gpui_component::init(cx);
             cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
         });
-        let (root, cx) = cx.add_window_view(|_, cx| Root::new(workspace, "Test".into(), cx));
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx));
         let focus = root.read_with(cx, |r, _| r.focus.clone());
         cx.update(|window, cx| window.focus(&focus, cx));
         (root, cx)
