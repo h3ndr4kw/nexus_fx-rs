@@ -107,6 +107,7 @@ pub struct ModalStack {
 }
 
 impl ModalStack {
+    #[cfg(test)]
     pub fn push(&mut self, view: AnyView, focus: FocusHandle) {
         self.push_with(view, focus, ModalOptions::default());
     }
@@ -168,6 +169,12 @@ impl ModalStack {
     pub fn take_focus_request(&mut self) -> Option<FocusHandle> {
         self.pending_focus.take()
     }
+
+    /// Where the focus is about to go: set by a push or a pop and not
+    /// carried out yet (that happens when the window is next drawn).
+    pub fn queued_focus(&self) -> Option<FocusHandle> {
+        self.pending_focus.clone()
+    }
 }
 
 /// Opens `view` as a dialog on the window's modal stack and focuses `focus`.
@@ -188,9 +195,18 @@ pub fn open_modal_with(
     mut options: ModalOptions,
 ) {
     let view = view.into();
-    options.restore_focus = options.restore_focus.or_else(|| window.focused(cx));
     if let Some(Some(root)) = window.root::<Root>() {
-        root.update(cx, |root, cx| root.push_modal(view, focus, options, cx));
+        // The focus only moves when the window is next drawn. A modal that
+        // closed in this same update (a menu whose row opens a dialog, a
+        // question followed by a dialog) has queued where the focus goes
+        // back to, while the window still names that modal's own handle,
+        // which is never drawn again. Giving the focus back to it later
+        // would leave the keyboard dead.
+        let focused = window.focused(cx);
+        root.update(cx, |root, cx| {
+            options.restore_focus = options.restore_focus.take().or_else(|| root.queued_modal_focus()).or(focused);
+            root.push_modal(view, focus, options, cx)
+        });
     }
 }
 
@@ -294,12 +310,14 @@ impl DraggableDialog {
     }
 
     /// Buttons before the close button.
+    #[allow(dead_code)] // an option no dialog uses at present
     pub fn action(mut self, action: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.actions.push(Rc::new(action));
         self
     }
 
     /// What the close button does; default closes the top modal.
+    #[allow(dead_code)] // an option no dialog uses at present
     pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(f));
         self
@@ -321,6 +339,7 @@ impl DraggableDialog {
     }
 
     /// Opens a dialog built by `build`, with the title bar focused.
+    #[allow(dead_code)] // the dialogs open themselves through `open_modal`
     pub fn open(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut Window, &mut Context<Self>) -> Self) {
         let dialog: Entity<Self> = cx.new(|cx| build(window, cx));
         let focus = dialog.read(cx).focus_handle();

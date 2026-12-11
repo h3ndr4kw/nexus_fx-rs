@@ -1881,6 +1881,33 @@ mod view_tests {
         }
     }
 
+    /// Final review: a dialog opened from a menu row hands the keyboard back
+    /// to the Sessions dialog, not to the menu that is gone by then.
+    #[gpui::test]
+    fn the_keyboard_is_back_in_the_list_after_a_dialog_opened_from_the_menu(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["web"], cx);
+        let dialog = open_dialog(&root, cx);
+        pick(&dialog, &["web"], cx);
+        let row = Row::Session("id_web".into());
+        dialog.update_in(cx, |d, window, cx| {
+            d.show_menu(MenuTarget::Session, Some(row.clone()), gpui::point(gpui::px(240.0), gpui::px(200.0)), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "the menu is open");
+        let entries = wired_only(menu_for(MenuTarget::Session, false));
+        let properties = entries.iter().position(|k| *k == MenuEntryKind::Properties).expect("Properties is in the menu");
+        let selector: &'static str = Box::leak(format!("popup-menu-row-{properties}").into_boxed_str());
+        press(selector, cx);
+        assert_eq!(modal_count(&root, cx), 2, "Properties took the menu's place");
+
+        press("properties-cancel", cx);
+        assert_eq!(modal_count(&root, cx), 1, "back in the Sessions dialog");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 0, "Escape reaches the Sessions dialog");
+    }
+
     // `_changeFolderCredentials`
     #[gpui::test]
     fn the_folder_menu_changes_credentials_and_says_how_many(cx: &mut TestAppContext) {

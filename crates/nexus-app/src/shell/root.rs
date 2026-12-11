@@ -305,6 +305,12 @@ impl Root {
 
     /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
     /// above the body and focuses `focus`.
+    /// Where the modal stack is about to put the focus (see
+    /// `ModalStack::queued_focus`).
+    pub fn queued_modal_focus(&self) -> Option<FocusHandle> {
+        self.modals.queued_focus()
+    }
+
     pub fn push_modal(&mut self, view: AnyView, focus: FocusHandle, options: ModalOptions, cx: &mut Context<Self>) {
         self.modals.push_with(view, focus, options);
         cx.notify();
@@ -1601,6 +1607,24 @@ mod startup_tests {
         assert_eq!(modal_count(&root, cx), 0);
         assert!(legacy.is_file());
         assert!(!with_sessions(&root, cx, |m| m.uses_folder()));
+    }
+
+    /// Final review: the Sessions dialog that follows the question hands the
+    /// keyboard back to the window, not to the question's button.
+    #[gpui::test]
+    fn the_shortcuts_work_after_the_question_and_the_sessions_dialog(cx: &mut TestAppContext) {
+        let (root, _, _, cx) = legacy_window(cx);
+        start(&root, true, cx);
+        press("confirm-cancel", cx);
+        assert!(sessions_dialog_is_on_top(&root, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 0);
+
+        let before = root.read_with(cx, |r, _| r.sidebar_visible);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert_ne!(root.read_with(cx, |r, _| r.sidebar_visible), before, "Ctrl+B reaches the window");
     }
 
     #[gpui::test]

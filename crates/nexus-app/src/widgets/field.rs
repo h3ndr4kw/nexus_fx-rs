@@ -62,12 +62,14 @@ pub fn text_field(state: &Entity<InputState>) -> TextField {
 
 impl TextField {
     /// Draws the error border.
+    #[allow(dead_code)] // an option no form uses at present
     pub fn error(mut self, error: bool) -> Self {
         self.error = error;
         self
     }
 
     /// `isDense`: 8 px of vertical padding instead of the theme's 16.
+    #[allow(dead_code)] // an option no form uses at present
     pub fn dense(mut self) -> Self {
         self.dense = true;
         self
@@ -137,7 +139,6 @@ impl RenderOnce for TextField {
 /// `checkboxTheme`: 18 px, radius 4, `inputBorder` outline, primary fill when
 /// checked with a white check (`onPrimary` on light themes).
 type CheckboxCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-type ButtonCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Checkbox {
@@ -203,108 +204,6 @@ impl RenderOnce for Checkbox {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ButtonKind {
-    /// `ElevatedButton` in the accent colour.
-    Primary,
-    /// `TextButton`.
-    Secondary,
-    /// `ElevatedButton` in the error colour.
-    Danger,
-    /// `TextButton` in the error colour.
-    DangerText,
-    /// `TextButton` in the plain text colour (`foregroundColor: textColor`).
-    PlainText,
-    /// `OutlinedButton`: title-colour text, input-border outline.
-    Outlined,
-}
-
-/// The fill and text colours of a button; `None` fill is a text button.
-fn button_colors(kind: ButtonKind, p: &AppPalette) -> (Option<Rgba8>, Rgba8) {
-    match kind {
-        ButtonKind::Primary => (Some(p.primary), Rgba8::WHITE),
-        ButtonKind::Danger => (Some(p.error), Rgba8::WHITE),
-        ButtonKind::Secondary => (None, p.primary),
-        ButtonKind::DangerText => (None, p.error),
-        ButtonKind::PlainText => (None, p.text),
-        ButtonKind::Outlined => (None, p.title),
-    }
-}
-
-/// The outline colour, for `Outlined` only.
-fn button_border(kind: ButtonKind, p: &AppPalette) -> Option<Rgba8> {
-    (kind == ButtonKind::Outlined).then_some(p.input_border)
-}
-
-/// A Material 3 dialog button: 40 px high, stadium shape, 14 px medium text.
-#[derive(IntoElement)]
-pub struct DialogButton {
-    id: ElementId,
-    kind: ButtonKind,
-    label: SharedString,
-    enabled: bool,
-    on_click: ButtonCallback,
-}
-
-pub fn dialog_button(
-    id: impl Into<ElementId>,
-    kind: ButtonKind,
-    label: impl Into<SharedString>,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> DialogButton {
-    DialogButton { id: id.into(), kind, label: label.into(), enabled: true, on_click: Rc::new(on_click) }
-}
-
-impl DialogButton {
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-}
-
-impl RenderOnce for DialogButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = cx.global::<Theme>().palette();
-        let focus = window.use_keyed_state(focus_key(&self.id), cx, |_, cx| cx.focus_handle().tab_stop(true));
-        let handle = focus.read(cx).clone();
-        let focused = handle.is_focused(window);
-        let (fill, text) = button_colors(self.kind, p);
-        let outline = button_border(self.kind, p);
-        let enabled = self.enabled;
-        let click = self.on_click.clone();
-        let key = self.on_click;
-        let selector = self.id.to_string();
-        div()
-            .debug_selector(|| selector)
-            .id(self.id)
-            .track_focus(&handle)
-            .h(px(40.0))
-            .px(px(if fill.is_some() || outline.is_some() { 24.0 } else { 12.0 }))
-            .when_some(outline, |d, c| d.border_1().border_color(c.hsla()))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(20.0))
-            .text_size(px(14.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(text.hsla())
-            .when_some(fill, |d, fill| d.bg(fill.hsla()))
-            .when(focused, |d| d.border_2().border_color(p.ink().with_alpha(0.5).hsla()))
-            // Hover and focus overlay: the text colour at 8 %.
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(text.with_alpha(0.08).hsla())))
-            .when(!enabled, |d| d.opacity(0.38))
-            .when(enabled, |d| {
-                d.on_click(move |_, window, cx| click(window, cx)).on_key_down(move |e: &KeyDownEvent, window, cx| {
-                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                        key(window, cx);
-                        cx.stop_propagation();
-                    }
-                })
-            })
-            .child(self.label)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,18 +219,5 @@ mod tests {
         assert_eq!(dialog_field_border(false, true, p), (p.primary, 1.5));
         assert_eq!(dialog_field_border(true, false, p), (p.error, 1.0));
         assert_eq!(dialog_field_border(true, true, p), (p.error, 1.5));
-    }
-
-    #[test]
-    fn button_colours_follow_the_dart_styles() {
-        let p = palette(AppTheme::Dracula);
-        assert_eq!(button_colors(ButtonKind::Danger, p), (Some(p.error), Rgba8::WHITE));
-        assert_eq!(button_colors(ButtonKind::Primary, p), (Some(p.primary), Rgba8::WHITE));
-        assert_eq!(button_colors(ButtonKind::Secondary, p), (None, p.primary));
-        assert_eq!(button_colors(ButtonKind::DangerText, p), (None, p.error));
-        assert_eq!(button_colors(ButtonKind::PlainText, p), (None, p.text));
-        assert_eq!(button_colors(ButtonKind::Outlined, p), (None, p.title));
-        assert_eq!(button_border(ButtonKind::Outlined, p), Some(p.input_border));
-        assert_eq!(button_border(ButtonKind::Secondary, p), None);
     }
 }

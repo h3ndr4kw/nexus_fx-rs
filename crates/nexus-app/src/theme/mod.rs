@@ -25,7 +25,6 @@ impl Theme {
 
     /// Fixed colour sets for the built-in modes; `FollowAppTheme` derives
     /// them from the active palette.
-    #[allow(dead_code)] // used by the terminal view (Task 19)
     pub fn terminal_colors(&self) -> TerminalColors {
         builtin_colors(self.terminal_mode)
             .unwrap_or_else(|| palette::follow_app_terminal_colors(self.palette()))
