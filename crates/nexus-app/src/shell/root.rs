@@ -303,14 +303,14 @@ impl Root {
         self.nexus_page.update(cx, |nexus, cx| nexus.open_profile(profile_id, cx))
     }
 
-    /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
-    /// above the body and focuses `focus`.
     /// Where the modal stack is about to put the focus (see
     /// `ModalStack::queued_focus`).
     pub fn queued_modal_focus(&self) -> Option<FocusHandle> {
         self.modals.queued_focus()
     }
 
+    /// Opens a dialog (or, with `clear`, a menu without the dimmed barrier)
+    /// above the body and focuses `focus`.
     pub fn push_modal(&mut self, view: AnyView, focus: FocusHandle, options: ModalOptions, cx: &mut Context<Self>) {
         self.modals.push_with(view, focus, options);
         cx.notify();

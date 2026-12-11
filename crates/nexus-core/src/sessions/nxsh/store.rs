@@ -248,7 +248,13 @@ impl NxshStore {
     /// be listed counts as holding some: what cannot be seen is never taken
     /// for empty.
     pub fn holds_sessions(root: &Path) -> bool {
-        root.is_dir() && holds_sessions_in(root).unwrap_or(true)
+        Self::try_holds_sessions(root).unwrap_or(true)
+    }
+
+    /// As [`Self::holds_sessions`], with a directory that could not be
+    /// listed told apart as the error.
+    pub fn try_holds_sessions(root: &Path) -> io::Result<bool> {
+        if root.is_dir() { holds_sessions_in(root) } else { Ok(false) }
     }
 
     pub fn load(&mut self) -> NxshLoad {

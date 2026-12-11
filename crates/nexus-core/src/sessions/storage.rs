@@ -404,11 +404,19 @@ impl Storage {
         if let Some(error) = NxshStore::new(self.folder.clone()).load().error {
             return Err(error);
         }
-        if !resuming && NxshStore::holds_sessions(&self.folder) {
-            return Err(format!(
-                "{} already holds sessions. Use Import Sessions to add the old ones.",
-                self.folder.display()
-            ));
+        if !resuming {
+            match NxshStore::try_holds_sessions(&self.folder) {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(format!(
+                        "{} already holds sessions. Use Import Sessions to add the old ones.",
+                        self.folder.display()
+                    ));
+                }
+                // A part of it cannot be listed. It is not taken for empty,
+                // and not called full either.
+                Err(_) => return Err(format!("{} could not be read completely.", self.folder.display())),
+            }
         }
         // Not loaded, so nothing already in the folder is considered ours.
         let mut store = NxshStore::new(self.folder.clone());

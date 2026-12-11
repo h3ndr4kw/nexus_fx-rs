@@ -236,30 +236,39 @@ impl Inner {
 /// Lets the terminal drain its queued output to the log tap (bounded), shuts
 /// it down and flushes and closes the log (bounded).
 async fn finish(session: Arc<Session>) {
-    finish_within(session, FINISH_WAIT, FINISH_WAIT).await;
+    drain_and_stop(&session, FINISH_WAIT).await;
+    close_log(&session, FINISH_WAIT).await;
 }
 
-/// [`finish`] with its two waits given: at most `drain` for the terminal's
-/// queued output, then at most `close` for the log.
-async fn finish_within(session: Arc<Session>, drain: std::time::Duration, close: std::time::Duration) {
-    let _ = tokio::time::timeout(drain, session.terminal.text(TextScope::Screen)).await;
+/// [`finish`] inside `limit` in all, for the exit: the terminal's queued
+/// output waits for its share at most, and the log gets whatever is then
+/// left. A terminal that is still busy can so never use up the time the log
+/// needs to reach the disk, and an idle one leaves the log nearly all of it.
+async fn finish_for_exit(session: Arc<Session>, limit: std::time::Duration) {
+    let started = tokio::time::Instant::now();
+    drain_and_stop(&session, exit_drain(limit)).await;
+    close_log(&session, limit.saturating_sub(started.elapsed())).await;
+}
+
+/// The most the terminal's queued output may take of the exit `limit`.
+fn exit_drain(limit: std::time::Duration) -> std::time::Duration {
+    limit * 3 / 5
+}
+
+async fn drain_and_stop(session: &Session, wait: std::time::Duration) {
+    let _ = tokio::time::timeout(wait, session.terminal.text(TextScope::Screen)).await;
     session.terminal.shutdown();
+}
+
+async fn close_log(session: &Session, wait: std::time::Duration) {
     let logger = {
         let mut log = lock(&session.log);
         log.closed = true;
         log.current.clone()
     };
     if let Some(logger) = logger {
-        let _ = tokio::time::timeout(close, logger.close()).await;
+        let _ = tokio::time::timeout(wait, logger.close()).await;
     }
-}
-
-/// How `limit` is shared at exit: most of it for the terminal's queued
-/// output, the rest kept for closing the log, so a terminal that is still
-/// busy can never use up the time the log needs to reach the disk.
-fn exit_waits(limit: std::time::Duration) -> (std::time::Duration, std::time::Duration) {
-    let drain = limit.mul_f32(0.6);
-    (drain, limit.saturating_sub(drain))
 }
 
 /// Reports a failing log of session `id` to the subscribers.
@@ -586,11 +595,10 @@ impl Workspace {
     /// tasks still running, which the caller may cut short by exiting.
     pub async fn close_all_and_flush_within(&self, limit: std::time::Duration) {
         let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
-        let (drain, close) = exit_waits(limit);
         let tasks: Vec<_> = ids
             .into_iter()
             .filter_map(|id| self.inner.detach(id))
-            .map(|session| self.inner.runtime.spawn(finish_within(session, drain, close)))
+            .map(|session| self.inner.runtime.spawn(finish_for_exit(session, limit)))
             .collect();
         // The timer needs the workspace's runtime; the caller may be on any executor.
         let _ = self
@@ -1007,6 +1015,16 @@ mod tests {
     #[test]
     fn a_command_is_sent_with_a_carriage_return_not_a_line_feed() {
         assert_eq!(command_bytes("ls"), vec![b'l', b's', 13]);
+    }
+
+    /// At exit the terminal's queued output may wait for part of the limit
+    /// only: the rest is always left for the log.
+    #[test]
+    fn the_exit_drain_leaves_part_of_the_limit_for_the_log() {
+        let limit = std::time::Duration::from_secs(1);
+        assert_eq!(exit_drain(limit), std::time::Duration::from_millis(600));
+        assert!(exit_drain(limit) < limit);
+        assert_eq!(exit_drain(std::time::Duration::ZERO), std::time::Duration::ZERO);
     }
 
     fn local_workspace() -> (tempfile::TempDir, Workspace) {
