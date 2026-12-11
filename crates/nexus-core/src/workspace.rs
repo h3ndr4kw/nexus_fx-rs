@@ -55,6 +55,33 @@ fn host_in_use<'a>(host: &'a str, fallback: Option<&'a str>, used_fallback: bool
     }
 }
 
+/// A session's target, fixed when its connection is launched: Dart's
+/// `SshConnection` keeps its host, port and user, whatever happens to the
+/// profile afterwards.
+struct TargetState {
+    shown: SessionTarget,
+    host: String,
+    fallback_host: Option<String>,
+}
+
+impl TargetState {
+    fn new(is_local: bool, route: &ResolvedRoute) -> Self {
+        let target = &route.target;
+        let shown = if is_local {
+            SessionTarget { is_local: true, username: String::new(), host: String::new(), port: 0, jump_host: None }
+        } else {
+            SessionTarget {
+                is_local: false,
+                username: target.username.clone(),
+                host: target.host.clone(),
+                port: target.port,
+                jump_host: route.jump_host.clone(),
+            }
+        };
+        Self { shown, host: target.host.clone(), fallback_host: target.fallback_host.clone() }
+    }
+}
+
 /// `_restartSession`: the cursor shows again, then the `[SYS]` line.
 fn restart_line(host: &str) -> String {
     format!("\r\n\x1b[?25h\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n")
@@ -120,6 +147,8 @@ struct Session {
     profile_id: String,
     label: String,
     is_local: bool,
+    /// Where the current connection goes (`session_target`).
+    target: Mutex<TargetState>,
     terminal: TerminalHandle,
     /// The current connection. The terminal's reply pump reads it per
     /// message, so a restart only swaps the handle.
@@ -435,6 +464,7 @@ impl Workspace {
             profile_id: profile.id.clone(),
             label: profile.name.clone(),
             is_local: profile.is_local(),
+            target: Mutex::new(TargetState::new(profile.is_local(), &route)),
             terminal: terminal.clone(),
             connection: Arc::new(Mutex::new(None)),
             status: Mutex::new(ConnectionStatus::Connecting),
@@ -490,6 +520,15 @@ impl Workspace {
                 return Err(WorkspaceError::NotStopped(id));
             }
             *status = ConnectionStatus::Connecting;
+        }
+        {
+            let mut target = lock(&session.target);
+            let mut next = TargetState::new(session.is_local, &route);
+            // `_currentHost` stays on the fallback host until a connect succeeds.
+            if next.fallback_host.as_deref() == Some(target.shown.host.as_str()) {
+                next.shown.host = target.shown.host.clone();
+            }
+            *target = next;
         }
         // The tab's status dot and view follow events, so Connecting is one.
         inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: ConnectionStatus::Connecting });
@@ -666,24 +705,12 @@ impl Workspace {
         }
     }
 
-    /// Who the session talks to; `None` for an unknown session or one whose
-    /// profile is gone.
+    /// Who the session talks to: what its connection was started with, so
+    /// editing or deleting the profile does not change it. `None` for an
+    /// unknown session.
     pub fn session_target(&self, id: SessionId) -> Option<SessionTarget> {
         let session = self.inner.session(id)?;
-        if session.is_local {
-            return Some(SessionTarget { is_local: true, username: String::new(), host: String::new(), port: 0, jump_host: None });
-        }
-        let used_fallback = matches!(*lock(&session.status), ConnectionStatus::Connected { used_fallback: true, .. });
-        let sessions = lock(&self.inner.sessions);
-        let profile = sessions.session(&session.profile_id)?;
-        let jump_host = sessions.resolve_route(profile).ok().and_then(|route| route.jump_host);
-        Some(SessionTarget {
-            is_local: false,
-            username: profile.username.clone(),
-            host: host_in_use(&profile.host, profile.fallback_host.as_deref(), used_fallback).to_owned(),
-            port: profile.port,
-            jump_host,
-        })
+        Some(lock(&session.target).shown.clone())
     }
 
     pub fn log_path(&self, id: SessionId) -> Option<PathBuf> {
@@ -908,8 +935,11 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     if session.generation.load(Ordering::Acquire) != generation {
         return false;
     }
-    if matches!(status, ConnectionStatus::Connected { .. }) {
+    if let ConnectionStatus::Connected { used_fallback, .. } = &status {
         session.ever_connected.store(true, Ordering::Release);
+        let mut target = lock(&session.target);
+        let host = host_in_use(&target.host, target.fallback_host.as_deref(), *used_fallback).to_owned();
+        target.shown.host = host;
     }
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });

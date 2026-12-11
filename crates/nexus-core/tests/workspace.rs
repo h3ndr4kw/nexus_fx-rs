@@ -446,6 +446,50 @@ async fn an_ended_session_gets_a_hidden_cursor_and_no_stopped_block() {
     wait_text(&ws, id, "after-restart").await;
 }
 
+/// The status bar shows where the tab is connected, not what its profile
+/// says now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tab_keeps_its_target_when_the_profile_is_edited_or_deleted() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "kept", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    let opened = ws.session_target(id).expect("a target");
+    assert_eq!((opened.username.as_str(), opened.host.as_str(), opened.port), ("root", "127.0.0.1", srv.port));
+
+    let mut edited = profile.clone();
+    edited.host = "10.9.9.9".into();
+    edited.username = "other".into();
+    ws.sessions().lock().unwrap().update_session(edited).unwrap();
+    assert_eq!(ws.session_target(id), Some(opened.clone()), "an edit does not move an open tab");
+
+    ws.sessions().lock().unwrap().delete_session(&profile.id).unwrap();
+    assert_eq!(ws.session_target(id), Some(opened), "a deleted profile leaves the tab its target");
+}
+
+/// Dart's `_currentHost` stays on the fallback host after the session ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_fallback_host_stays_the_target_after_the_session_ends() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let mut p = SessionProfile::new("sess_fb".to_string(), "fb".to_string(), now());
+    p.host = "127.0.0.2".into();
+    p.fallback_host = Some("127.0.0.1".into());
+    p.port = srv.port;
+    p.username = "root".into();
+    p.password = "pw".into();
+    let profile = ws.sessions().lock().unwrap().create_session(p).unwrap();
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    assert_eq!(ws.session_target(id).unwrap().host, "127.0.0.1");
+    srv.close_channel().await;
+    until(&mut rx, is_stopped).await;
+    assert_eq!(ws.session_target(id).unwrap().host, "127.0.0.1", "still the host that was used");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_close_emits_closed_after_stopped() {
     let env = Env::new();
