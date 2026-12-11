@@ -282,7 +282,11 @@ impl RenderOnce for AppButton {
                     .on_click(move |_, window, cx| click(window, cx))
                     .on_key_down(move |e: &KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                            key(window, cx);
+                            // A key still held from the dialog before must
+                            // not press this one's focused button.
+                            if !e.is_held {
+                                key(window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })

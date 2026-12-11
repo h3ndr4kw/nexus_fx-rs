@@ -349,23 +349,20 @@ impl Render for HostKeyDialog {
         let focuses = self.focuses.clone();
         dialog_layer(app_dialog(header(status), content, actions, None, cx).on_key_down(
             move |e: &KeyDownEvent, window, cx| {
+                // Enter is the focused button's alone: nothing here trusts a
+                // key the user did not choose.
                 let key = e.keystroke.key.as_str();
-                let decision = match key {
-                    "escape" => HostKeyDecision::Reject,
-                    // Reached only when no button has the focus: a focused
-                    // button takes Enter itself.
-                    "enter" => default_decision(status),
-                    _ => {
-                        let focused = focuses.iter().position(|f| f.is_focused(window)).unwrap_or(0);
-                        if let Some(next) = focus_step(focused, focuses.len(), key, e.keystroke.modifiers.shift) {
-                            window.focus(&focuses[next], cx);
-                            cx.stop_propagation();
-                        }
-                        return;
+                let mods = e.keystroke.modifiers;
+                if key == "escape" {
+                    cx.stop_propagation();
+                    answer(request, HostKeyDecision::Reject, window, cx);
+                } else if !(mods.control || mods.alt || mods.platform) {
+                    let focused = focuses.iter().position(|f| f.is_focused(window)).unwrap_or(0);
+                    if let Some(next) = focus_step(focused, focuses.len(), key, mods.shift) {
+                        window.focus(&focuses[next], cx);
+                        cx.stop_propagation();
                     }
-                };
-                cx.stop_propagation();
-                answer(request, decision, window, cx);
+                }
             },
         ))
     }
@@ -456,9 +453,14 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustOnce), "Trust & connect had the focus");
         let mut rx = prompter.host_key(changed(2));
         cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::Reject), "Cancel connection had the focus");
+        let mut rx = prompter.host_key(changed(4));
+        cx.run_until_parked();
         cx.simulate_keystrokes("left space");
         cx.run_until_parked();
-        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustAlways), "Cancel connection had the focus");
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustAlways), "Left reaches Replace");
         // The ends do not wrap with the arrows; Tab goes round.
         let mut rx = prompter.host_key(unknown(3));
         cx.run_until_parked();
