@@ -106,3 +106,29 @@ compare side by side with the Dart app.
   dividers, shortcut column, red "Delete".
 - Hover and arrow-key highlight strength against Dart.
 - A light theme: the menu card is light, with a visible border.
+
+## Task 14: host-key dialog on the shared dialog frame
+
+**Built from** Dart `b9040a3`: `lib/widgets/host_key_dialog.dart`.
+
+- The dialog is the shared card now, 520 px wide: header "Verify host identity" (shield icon,
+  accent tint) or "Host key has changed" (crossed shield, red tint), then the sentence and the
+  fingerprint boxes, then the buttons in the footer.
+- First contact: "Cancel", "Connect once" (both plain) and "Trust & connect" (accent, focused).
+- Changed key: "Replace key & connect" (red) and "Cancel connection" (accent, focused).
+- Left and Right move between the buttons and stop at the ends; Tab goes round; Enter and Space
+  press the focused button; Escape rejects. A click outside does nothing.
+
+**Differs because**
+
+- The host name in the sentence is bold in the title colour but not in a monospace font: gpui's
+  inline highlight cannot change the font family (unchanged from before this task).
+- The fingerprint cannot be selected with the mouse (Dart: `SelectableText`); the copy button is
+  the way to take it (unchanged).
+- The old coloured card border (orange for a new key, red for a changed one) is gone, as in Dart.
+
+**To check**
+
+- A first connection to a new host and a host whose key changed (edit `known_hosts` in a test
+  profile): header icon and tint, button colours, which button has the focus border.
+- The fingerprint box: struck-through old key, red border around the new one on a changed key.

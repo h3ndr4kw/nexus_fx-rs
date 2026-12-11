@@ -10,9 +10,9 @@
 use std::collections::VecDeque;
 
 use gpui::{
-    AnyView, App, AppContext, BoxShadow, ClipboardItem, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, point, prelude::FluentBuilder,
-    px, relative, svg,
+    AnyView, App, AppContext, ClipboardItem, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, prelude::FluentBuilder, px,
+    relative, svg,
 };
 use nexus_core::known_hosts::{HostKeyDecision, HostKeyPrompt, HostKeyStatus, Prompter};
 use tokio::sync::{mpsc, oneshot};
@@ -21,9 +21,7 @@ use crate::assets::IconName;
 use crate::shell::root::Root;
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::Theme;
-use crate::theme::palette::Rgba8;
-use crate::widgets::dialog::swallow_mouse_down;
-use crate::widgets::field::{ButtonKind, dialog_button};
+use crate::widgets::app_dialog::{AppButtonKind, AppDialogSpec, app_button, app_dialog, dialog_layer};
 
 /// What `UiPrompter` sends to the UI thread.
 pub enum PromptEvent {
@@ -212,10 +210,14 @@ impl HostKeyQueue {
     }
 }
 
-/// The dialog view for `prompt` and the handle to focus.
+/// The dialog view for `prompt` and the handle to focus: the `autofocus`
+/// button.
 pub fn new_dialog(prompt: HostKeyPrompt, cx: &mut App) -> (AnyView, FocusHandle) {
-    let focus = cx.focus_handle();
-    let view = cx.new(|_| HostKeyDialog { prompt, focus: focus.clone() });
+    let status = prompt.status;
+    let focuses: Vec<FocusHandle> = buttons(status).iter().map(|_| cx.focus_handle().tab_stop(true)).collect();
+    let default = buttons(status).iter().position(|&(_, d)| d == default_decision(status)).unwrap_or(0);
+    let focus = focuses[default].clone();
+    let view = cx.new(|_| HostKeyDialog { prompt, focuses });
     (view.into(), focus)
 }
 
@@ -225,28 +227,49 @@ fn answer(request: u64, decision: HostKeyDecision, window: &mut Window, cx: &mut
     }
 }
 
-/// Dart's button styles: the autofocus button filled, Replace an error text
-/// button, Cancel a text-colour text button, Connect once outlined.
-fn button_kind(status: HostKeyStatus, decision: HostKeyDecision) -> ButtonKind {
+/// The dialog header: a changed key is presented as a possible attack.
+pub fn header(status: HostKeyStatus) -> AppDialogSpec {
+    let changed = status == HostKeyStatus::Changed;
+    AppDialogSpec {
+        title: if changed { "Host key has changed" } else { "Verify host identity" }.into(),
+        icon: if changed { IconName::GppBadOutlined } else { IconName::VerifiedUserOutlined },
+        danger: changed,
+        width: 520.0,
+    }
+}
+
+/// Dart's buttons: the autofocus button is primary, Replace is danger, the
+/// rest are plain.
+fn button_kind(status: HostKeyStatus, decision: HostKeyDecision) -> AppButtonKind {
     match (status == HostKeyStatus::Changed, decision) {
-        (_, d) if d == default_decision(status) => ButtonKind::Primary,
-        (true, _) => ButtonKind::DangerText,
-        (false, HostKeyDecision::TrustOnce) => ButtonKind::Outlined,
-        (false, _) => ButtonKind::PlainText,
+        (_, d) if d == default_decision(status) => AppButtonKind::Primary,
+        (true, _) => AppButtonKind::Danger,
+        (false, _) => AppButtonKind::Plain,
+    }
+}
+
+/// The button the focus moves to from `from` for `key` (`shift` with Tab
+/// goes back). The arrows stop at the ends, Tab goes round.
+fn focus_step(from: usize, count: usize, key: &str, shift: bool) -> Option<usize> {
+    match (key, shift) {
+        ("left", _) => Some(from.saturating_sub(1)),
+        ("right", _) => Some((from + 1).min(count - 1)),
+        ("tab", false) => Some((from + 1) % count),
+        ("tab", true) => Some((from + count - 1) % count),
+        _ => None,
     }
 }
 
 struct HostKeyDialog {
     prompt: HostKeyPrompt,
-    focus: FocusHandle,
+    /// One per button, in the order of [`buttons`].
+    focuses: Vec<FocusHandle>,
 }
 
 impl Render for HostKeyDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
         let status = self.prompt.status;
-        let changed = status == HostKeyStatus::Changed;
-        let tone = if changed { p.error } else { p.warning };
         let request = self.prompt.request;
         let text = dialog_text(&self.prompt);
 
@@ -257,115 +280,93 @@ impl Render for HostKeyDialog {
             gpui::HighlightStyle { color: Some(p.title.hsla()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let rich = StyledText::new(sentence).with_highlights([(start..start + text.target.len(), target_style)]);
 
-        let actions = buttons(status).iter().enumerate().map(|(i, &(label, decision))| {
-            dialog_button(("host-key-button", i), button_kind(status, decision), label, move |window, cx| {
-                answer(request, decision, window, cx)
+        let actions = buttons(status)
+            .iter()
+            .enumerate()
+            .map(|(i, &(label, decision))| {
+                app_button(("host-key-button", i), label, move |window, cx| answer(request, decision, window, cx))
+                    .kind(button_kind(status, decision))
+                    .focus(&self.focuses[i])
+                    .into_any_element()
             })
-        });
+            .collect();
 
-        div().size_full().flex().items_center().justify_center().child(swallow_mouse_down(
-            div()
-                .id("host-key-dialog")
-                .track_focus(&self.focus)
-                .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                    let decision = match e.keystroke.key.as_str() {
-                        "escape" => HostKeyDecision::Reject,
-                        "enter" => default_decision(status),
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    answer(request, decision, window, cx);
-                })
-                .w(px(520.0))
-                .flex()
-                .flex_col()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(tone.with_alpha(0.6).hsla())
-                .bg(p.surface.hsla())
-                .shadow(vec![BoxShadow {
-                    color: Rgba8 { r: 0, g: 0, b: 0, a: 0x4D }.hsla(),
-                    offset: point(px(0.0), px(6.0)),
-                    blur_radius: px(12.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .pt(px(18.0))
-                        .px(px(20.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            svg()
-                                .path(if changed { IconName::GppBadOutlined } else { IconName::VerifiedUserOutlined }.path())
-                                .size(px(20.0))
-                                .text_color(tone.hsla()),
-                        )
-                        .child(
-                            div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.title.hsla()).child(text.title),
-                        ),
-                )
-                .child(
-                    div()
-                        .pt(px(12.0))
-                        .px(px(20.0))
-                        .pb(px(8.0))
-                        .flex()
-                        .flex_col()
-                        .child(div().text_size(px(13.0)).line_height(relative(1.45)).text_color(p.text.hsla()).child(rich))
-                        .child(div().h(px(14.0)))
-                        .children(text.boxes.into_iter().enumerate().map(|(i, b)| {
-                            let border = if b.accent { p.error.with_alpha(0.5) } else { p.input_border };
-                            let fingerprint: SharedString = b.fingerprint.into();
-                            let copy = fingerprint.clone();
-                            div()
-                                .when(i > 0, |d| d.mt(px(8.0)))
-                                .pl(px(12.0))
-                                .pr(px(4.0))
-                                .py(px(8.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(border.hsla())
-                                .bg(p.background.hsla())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(3.0))
-                                        .child(div().text_size(px(11.0)).text_color(p.text.hsla()).child(b.label))
-                                        .child(
-                                            div()
-                                                .font_family("Consolas")
-                                                .text_size(px(12.5))
-                                                .text_color(if b.muted { p.text } else { p.title }.hsla())
-                                                .when(b.muted, |d| d.line_through())
-                                                .child(fingerprint),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(("host-key-copy", i))
-                                        .size(px(32.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(p.text.with_alpha(0.08).hsla()))
-                                        .tooltip(dart_tooltip("Copy fingerprint"))
-                                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string())))
-                                        .child(svg().path(IconName::CopyRounded.path()).size(px(16.0)).text_color(p.text.hsla())),
-                                )
-                        })),
-                )
-                .child(div().pt(px(4.0)).px(px(20.0)).pb(px(16.0)).flex().flex_row().justify_end().gap(px(8.0)).children(actions)),
+        let content = div()
+            .flex()
+            .flex_col()
+            .child(div().text_size(px(13.0)).line_height(relative(1.45)).text_color(p.text.hsla()).child(rich))
+            .child(div().h(px(14.0)))
+            .children(text.boxes.into_iter().enumerate().map(|(i, b)| {
+                let border = if b.accent { p.error.with_alpha(0.5) } else { p.input_border };
+                let fingerprint: SharedString = b.fingerprint.into();
+                let copy = fingerprint.clone();
+                div()
+                    .when(i > 0, |d| d.mt(px(8.0)))
+                    .pl(px(12.0))
+                    .pr(px(4.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(border.hsla())
+                    .bg(p.background.hsla())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(div().text_size(px(11.0)).text_color(p.text.hsla()).child(b.label))
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(12.5))
+                                    .text_color(if b.muted { p.text } else { p.title }.hsla())
+                                    .when(b.muted, |d| d.line_through())
+                                    .child(fingerprint),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("host-key-copy", i))
+                            .size(px(32.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.text.with_alpha(0.08).hsla()))
+                            .tooltip(dart_tooltip("Copy fingerprint"))
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string())))
+                            .child(svg().path(IconName::CopyRounded.path()).size(px(16.0)).text_color(p.text.hsla())),
+                    )
+            }));
+
+        let focuses = self.focuses.clone();
+        dialog_layer(app_dialog(header(status), content, actions, None, cx).on_key_down(
+            move |e: &KeyDownEvent, window, cx| {
+                let key = e.keystroke.key.as_str();
+                let decision = match key {
+                    "escape" => HostKeyDecision::Reject,
+                    // Reached only when no button has the focus: a focused
+                    // button takes Enter itself.
+                    "enter" => default_decision(status),
+                    _ => {
+                        let focused = focuses.iter().position(|f| f.is_focused(window)).unwrap_or(0);
+                        if let Some(next) = focus_step(focused, focuses.len(), key, e.keystroke.modifiers.shift) {
+                            window.focus(&focuses[next], cx);
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                };
+                cx.stop_propagation();
+                answer(request, decision, window, cx);
+            },
         ))
     }
 }
@@ -431,8 +432,52 @@ mod tests {
     #[test]
     fn button_kinds_follow_the_dart_styles() {
         let kinds = |s| buttons(s).iter().map(|&(_, d)| button_kind(s, d)).collect::<Vec<_>>();
-        assert_eq!(kinds(HostKeyStatus::Unknown), [ButtonKind::PlainText, ButtonKind::Outlined, ButtonKind::Primary]);
-        assert_eq!(kinds(HostKeyStatus::Changed), [ButtonKind::DangerText, ButtonKind::Primary]);
+        assert_eq!(kinds(HostKeyStatus::Unknown), [AppButtonKind::Plain, AppButtonKind::Plain, AppButtonKind::Primary]);
+        assert_eq!(kinds(HostKeyStatus::Changed), [AppButtonKind::Danger, AppButtonKind::Primary]);
+    }
+
+    #[test]
+    fn titles_and_icons_follow_the_key_status() {
+        let first = header(HostKeyStatus::Unknown);
+        assert_eq!((first.title.as_ref(), first.icon, first.danger, first.width), ("Verify host identity", IconName::VerifiedUserOutlined, false, 520.0));
+        let changed = header(HostKeyStatus::Changed);
+        assert_eq!((changed.title.as_ref(), changed.icon, changed.danger, changed.width), ("Host key has changed", IconName::GppBadOutlined, true, 520.0));
+    }
+
+    #[gpui::test]
+    fn the_initial_focus_is_trust_for_a_new_key_and_cancel_for_a_changed_one(cx: &mut TestAppContext) {
+        let (root, prompter, cx) = root_window(cx);
+        // One step left of the focused button, then Enter: that tells where
+        // the focus started.
+        let mut rx = prompter.host_key(unknown(1));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left enter");
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustOnce), "Trust & connect had the focus");
+        let mut rx = prompter.host_key(changed(2));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left space");
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustAlways), "Cancel connection had the focus");
+        // The ends do not wrap with the arrows; Tab goes round.
+        let mut rx = prompter.host_key(unknown(3));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right right tab enter");
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::Reject), "Tab from the last button reaches Cancel");
+        assert_eq!(modals(&root, cx), 0);
+    }
+
+    #[gpui::test]
+    fn the_buttons_answer_when_clicked(cx: &mut TestAppContext) {
+        let (root, prompter, cx) = root_window(cx);
+        let mut rx = prompter.host_key(unknown(1));
+        cx.run_until_parked();
+        let once = cx.debug_bounds("host-key-button-1").expect("Connect once").center();
+        cx.simulate_click(once, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(HostKeyDecision::TrustOnce));
+        assert_eq!(modals(&root, cx), 0);
     }
 
     #[test]

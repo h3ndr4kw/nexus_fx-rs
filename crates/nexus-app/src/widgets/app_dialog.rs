@@ -216,6 +216,11 @@ pub fn app_button(
 }
 
 impl AppButton {
+    pub fn kind(mut self, kind: AppButtonKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     pub fn primary(mut self) -> Self {
         self.kind = AppButtonKind::Primary;
         self
