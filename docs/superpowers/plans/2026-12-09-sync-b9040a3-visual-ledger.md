@@ -456,3 +456,38 @@ compare side by side with the Dart app.
 - Apply dimmed with both fields empty, lit once a change would happen.
 - The toast after Apply, and the list behind it showing the new user names.
 
+## Task 24: Properties: web-link rows, name check, shared buttons
+
+**Built from** Dart `b9040a3`: `lib/widgets/session_properties_dialog.dart` (`_buildWebLinkRows`,
+`_validateAndSave`, `_buildActionButtons`, the card), `lib/theme/app_theme.dart` (`_buttonShape`);
+test `test/widgets/session_properties_web_links_test.dart`.
+
+- Where "Web URL:" was (Connection page, with "Enable Web" ticked) there is now one row per web
+  link: the label "Web Links:" on the first row only (110 px), a 140 px name field (hint
+  "Name"), 6 px, the URL field filling the rest, and a remove button (close icon, 16 px, in a
+  32 px round hover area, tooltip "Remove link"). 6 px under each row.
+- The URL hint of the first row is "https://127.0.0.1:9200 (127.0.0.1 = the server itself;
+  empty = https://<Host>)"; the other rows have it without the "empty = ..." part. When the
+  first row is removed, the row that takes its place gets the first row's hint.
+- Under the rows, in line with the fields: "Add link" (plus icon 14 px, 12 px medium text, both
+  in the accent colour, 40 px high, 6 px corners). The new row is named "Web" when it is the
+  only one, else "Link N".
+- All rows can be removed; then only "Add link" is left.
+- OK and Connect refuse a session name that another session in the same folder has, with
+  `"<name>" already exists in this folder.` in the red strip under the title. A web link that is
+  not an address is reported first.
+- The dialog card has 10 px corners (the Sessions dialog keeps 8).
+- OK (accent), Connect and Cancel are the shared dialog buttons, each as wide as the column.
+
+**Differs because**
+
+- Nothing known.
+
+**To check**
+
+- The row heights and the size of the remove button's hover circle against Dart.
+- "Add link": its height, the gap between icon and text, and its hover tint.
+- The three buttons in the right column against Dart (height, corners, the accent OK).
+- The 10 px corners of the card, also where the title bar meets them.
+- Long hints are cut off inside the URL field, not wrapped.
+

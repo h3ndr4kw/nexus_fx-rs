@@ -232,6 +232,8 @@ pub struct DraggableDialog {
     on_close: Option<CloseCallback>,
     min: Size<f32>,
     max: Size<f32>,
+    /// The card's corner radius.
+    radius: f32,
     /// From the centred position.
     offset: Point<f32>,
     /// Pointer and offset when the title bar drag started.
@@ -263,6 +265,7 @@ impl DraggableDialog {
             on_close: None,
             min: size(700.0, 500.0),
             max: size(950.0, 650.0),
+            radius: 8.0,
             offset: point(0.0, 0.0),
             drag: None,
             header_focus,
@@ -270,6 +273,18 @@ impl DraggableDialog {
             last_dialog: size(0.0, 0.0),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The card's corner radius: 8 unless the dialog draws its own card
+    /// in Dart (session Properties: 10).
+    pub fn corner_radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn radius(&self) -> f32 {
+        self.radius
     }
 
     /// Icon before the title, in `color` (default: the primary colour).
@@ -445,7 +460,7 @@ impl Render for DraggableDialog {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(8.0))
+            .rounded(px(self.radius))
             .bg(p.surface.hsla())
             .border_1()
             .border_color(p.input_border.hsla())

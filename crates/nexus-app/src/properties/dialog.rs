@@ -19,12 +19,15 @@ use nexus_core::sessions::model::{
 
 use crate::assets::IconName;
 use crate::properties::form::{
-    Category, PropertiesForm, auth_label, jump_mode_label, mac_choices, mac_label, protocol_label, tunnel_mode_label,
+    Category, PropertiesForm, WebLinkRow, auth_label, jump_mode_label, mac_choices, mac_label, protocol_label,
+    tunnel_mode_label,
 };
 use crate::shell::root::Root;
+use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::Theme;
 use crate::theme::palette::AppPalette;
+use crate::widgets::app_dialog::app_button;
 use crate::widgets::dialog::{DraggableDialog, ModalOptions, close_modal, open_modal_with};
 use crate::widgets::field::{TextField, checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
@@ -41,13 +44,39 @@ fn lock(sessions: &Arc<Mutex<SessionManager>>) -> MutexGuard<'_, SessionManager>
     sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The name and URL fields of one web link row (`_webLinkRows`).
+pub struct WebLinkInputs {
+    pub name: Entity<InputState>,
+    pub url: Entity<InputState>,
+}
+
+/// The URL field's hint: only the first row may be left empty.
+fn web_url_hint(index: usize) -> &'static str {
+    if index == 0 {
+        "https://127.0.0.1:9200 (127.0.0.1 = the server itself; empty = https://<Host>)"
+    } else {
+        "https://127.0.0.1:9200 (127.0.0.1 = the server itself)"
+    }
+}
+
+impl WebLinkInputs {
+    fn new(row: &WebLinkRow, index: usize, window: &mut Window, cx: &mut App) -> Self {
+        let (name, url) = (row.name.clone(), row.url.clone());
+        WebLinkInputs {
+            name: cx.new(|cx| InputState::new(window, cx).default_value(name).placeholder("Name")),
+            url: cx.new(|cx| InputState::new(window, cx).default_value(url).placeholder(web_url_hint(index))),
+        }
+    }
+}
+
 /// One text state per Dart `TextEditingController`.
 pub struct Inputs {
     pub name: Entity<InputState>,
     pub host: Entity<InputState>,
     pub port: Entity<InputState>,
     pub fallback_host: Entity<InputState>,
-    pub web_url: Entity<InputState>,
+    /// One per web link row, in the order on screen.
+    pub web_links: Vec<WebLinkInputs>,
     pub custom_ssh_options: Entity<InputState>,
     pub description: Entity<TextareaState>,
     pub reconnect_interval: Entity<InputState>,
@@ -82,7 +111,6 @@ impl Inputs {
         let host = line(&f.host, Some("192.168.1.100 or domain"), false);
         let port = line(&f.port, None, false);
         let fallback_host = line(&f.fallback_host, Some("Optional secondary IP/host"), false);
-        let web_url = line(f.web_links.first().map_or("", |r| r.url.as_str()), Some("Optional, defaults to https://<Host>"), false);
         let custom_ssh_options = line(
             &f.custom_ssh_options,
             Some("e.g. -o MACs=hmac-sha1 -o KexAlgorithms=+diffie-hellman-group1-sha1"),
@@ -101,6 +129,7 @@ impl Inputs {
         let jump_password = line(&f.custom_jump_password, None, true);
         let font_size = line(&f.custom_font_size, Some("Leave empty for default (14)"), false);
         let scrollback = line(&f.scrollback_lines, Some(&DEFAULT_SCROLLBACK_LINES.to_string()), false);
+        let web_links = f.web_links.iter().enumerate().map(|(i, row)| WebLinkInputs::new(row, i, window, cx)).collect();
         let (description, script) = (f.description.clone(), f.login_script.clone());
         let description = cx.new(|cx| TextareaState::new(window, cx).rows(2).default_value(description));
         let login_script = cx.new(|cx| {
@@ -114,7 +143,7 @@ impl Inputs {
             host,
             port,
             fallback_host,
-            web_url,
+            web_links,
             custom_ssh_options,
             description,
             reconnect_interval,
@@ -141,11 +170,8 @@ impl Inputs {
         f.host = v(&self.host);
         f.port = v(&self.port);
         f.fallback_host = v(&self.fallback_host);
-        // The single input edits the first link; the other rows are untouched.
-        if f.web_links.is_empty() {
-            f.add_web_link();
-        }
-        f.web_links[0].url = v(&self.web_url);
+        // One form row per row on screen, in order.
+        f.web_links = self.web_links.iter().map(|row| WebLinkRow { name: v(&row.name), url: v(&row.url) }).collect();
         f.custom_ssh_options = v(&self.custom_ssh_options);
         f.description = self.description.read(cx).value().to_string();
         f.reconnect_interval_sec = v(&self.reconnect_interval);
@@ -297,6 +323,8 @@ impl PropertiesDialog {
                 .icon(IconName::SettingsEthernet, None)
                 .min_size(700.0, 520.0)
                 .max_size(840.0, 640.0)
+                // Dart draws this dialog's card itself, with rounder corners.
+                .corner_radius(10.0)
         });
         let focus = dialog.read(cx).focus_handle();
         let options = ModalOptions { dismiss_on_barrier: false, ..Default::default() };
@@ -353,6 +381,34 @@ impl PropertiesDialog {
         let name = name.to_string();
         self.inputs.name.update(cx, |state, cx| state.set_value(name, window, cx));
         self.save(false, window, cx);
+    }
+
+    /// Dart "Add link": a row named `Web`, or `Link N` after the first. The
+    /// other rows keep their fields, with whatever is typed in them.
+    fn add_web_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inputs.read_into(&mut self.form, cx);
+        self.form.add_web_link();
+        let index = self.form.web_links.len() - 1;
+        let row = WebLinkInputs::new(&self.form.web_links[index], index, window, cx);
+        self.inputs.web_links.push(row);
+        cx.notify();
+    }
+
+    /// A row's remove button. The rows below move up, and the one that is
+    /// first now takes the first row's hint.
+    fn remove_web_link(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.inputs.web_links.len() {
+            return;
+        }
+        self.inputs.read_into(&mut self.form, cx);
+        self.form.remove_web_link(index);
+        self.inputs.web_links.remove(index);
+        if index == 0
+            && let Some(first) = self.inputs.web_links.first()
+        {
+            first.url.update(cx, |state, cx| state.set_placeholder(web_url_hint(0), window, cx));
+        }
+        cx.notify();
     }
 
     fn set_check(&mut self, apply: fn(&mut PropertiesForm, bool), value: bool, cx: &mut Context<Self>) {
@@ -533,6 +589,68 @@ impl PropertiesDialog {
             .into_any_element()
     }
 
+    /// `_buildWebLinkRows`: one row per link (name, URL, remove), then
+    /// "Add link".
+    fn web_link_rows(&self, cx: &mut Context<Self>) -> Div {
+        let p = cx.global::<Theme>().palette();
+        let (text, primary) = (p.text, p.primary);
+        let mut col = div().flex().flex_col();
+        for (i, row) in self.inputs.web_links.iter().enumerate() {
+            // `IconButton`, compact: 32 px around a 16 px icon.
+            let remove = div()
+                .id(SharedString::from(format!("web-link-remove-{i}")))
+                .debug_selector(move || format!("web-link-remove-{i}"))
+                .size(px(32.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(move |s| s.bg(text.with_alpha(0.08).hsla()))
+                .tooltip(dart_tooltip("Remove link"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.remove_web_link(i, window, cx)))
+                .child(svg().path(IconName::Close.path()).size(px(16.0)).text_color(text.hsla()));
+            col = col.child(
+                div()
+                    .pb(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(label(if i == 0 { "Web Links:" } else { "" }, LABEL_WIDTH, p))
+                    .child(div().w(px(140.0)).flex_shrink_0().child(input(&row.name)))
+                    .child(div().ml(px(6.0)).flex_1().min_w_0().child(input(&row.url)))
+                    .child(remove),
+            );
+        }
+        // `TextButton.icon`: 40 px high, 12 px before the icon, 16 after the
+        // label, the theme's 6 px corners.
+        let add = div()
+            .id("web-link-add")
+            .debug_selector(|| "web-link-add".to_string())
+            .ml(px(LABEL_WIDTH))
+            .h(px(40.0))
+            .pl(px(12.0))
+            .pr(px(16.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(primary.with_alpha(0.08).hsla()))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_web_link(window, cx)))
+            .child(svg().path(IconName::Add.path()).size(px(14.0)).flex_shrink_0().text_color(primary.hsla()))
+            .child(
+                div()
+                    .ml(px(8.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(primary.hsla())
+                    .child("Add link"),
+            );
+        col.child(div().flex().flex_row().child(add))
+    }
+
     /// `_buildConnectionTab`.
     fn connection_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.global::<Theme>().palette();
@@ -563,7 +681,7 @@ impl PropertiesDialog {
                 .child(field_row("Fallback Host:", &i.fallback_host, None, LABEL_WIDTH, p))
                 .child(gap(6.0))
                 .child(web)
-                .when(f.web_enabled, |c| c.child(field_row("Web URL:", &i.web_url, None, LABEL_WIDTH, p)))
+                .when(f.web_enabled, |c| c.child(self.web_link_rows(cx)))
                 .child(gap(10.0))
                 .child(dropdown_row("MAC Algorithm:", d.mac.clone(), LABEL_WIDTH, p))
                 .child(gap(10.0))
@@ -716,27 +834,12 @@ impl PropertiesDialog {
         div().flex().flex_col().child(section("Session Logging", p)).child(tile).into_any_element()
     }
 
-    /// `_buildActionButtons`: OK (filled accent), Connect (accent outline),
-    /// Cancel (subtle outline); 34 px high, radius 4, 12 px text.
+    /// `_buildActionButtons`: three `AppDialogButton`s filling the column,
+    /// OK as the primary one.
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.global::<Theme>().palette();
-        let button = |id: &'static str, text: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(|| id.to_string())
-                .h(px(34.0))
-                .w_full()
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .child(text)
-        };
-        let (primary, text, border) = (p.primary, p.text, p.input_border);
+        let ok = cx.entity();
+        let connect = ok.clone();
         div()
             .w(px(115.0))
             .flex_shrink_0()
@@ -747,30 +850,19 @@ impl PropertiesDialog {
             .gap(px(8.0))
             .bg(p.surface_secondary().hsla())
             .child(
-                button("properties-ok", "OK")
-                    .bg(primary.hsla())
-                    .text_color(gpui::white())
-                    .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(false, window, cx))),
+                app_button("properties-ok", "OK", move |window, cx| ok.update(cx, |d, cx| d.save(false, window, cx)))
+                    .primary()
+                    .expand(),
             )
-            // Dart's accent-outline Connect: saves, then the Sessions dialog
-            // connects (`result.connectNow`).
+            // Connect saves, then the Sessions dialog connects
+            // (`result.connectNow`).
             .child(
-                button("properties-connect", "Connect")
-                    .border_1()
-                    .border_color(primary.hsla())
-                    .text_color(primary.hsla())
-                    .hover(move |s| s.bg(primary.with_alpha(0.08).hsla()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(true, window, cx))),
+                app_button("properties-connect", "Connect", move |window, cx| {
+                    connect.update(cx, |d, cx| d.save(true, window, cx));
+                })
+                .expand(),
             )
-            .child(
-                button("properties-cancel", "Cancel")
-                    .border_1()
-                    .border_color(border.hsla())
-                    .text_color(text.hsla())
-                    .hover(move |s| s.bg(text.with_alpha(0.08).hsla()))
-                    .on_click(|_: &ClickEvent, window, cx| close_modal(window, cx)),
-            )
+            .child(app_button("properties-cancel", "Cancel", close_modal).expand())
             .into_any_element()
     }
 }
@@ -825,8 +917,9 @@ impl Render for PropertiesDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::root::test_support::{modal_count, root_window};
+    use crate::shell::root::test_support::{modal_count, root_window, top_modal};
     use gpui::{TestAppContext, VisualTestContext};
+    use nexus_core::sessions::model::WebLink;
     use std::cell::RefCell;
 
     type Saved = Rc<RefCell<Vec<(String, bool)>>>;
@@ -860,6 +953,211 @@ mod tests {
     fn set(state: &Entity<InputState>, text: &str, cx: &mut VisualTestContext) {
         let text = text.to_string();
         cx.update(|window, cx| state.update(cx, |s, cx| s.set_value(text, window, cx)));
+    }
+
+    fn links(rows: &[(&str, &str)]) -> Vec<WebLink> {
+        rows.iter().map(|(name, url)| WebLink { name: name.to_string(), url: url.to_string() }).collect()
+    }
+
+    fn texts(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter().map(|(name, url)| (name.to_string(), url.to_string())).collect()
+    }
+
+    /// The Dart test's session `s1`, web enabled, with `rows` as its links,
+    /// in the Properties dialog.
+    fn open_web(
+        root: &Entity<Root>,
+        rows: &[(&str, &str)],
+        cx: &mut VisualTestContext,
+    ) -> (Arc<Mutex<SessionManager>>, Entity<PropertiesDialog>) {
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let mut p = SessionProfile::new("s1".into(), "APP08".into(), chrono::Local::now().naive_local());
+        p.protocol = SessionProtocol::Ssh;
+        p.host = "10.42.51.101".into();
+        p.web_enabled = true;
+        p.web_links = links(rows);
+        lock(&sessions).create_session(p).unwrap();
+        let (sessions, dialog, _) = open(root, Some("s1".into()), None, cx);
+        (sessions, dialog)
+    }
+
+    /// The name and URL of every row on screen.
+    fn row_texts(dialog: &Entity<PropertiesDialog>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+        dialog.read_with(cx, |d, cx| {
+            d.inputs
+                .web_links
+                .iter()
+                .map(|r| (r.name.read(cx).value().to_string(), r.url.read(cx).value().to_string()))
+                .collect()
+        })
+    }
+
+    fn saved_links(sessions: &Arc<Mutex<SessionManager>>) -> Vec<WebLink> {
+        lock(sessions).session("s1").expect("the session").web_links.clone()
+    }
+
+    fn press(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn press_ok(dialog: &Entity<PropertiesDialog>, cx: &mut VisualTestContext) {
+        dialog.update_in(cx, |d, window, cx| d.save(false, window, cx));
+        cx.run_until_parked();
+    }
+
+    // session_properties_web_links_test.dart: 'existing links load as rows
+    // and save back in order'
+    #[gpui::test]
+    fn existing_links_load_as_rows_and_save_back_in_order(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let both = [("Elasticsearch", "https://127.0.0.1:9200"), ("Kibana", "http://127.0.0.1:5601")];
+        let (sessions, dialog) = open_web(&root, &both, cx);
+        assert_eq!(row_texts(&dialog, cx), texts(&both));
+        press_ok(&dialog, cx);
+        assert_eq!(modal_count(&root, cx), 0);
+        assert_eq!(saved_links(&sessions), links(&both));
+    }
+
+    // 'Add link appends a row; remove deletes it'
+    #[gpui::test]
+    fn add_link_appends_a_row_and_remove_deletes_it(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (sessions, dialog) = open_web(&root, &[("Elasticsearch", "https://127.0.0.1:9200")], cx);
+        press("web-link-add", cx);
+        assert_eq!(row_texts(&dialog, cx)[1], ("Link 2".to_string(), String::new()));
+        let url = dialog.read_with(cx, |d, _| d.inputs.web_links[1].url.clone());
+        set(&url, " http://127.0.0.1:5601 ", cx);
+        cx.run_until_parked();
+
+        press("web-link-remove-0", cx);
+        assert_eq!(row_texts(&dialog, cx), texts(&[("Link 2", " http://127.0.0.1:5601 ")]));
+        press_ok(&dialog, cx);
+        assert_eq!(saved_links(&sessions), links(&[("Link 2", "http://127.0.0.1:5601")]));
+    }
+
+    // 'a session without links starts with one Web row'
+    #[gpui::test]
+    fn a_session_without_links_starts_with_one_web_row(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[], cx);
+        assert_eq!(row_texts(&dialog, cx), texts(&[("Web", "")]));
+        assert!(cx.debug_bounds("web-link-remove-0").is_some(), "the row is on screen");
+    }
+
+    // 'blank URL rows are dropped and a blank name becomes Web'
+    #[gpui::test]
+    fn blank_url_rows_are_dropped_and_a_blank_name_becomes_web(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (sessions, dialog) = open_web(&root, &[("Elasticsearch", "https://127.0.0.1:9200")], cx);
+        press("web-link-add", cx);
+        let name = dialog.read_with(cx, |d, _| d.inputs.web_links[0].name.clone());
+        set(&name, "  ", cx);
+        press_ok(&dialog, cx);
+        assert_eq!(saved_links(&sessions), links(&[("Web", "https://127.0.0.1:9200")]));
+    }
+
+    // 'an invalid URL blocks saving with its link name'
+    #[gpui::test]
+    fn an_invalid_url_blocks_saving_with_its_link_name(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (sessions, dialog) = open_web(&root, &[("Kibana", "http://")], cx);
+        press_ok(&dialog, cx);
+        assert_eq!(modal_count(&root, cx), 1, "still open");
+        assert_eq!(
+            dialog.read_with(cx, |d, _| d.error.clone()).as_deref(),
+            Some("Web link \"Kibana\" is not a valid address.")
+        );
+        assert_eq!(saved_links(&sessions), links(&[("Kibana", "http://")]), "nothing was saved");
+    }
+
+    #[gpui::test]
+    fn adding_and_removing_rows_keeps_the_other_rows_text(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[("A", "a.example"), ("B", "b.example"), ("C", "c.example")], cx);
+        // Typed, and not saved yet.
+        let (b_name, c_url) =
+            dialog.read_with(cx, |d, _| (d.inputs.web_links[1].name.clone(), d.inputs.web_links[2].url.clone()));
+        set(&b_name, "B2", cx);
+        set(&c_url, "c2.example", cx);
+
+        dialog.update_in(cx, |d, window, cx| d.add_web_link(window, cx));
+        assert_eq!(
+            row_texts(&dialog, cx),
+            texts(&[("A", "a.example"), ("B2", "b.example"), ("C", "c2.example"), ("Link 4", "")])
+        );
+        dialog.update_in(cx, |d, window, cx| d.remove_web_link(0, window, cx));
+        assert_eq!(row_texts(&dialog, cx), texts(&[("B2", "b.example"), ("C", "c2.example"), ("Link 4", "")]));
+        // The same fields, not new ones: a cursor in one of them stays there.
+        assert_eq!(dialog.read_with(cx, |d, _| d.inputs.web_links[0].name.clone()), b_name);
+        // Only the first row may be left empty, and its hint says so.
+        let hints: Vec<String> = dialog.read_with(cx, |d, cx| {
+            d.inputs.web_links.iter().map(|r| r.url.read(cx).presentation().placeholder().to_string()).collect()
+        });
+        assert_eq!(hints, [web_url_hint(0), web_url_hint(1), web_url_hint(1)]);
+        assert!(web_url_hint(0).ends_with("empty = https://<Host>)") && !web_url_hint(1).contains("empty"));
+
+        dialog.update_in(cx, |d, window, cx| d.remove_web_link(9, window, cx));
+        assert_eq!(row_texts(&dialog, cx).len(), 3, "an index past the end is ignored");
+        assert_eq!(dialog.read_with(cx, |d, _| d.form.web_links.len()), 3, "the form follows the rows");
+    }
+
+    #[gpui::test]
+    fn the_first_added_row_is_web_and_the_next_link_2(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (sessions, dialog) = open_web(&root, &[("Only", "only.example")], cx);
+        press("web-link-remove-0", cx);
+        assert!(row_texts(&dialog, cx).is_empty());
+        assert!(cx.debug_bounds("web-link-remove-0").is_none());
+        press("web-link-add", cx);
+        press("web-link-add", cx);
+        assert_eq!(row_texts(&dialog, cx), texts(&[("Web", ""), ("Link 2", "")]));
+        press_ok(&dialog, cx);
+        assert!(saved_links(&sessions).is_empty(), "rows without a URL are not links");
+    }
+
+    /// Review Focus 4, on screen.
+    #[gpui::test]
+    fn a_taken_name_keeps_the_dialog_open_with_darts_message(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (sessions, dialog, saved) = open(&root, None, None, cx);
+        let before = lock(&sessions).sessions().len();
+        let (name, host) = dialog.read_with(cx, |d, _| (d.inputs.name.clone(), d.inputs.host.clone()));
+        // LOCAL is the seeded session at the root.
+        set(&name, "local", cx);
+        set(&host, "10.0.0.9", cx);
+        press_ok(&dialog, cx);
+        assert_eq!(modal_count(&root, cx), 1, "still open");
+        assert_eq!(
+            dialog.read_with(cx, |d, _| d.error.clone()).as_deref(),
+            Some("\"local\" already exists in this folder.")
+        );
+        assert!(saved.borrow().is_empty());
+        assert_eq!(lock(&sessions).sessions().len(), before);
+
+        set(&name, "local2", cx);
+        press_ok(&dialog, cx);
+        assert_eq!(modal_count(&root, cx), 0);
+        assert_eq!(saved.borrow().len(), 1);
+    }
+
+    // The card and `_buildActionButtons`.
+    #[gpui::test]
+    fn the_card_has_darts_corners_and_the_shared_buttons(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, _dialog, saved) = open(&root, None, None, cx);
+        let frame = top_modal::<DraggableDialog>(&root, cx).expect("the frame");
+        assert_eq!(frame.read_with(cx, |d, _| d.radius()), 10.0);
+        // `AppDialogButton(expand: true)`: each fills the 115 px column
+        // inside its 10 px padding.
+        for selector in ["properties-ok", "properties-connect", "properties-cancel"] {
+            let width = f32::from(cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}")).size.width);
+            assert_eq!(width, 95.0, "{selector}");
+        }
+        press("properties-cancel", cx);
+        assert_eq!(modal_count(&root, cx), 0);
+        assert!(saved.borrow().is_empty());
     }
 
     #[gpui::test]

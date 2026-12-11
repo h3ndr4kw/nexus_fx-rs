@@ -216,7 +216,6 @@ impl PropertiesForm {
     }
 
     /// Dart's remove button on a link row; an index past the end is ignored.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the row list UI of Task 24 calls it; remove this attribute there"))]
     pub fn remove_web_link(&mut self, index: usize) {
         if index < self.web_links.len() {
             self.web_links.remove(index);
@@ -251,7 +250,7 @@ impl PropertiesForm {
     }
 
     /// Dart `_validateAndSave`. The first error's category is the tab to show.
-    pub fn validate(&self, _m: &SessionManager) -> Result<SessionProfile, Vec<FieldError>> {
+    pub fn validate(&self, m: &SessionManager) -> Result<SessionProfile, Vec<FieldError>> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err(error(Category::Connection, "name", "Session name cannot be empty."));
@@ -301,6 +300,11 @@ impl PropertiesForm {
 
         let now = Local::now();
         let id = self.id.clone().unwrap_or_else(|| new_session_id(now.timestamp_micros()));
+        // After the web links, as in Dart: once sessions are kept as files
+        // the name has to be a file name that is free in the folder.
+        if let Some(problem) = m.name_problem(name, self.parent_id.as_deref(), false, Some(&id)) {
+            return Err(error(Category::Connection, "name", &problem));
+        }
         let mut p = SessionProfile::new(id, name.to_owned(), now.naive_local());
         p.parent_id = self.parent_id.clone();
         p.protocol = self.protocol;
@@ -672,6 +676,64 @@ mod tests {
         );
         f.web_links = vec![row("Web", "")];
         assert!(f.validate(&m).unwrap().web_links.is_empty());
+    }
+
+    /// A manager on the sessions folder: names are file names there.
+    fn folder_setup() -> (tempfile::TempDir, SessionManager) {
+        let dir = tempfile::tempdir().unwrap();
+        let m = SessionManager::open_storage(dir.path().join("sessions"), dir.path().join("sessions.json"));
+        assert!(m.uses_folder());
+        (dir, m)
+    }
+
+    /// Review Focus 4.
+    #[test]
+    fn a_session_name_taken_in_the_folder_is_refused_with_darts_message() {
+        let (_d, mut m) = folder_setup();
+        let folder = m.create_folder(None, "F", "").unwrap();
+        let mut inside = ssh("a", "web01", "10.0.0.1");
+        inside.parent_id = Some(folder.id.clone());
+        m.create_session(inside).unwrap();
+        m.create_session(ssh("b", "db01", "10.0.0.2")).unwrap();
+
+        let mut f = valid_form();
+        f.parent_id = Some(folder.id.clone());
+        f.name = " WEB01 ".into();
+        let e = only_error(&f, &m);
+        assert_eq!((e.category, e.message.as_str()), (Category::Connection, "\"WEB01\" already exists in this folder."));
+        // The same name in another folder is free.
+        f.name = "db01".into();
+        assert!(f.validate(&m).is_ok());
+        f.parent_id = None;
+        assert_eq!(only_error(&f, &m).message, "\"db01\" already exists in this folder.");
+        // A name that cannot be a file name is refused too.
+        f.name = "a/b".into();
+        assert_eq!(only_error(&f, &m).category, Category::Connection);
+    }
+
+    #[test]
+    fn the_sessions_own_name_is_accepted() {
+        let (_d, mut m) = folder_setup();
+        m.create_session(ssh("a", "web01", "10.0.0.1")).unwrap();
+        let mut f = PropertiesForm::from_profile(m.session("a").unwrap());
+        assert!(f.validate(&m).is_ok());
+        // Its own name in another case is a rename, not a clash.
+        f.name = "WEB01".into();
+        assert!(f.validate(&m).is_ok());
+    }
+
+    // `_validateAndSave`: the web links are checked before the name.
+    #[test]
+    fn the_web_link_check_comes_before_the_name_check() {
+        let (_d, mut m) = folder_setup();
+        m.create_session(ssh("a", "web01", "10.0.0.1")).unwrap();
+        let mut f = valid_form();
+        f.name = "web01".into();
+        f.web_enabled = true;
+        f.web_links = vec![row("Panel", "https://")];
+        assert_eq!(only_error(&f, &m).message, "Web link \"Panel\" is not a valid address.");
+        f.web_links[0].url = "panel.example".into();
+        assert_eq!(only_error(&f, &m).message, "\"web01\" already exists in this folder.");
     }
 
     #[test]
