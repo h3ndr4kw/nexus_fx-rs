@@ -215,6 +215,15 @@ Sumber: `screens/main_screen.dart` (`_quitNow`).
 Keluar (tombol tutup maupun Ctrl+Q setelah konfirmasi): jendela hilang dulu, log sesi
 di-flush paling lama 1 detik, lalu proses berakhir.
 
+### 5.7 Susulan `5be9145`: huruf dan scroll terminal (ditambahkan 2026-12-11)
+
+Sesudah dokumen ini ditulis, Dart maju sampai `eec7d17`. Yang masuk lingkup sekarang hanya
+empat kunci settings untuk terminal, dengan nama, urutan tulis, dan batas seperti Dart:
+`nexus_terminal_font_weight` (100–900, bawaan 400), `nexus_terminal_font_weight_bold`
+(100–900, bawaan 700), `nexus_terminal_cell_width` (0,8–1,5, bawaan 1),
+`nexus_terminal_scroll_speed` (0,25–4, bawaan 1). Kecepatan scroll hanya berlaku saat layar
+alternatif dipakai (program layar penuh), seperti Dart. Selebihnya dicatat di bagian 8.
+
 ## 6. Perubahan aplikasi (`nexus-app`)
 
 ### 6.1 Tema, dialog, tombol, menu
@@ -355,6 +364,14 @@ Dart dicatat di buku besar visual sebagai "to check" untuk pemilik proyek.
 - **Tahap 3:** semua perubahan Notebook (gambar, sisip gambar, markdown).
 - **Tahap 4:** semua perubahan File Explorer; "tampilkan log di File Explorer"; menu konteks
   dan tema dialog File Explorer.
+- **Dari `b9040a3`..`eec7d17` (dicek 2026-12-11):**
+  - Tahap 2: `ui_zoom` dan `interface_font` (sekarang hanya dipertahankan saat menyimpan),
+    kontrol layar Settings untuk zoom, tebal huruf, tinggi baris, lebar sel, kecepatan scroll,
+    dan font antarmuka.
+  - Tahap 2/3: perbaikan Broadcast (`4b709a3`): menunggu tab yang masih konek, "All nodes" dan
+    "None".
+  - Tahap 4: terminal CLI di File Explorer, geser pembatas pane, buka folder di pane lain,
+    folder awal shell lokal.
 - **Perlu dicek di aplikasi Rust:** perbaikan bunyi bel Windows pada shortcut Alt (`f1d6908`)
   khusus runner Flutter; periksa apakah aplikasi gpui berbunyi pada Alt+huruf.
 
