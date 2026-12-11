@@ -236,7 +236,13 @@ impl Inner {
 /// Lets the terminal drain its queued output to the log tap (bounded), shuts
 /// it down and flushes and closes the log (bounded).
 async fn finish(session: Arc<Session>) {
-    let _ = tokio::time::timeout(FINISH_WAIT, session.terminal.text(TextScope::Screen)).await;
+    finish_within(session, FINISH_WAIT, FINISH_WAIT).await;
+}
+
+/// [`finish`] with its two waits given: at most `drain` for the terminal's
+/// queued output, then at most `close` for the log.
+async fn finish_within(session: Arc<Session>, drain: std::time::Duration, close: std::time::Duration) {
+    let _ = tokio::time::timeout(drain, session.terminal.text(TextScope::Screen)).await;
     session.terminal.shutdown();
     let logger = {
         let mut log = lock(&session.log);
@@ -244,8 +250,16 @@ async fn finish(session: Arc<Session>) {
         log.current.clone()
     };
     if let Some(logger) = logger {
-        let _ = tokio::time::timeout(FINISH_WAIT, logger.close()).await;
+        let _ = tokio::time::timeout(close, logger.close()).await;
     }
+}
+
+/// How `limit` is shared at exit: most of it for the terminal's queued
+/// output, the rest kept for closing the log, so a terminal that is still
+/// busy can never use up the time the log needs to reach the disk.
+fn exit_waits(limit: std::time::Duration) -> (std::time::Duration, std::time::Duration) {
+    let drain = limit.mul_f32(0.6);
+    (drain, limit.saturating_sub(drain))
 }
 
 /// Reports a failing log of session `id` to the subscribers.
@@ -572,10 +586,11 @@ impl Workspace {
     /// tasks still running, which the caller may cut short by exiting.
     pub async fn close_all_and_flush_within(&self, limit: std::time::Duration) {
         let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
+        let (drain, close) = exit_waits(limit);
         let tasks: Vec<_> = ids
             .into_iter()
             .filter_map(|id| self.inner.detach(id))
-            .map(|session| self.inner.runtime.spawn(finish(session)))
+            .map(|session| self.inner.runtime.spawn(finish_within(session, drain, close)))
             .collect();
         // The timer needs the workspace's runtime; the caller may be on any executor.
         let _ = self

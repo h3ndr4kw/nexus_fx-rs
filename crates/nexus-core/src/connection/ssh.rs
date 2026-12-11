@@ -1037,9 +1037,9 @@ async fn session_loop(
         }
     };
     if end.is_connection_lost() && !user_closed {
+        // The app's own line (Dart `writeLocal`): on the screen, not in the log.
         io.terminal
-            .feed(format!("\r\n\x1b[31mConnection to {host} port {port}: {}\x1b[0m\r\n", end.reason).into_bytes())
-            .await;
+            .feed_local(format!("\r\n\x1b[31mConnection to {host} port {port}: {}\x1b[0m\r\n", end.reason).into_bytes());
     }
     // Stop reading and drop the channel first, so the session task never
     // waits on a receiver nobody drains while it handles the disconnect.

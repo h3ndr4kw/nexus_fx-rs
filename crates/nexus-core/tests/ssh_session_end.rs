@@ -159,6 +159,27 @@ async fn a_lost_connection_says_so_in_the_terminal() {
     wait_for(&s, &format!("Connection to 127.0.0.1 port {}: {}", relay.port, end.reason)).await;
 }
 
+/// Dart writes the line with `writeLocal`: it is the app's own text, so it
+/// is on the screen and not in the session log (the log sees what the
+/// output taps see).
+#[tokio::test]
+async fn the_lost_connection_line_is_not_logged() {
+    let server = server().await;
+    let relay = support::Relay::to(server.port).await;
+    let mut s = connect(relay.port, "secret");
+    assert_eq!(next(&mut s).await, ConnectionStatus::Connecting);
+    assert!(matches!(next(&mut s).await, ConnectionStatus::Connected { .. }));
+    wait_for(&s, "READY").await;
+    let logged = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = logged.clone();
+    s.term.add_output_tap(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+    relay.cut();
+    ended(&mut s).await;
+    wait_for(&s, &format!("Connection to 127.0.0.1 port {}", relay.port)).await;
+    let logged = String::from_utf8_lossy(&logged.lock().unwrap()).into_owned();
+    assert!(!logged.contains("Connection to 127.0.0.1"), "the line reached the log: {logged:?}");
+}
+
 #[tokio::test]
 async fn closing_the_session_prints_no_lost_connection_line() {
     let server = server().await;
