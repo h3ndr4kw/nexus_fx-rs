@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use model::{
-    AppTheme, DEFAULT_TAB_WIDTH, STATUS_BAR_FONT_SIZE_DEFAULT, STATUS_BAR_FONT_SIZE_MAX, STATUS_BAR_FONT_SIZE_MIN,
-    TAB_WIDTH_CHOICES, Settings, TabStyle, TerminalFontFamily, TerminalThemeMode};
+    AppTheme, DEFAULT_INTERFACE_FONT, DEFAULT_TAB_WIDTH, STATUS_BAR_FONT_SIZE_DEFAULT, STATUS_BAR_FONT_SIZE_MAX,
+    STATUS_BAR_FONT_SIZE_MIN, TAB_WIDTH_CHOICES, Settings, TabStyle, TerminalFontFamily, TerminalThemeMode,
+    clean_interface_font,
+};
 pub use yaml::{parse_settings, render_settings};
 
 #[derive(Debug, thiserror::Error)]

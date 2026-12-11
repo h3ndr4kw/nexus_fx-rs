@@ -157,6 +157,21 @@ pub const STATUS_BAR_FONT_SIZE_DEFAULT: f64 = 11.5;
 pub const STATUS_BAR_FONT_SIZE_MIN: f64 = 10.0;
 pub const STATUS_BAR_FONT_SIZE_MAX: f64 = 18.0;
 
+/// `interface_font` when the user picked none (Dart `defaultInterfaceFont`).
+pub const DEFAULT_INTERFACE_FONT: &str = "Courier";
+/// The range of `ui_zoom`.
+pub const UI_ZOOM_MIN: f64 = 0.5;
+pub const UI_ZOOM_MAX: f64 = 2.0;
+
+/// Dart `setInterfaceFont`: the name as it is stored. Quotes and
+/// backslashes go, because Dart writes the name between quotes as it is; an
+/// empty name is the default.
+pub fn clean_interface_font(typed: &str) -> String {
+    let name: String = typed.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
+    let name = name.trim();
+    if name.is_empty() { DEFAULT_INTERFACE_FONT.to_string() } else { name.to_string() }
+}
+
 pub const ZOOM_MIN: f64 = 0.6;
 pub const ZOOM_MAX: f64 = 2.0;
 
@@ -219,6 +234,12 @@ pub struct Settings {
     pub nexus_terminal_cell_width: f64,
     /// Multiplier on wheel movement while a program owns the screen, 0.25 to 4.
     pub nexus_terminal_scroll_speed: f64,
+    /// Scale of the whole interface, 0.5 to 2. Read and written so the file
+    /// keeps Dart's lines; the interface does not use it yet.
+    pub ui_zoom: f64,
+    /// The font of the interface outside the terminals: an installed font's
+    /// name. `Courier` is the default.
+    pub interface_font: String,
     pub nexus_terminal_theme_mode: TerminalThemeMode,
     pub notebook_heading_font: String,
     pub notebook_heading_size: f64,
@@ -288,6 +309,8 @@ impl std::fmt::Debug for Settings {
             .field("nexus_terminal_font_weight_bold", &self.nexus_terminal_font_weight_bold)
             .field("nexus_terminal_cell_width", &self.nexus_terminal_cell_width)
             .field("nexus_terminal_scroll_speed", &self.nexus_terminal_scroll_speed)
+            .field("ui_zoom", &self.ui_zoom)
+            .field("interface_font", &self.interface_font)
             .field("nexus_terminal_theme_mode", &self.nexus_terminal_theme_mode)
             .field("notebook_heading_font", &self.notebook_heading_font)
             .field("notebook_heading_size", &self.notebook_heading_size)
@@ -359,6 +382,8 @@ impl Default for Settings {
             nexus_terminal_font_weight_bold: 700,
             nexus_terminal_cell_width: 1.0,
             nexus_terminal_scroll_speed: 1.0,
+            ui_zoom: 1.0,
+            interface_font: s(DEFAULT_INTERFACE_FONT),
             nexus_terminal_theme_mode: TerminalThemeMode::FollowAppTheme,
             notebook_heading_font: s("segoeUi"),
             notebook_heading_size: 20.0,
@@ -399,6 +424,8 @@ impl Settings {
         self.nexus_terminal_font_weight_bold = self.nexus_terminal_font_weight_bold.clamp(100, 900);
         c(&mut self.nexus_terminal_cell_width, 0.8, 1.5);
         c(&mut self.nexus_terminal_scroll_speed, 0.25, 4.0);
+        c(&mut self.ui_zoom, UI_ZOOM_MIN, UI_ZOOM_MAX);
+        self.interface_font = clean_interface_font(&self.interface_font);
         c(&mut self.notebook_heading_size, 8.0, 48.0);
         c(&mut self.notebook_text_size, 8.0, 36.0);
         c(&mut self.notebook_text_line_height, 1.0, 2.5);

@@ -57,6 +57,8 @@ const KNOWN_KEYS: &[&str] = &[
     "nexus_terminal_font_weight_bold",
     "nexus_terminal_cell_width",
     "nexus_terminal_scroll_speed",
+    "ui_zoom",
+    "interface_font",
     "nexus_terminal_theme_mode",
     "notebook_heading_font",
     "notebook_heading_size",
@@ -285,6 +287,11 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     }
     num_into(m, "nexus_terminal_cell_width", 0.8, 1.5, &mut s.nexus_terminal_cell_width);
     num_into(m, "nexus_terminal_scroll_speed", 0.25, 4.0, &mut s.nexus_terminal_scroll_speed);
+    num_into(m, "ui_zoom", UI_ZOOM_MIN, UI_ZOOM_MAX, &mut s.ui_zoom);
+    // Dart: any non-empty text, trimmed.
+    if let Some(font) = text(m, "interface_font").filter(|f| !f.trim().is_empty()) {
+        s.interface_font = clean_interface_font(&font);
+    }
 
     choice_into(m, "notebook_heading_font", &NOTEBOOK_FONT, &mut s.notebook_heading_font);
     num_into(m, "notebook_heading_size", 8.0, 48.0, &mut s.notebook_heading_size);
@@ -459,6 +466,8 @@ pub fn render_settings(s: &Settings) -> String {
     line!("nexus_terminal_font_weight_bold: {}", s.nexus_terminal_font_weight_bold);
     line!("nexus_terminal_cell_width: {:?}", s.nexus_terminal_cell_width);
     line!("nexus_terminal_scroll_speed: {:?}", s.nexus_terminal_scroll_speed);
+    line!("ui_zoom: {:?}", s.ui_zoom);
+    line!("interface_font: {}", dq(&s.interface_font));
     line!("nexus_terminal_theme_mode: {}", dq(s.nexus_terminal_theme_mode.dart_name()));
     line!("notebook_heading_font: {}", dq(&s.notebook_heading_font));
     line!("notebook_heading_size: {:?}", s.notebook_heading_size);
@@ -546,7 +555,8 @@ mod tests {
             out.contains(
                 "nexus_terminal_line_height: 1.25\nnexus_terminal_font_weight: 500\n\
                  nexus_terminal_font_weight_bold: 800\nnexus_terminal_cell_width: 1.2\n\
-                 nexus_terminal_scroll_speed: 1.5\nnexus_terminal_theme_mode:"
+                 nexus_terminal_scroll_speed: 1.5\nui_zoom: 1.0\ninterface_font: \"Courier\"\n\
+                 nexus_terminal_theme_mode:"
             ),
             "{out}"
         );
@@ -556,17 +566,63 @@ mod tests {
     }
 
     #[test]
-    fn zoom_and_interface_font_are_kept_but_not_ours_yet() {
-        // Dart writes them between the scroll speed and the theme mode; they
-        // are for a later stage, so they only have to survive a save.
+    fn zoom_and_interface_font_are_read_and_written_where_dart_writes_them() {
+        // Dart writes them between the scroll speed and the theme mode.
         let text = DEFAULT.replace(
-            "nexus_terminal_theme_mode:",
-            "ui_zoom: 1.3\ninterface_font: \"Segoe UI\"\nnexus_terminal_theme_mode:",
+            "ui_zoom: 1.0\ninterface_font: \"Courier\"\n",
+            "ui_zoom: 1.3\ninterface_font: \"Segoe UI\"\n",
         );
+        assert_ne!(text, DEFAULT);
         let s = parse_settings(&text).unwrap();
-        assert_eq!(s.unknown_blocks, vec!["ui_zoom: 1.3\n", "interface_font: \"Segoe UI\"\n"]);
-        assert!(render_settings(&s).ends_with("ui_zoom: 1.3\ninterface_font: \"Segoe UI\"\n"));
-        assert!(!DEFAULT.contains("ui_zoom") && !DEFAULT.contains("interface_font"));
+        assert_eq!((s.ui_zoom, s.interface_font.as_str()), (1.3, "Segoe UI"));
+        assert!(s.unknown_blocks.is_empty(), "{:?}", s.unknown_blocks);
+        let out = render_settings(&s);
+        assert!(
+            out.contains(
+                "nexus_terminal_scroll_speed: 1.0\nui_zoom: 1.3\ninterface_font: \"Segoe UI\"\n\
+                 nexus_terminal_theme_mode:"
+            ),
+            "{out}"
+        );
+        // A file Dart wrote comes back line for line.
+        assert_eq!(out, text);
+    }
+
+    #[test]
+    fn the_defaults_carry_zoom_and_interface_font() {
+        let d = Settings::default();
+        assert_eq!((d.ui_zoom, d.interface_font.as_str()), (1.0, "Courier"));
+        assert_eq!(DEFAULT_INTERFACE_FONT, "Courier");
+        assert!(render_settings(&d).contains("ui_zoom: 1.0\ninterface_font: \"Courier\"\n"));
+        // A file from before the two keys existed gets the defaults.
+        let s = parse_settings("app_theme: \"nord\"\n").unwrap();
+        assert_eq!((s.ui_zoom, s.interface_font.as_str()), (1.0, "Courier"));
+    }
+
+    #[test]
+    fn a_zoom_out_of_range_and_an_empty_font_fall_back() {
+        for (text, want) in [("3.0", 1.0), ("0.4", 1.0), ("0.5", 0.5), ("2.0", 2.0), ("abc", 1.0)] {
+            assert_eq!(parse_settings(&format!("ui_zoom: {text}\n")).unwrap().ui_zoom, want, "{text}");
+        }
+        assert_eq!(parse_settings("interface_font: \"   \"\n").unwrap().interface_font, "Courier");
+        assert_eq!(parse_settings("interface_font: \"  Consolas \"\n").unwrap().interface_font, "Consolas");
+        // What a change leaves in the store is clamped and cleaned as well.
+        let mut s = Settings { ui_zoom: 9.0, interface_font: " \"Fira\\Code\" ".into(), ..Default::default() };
+        s.clamp();
+        assert_eq!((s.ui_zoom, s.interface_font.as_str()), (2.0, "FiraCode"));
+        let mut s = Settings { ui_zoom: f64::NAN, interface_font: "  ".into(), ..Default::default() };
+        s.clamp();
+        assert_eq!((s.ui_zoom, s.interface_font.as_str()), (0.5, "Courier"));
+    }
+
+    // `setInterfaceFont`
+    #[test]
+    fn the_interface_font_is_cleaned_as_dart_does() {
+        assert_eq!(clean_interface_font("  Segoe UI  "), "Segoe UI");
+        assert_eq!(clean_interface_font("\"Fira\\Code\""), "FiraCode");
+        assert_eq!(clean_interface_font(""), "Courier");
+        assert_eq!(clean_interface_font("\"\""), "Courier");
+        assert_eq!(clean_interface_font("Courier"), "Courier");
     }
 
     #[test]
