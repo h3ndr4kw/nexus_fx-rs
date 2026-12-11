@@ -36,12 +36,6 @@ pub fn tab_width(setting: i64, strip_width: f32, tabs: usize, left_pad: f32) -> 
     Some((room / tabs as f32).max(MIN_TAB_WIDTH).min(setting))
 }
 
-/// The width to give a tab's element so that it takes `width` with its
-/// margins, as Dart's `SizedBox` around the tab does.
-pub fn box_width(width: f32, look: &TabLook) -> f32 {
-    width - look.margin[1] - look.margin[3]
-}
-
 /// One side of a tab's border: colour and width.
 pub type Side = Option<(Rgba8, f32)>;
 
@@ -336,14 +330,6 @@ mod tests {
         assert_eq!(tab_width(0, 1200.0, 3, 0.0), None);
         assert_eq!(tab_width(-5, 1200.0, 3, 0.0), None);
         assert_eq!(tab_width(200, 1200.0, 0, 0.0), None);
-    }
-
-    #[test]
-    fn a_fixed_tab_box_leaves_out_its_margins() {
-        // Dart's SizedBox is around the margin; a gpui width is inside it.
-        assert_eq!(box_width(200.0, &look(TabStyle::Pill, false, false)), 196.0);
-        assert_eq!(box_width(200.0, &look(TabStyle::Attached, false, true)), 198.0);
-        assert_eq!(box_width(200.0, &look(TabStyle::Classic, true, false)), 200.0);
     }
 
     #[test]

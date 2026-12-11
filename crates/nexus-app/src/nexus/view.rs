@@ -20,7 +20,7 @@ use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::assets::IconName;
 use crate::nexus::tab_strip::{
-    DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, box_width, close_all_look, list_pad_left, status_dot_color, tab_metrics,
+    DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, close_all_look, list_pad_left, status_dot_color, tab_metrics,
     tab_width,
 };
 use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
@@ -461,11 +461,23 @@ impl NexusView {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close_tab(session, cx)))
             .child(svg().path(IconName::Close.path()).size(px(look.close_icon_size)).text_color(look.close_color.hsla()));
         let [mt, mr, mb, ml] = look.margin;
-        let mut el = div()
+        // The tab's slot: its whole place in the strip, margins included
+        // (Dart's `MouseRegion` and `SizedBox` are around the margin too).
+        // Hover and clicks belong to the slot, so a look whose margins
+        // change under the pointer cannot lose its own hover.
+        let slot = div()
             .debug_selector(move || selector)
             .id(("nexus-tab", session.0))
             .flex_shrink_0()
-            .when_some(width, |d, w| d.w(px(box_width(w, &look))))
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .when_some(width, |d, w| d.w(px(w)));
+        let mut el = div()
+            .id(("nexus-tab-box", session.0))
+            .flex_1()
+            .min_w_0()
             .mt(px(mt))
             .mr(px(mr))
             .mb(px(mb))
@@ -481,7 +493,7 @@ impl NexusView {
             .rounded_br(px(look.radius_bottom))
             .when_some(look.background, |d, c| d.bg(c.hsla()));
         el = apply_border(el, style, &look.border);
-        el.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+        slot.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             let next = if *hovered {
                 Some(session)
             } else if this.hovered == Some(session) {
@@ -500,6 +512,7 @@ impl NexusView {
             this.tab_menu(session, e, window, cx);
         }))
         .child(
+            el.child(
             div()
                 .size(px(DOT_SIZE))
                 .mr(px(DOT_GAP))
@@ -519,7 +532,8 @@ impl NexusView {
                 .when(width.is_none(), |d| d.whitespace_nowrap())
                 .child(tab.title.clone()),
         )
-        .child(close)
+        .child(close),
+        )
         .into_any_element()
     }
 
@@ -935,16 +949,42 @@ mod tests {
             view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
         }
         cx.run_until_parked();
-        // The default style is pill: a 2 px margin on each side inside the 200.
         let (first, last) = (tab_bounds(0, cx), tab_bounds(2, cx));
-        assert_eq!(f32::from(first.size.width), 196.0);
+        assert_eq!(f32::from(first.size.width), 200.0);
         assert_eq!(f32::from(last.left() - first.left()), 400.0);
         let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
-        assert_eq!(plus.left(), last.right() + px(2.0));
+        assert_eq!(plus.left(), last.right());
         assert_eq!(f32::from(plus.size.width), 36.0);
         // The close button sits at the right edge of a fixed-width tab.
         let close = cx.debug_bounds("nexus-tab-close-2").expect("the close button");
         assert!(close.right() > last.right() - px(16.0));
+        cleanup(&root, cx);
+    }
+
+    // 'in a real strip a hovered attached tab keeps every tab where it was':
+    // the hover area is the tab's whole slot, so the pill a hovered attached
+    // tab turns into (2 px lower, 2 px shorter) cannot slip from under the
+    // pointer and flicker.
+    #[gpui::test]
+    fn a_hovered_attached_tab_keeps_its_hover_area(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_tab_style = TabStyle::Attached).ok();
+        let first = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let before = tab_bounds(0, cx);
+        assert_eq!(f32::from(before.size.height), 36.0, "the slot is the strip's height");
+        assert_eq!(f32::from(before.size.width), 200.0);
+        // The top edge of the inactive tab: inside the idle tab, above the pill.
+        let at = gpui::point(before.center().x, before.top() + px(6.5));
+        for _ in 0..3 {
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |v, _| v.hovered), Some(first), "the hover holds");
+        }
+        assert_eq!(tab_bounds(0, cx), before);
         cleanup(&root, cx);
     }
 
@@ -965,9 +1005,9 @@ mod tests {
         let expected = tab_width(1500, f32::from(strip.size.width), 3, 4.0).unwrap();
         assert!(expected < 1500.0 && expected > 110.0, "{expected}");
         let (first, last) = (tab_bounds(0, cx), tab_bounds(2, cx));
-        assert!((f32::from(first.size.width) - (expected - 4.0)).abs() < 0.01, "{:?} vs {expected}", first.size.width);
+        assert!((f32::from(first.size.width) - expected).abs() < 0.01, "{:?} vs {expected}", first.size.width);
         let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
-        assert!((f32::from(plus.left() - last.right()) - 2.0).abs() < 0.01);
+        assert!(f32::from(plus.left() - last.right()).abs() < 0.01);
         assert!(plus.right() <= strip.right(), "+ stays inside the strip");
         // Auto: a tab is as wide as its label.
         nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_tab_width = 0).ok();
