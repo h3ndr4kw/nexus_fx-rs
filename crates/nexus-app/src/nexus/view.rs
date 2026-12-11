@@ -364,6 +364,7 @@ impl NexusView {
             icon: Some(icon.file_path()),
             shortcut: None,
             enabled,
+            danger: false,
             on_click,
         };
         let mut items = vec![

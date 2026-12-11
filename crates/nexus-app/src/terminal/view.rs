@@ -659,6 +659,7 @@ impl TerminalView {
             icon: Some(icon.file_path()),
             shortcut,
             enabled: true,
+            danger: false,
             on_click,
         };
         type CopyCallback = Rc<dyn Fn(&mut Window, &mut App)>;

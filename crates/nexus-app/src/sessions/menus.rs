@@ -1,7 +1,7 @@
 //! The Sessions dialog's menus: the three right-click menus and the toolbar
 //! `New` button (`sessions_screen.dart` `_showFolderContextMenu`,
 //! `_showSessionContextMenu`, `_showEmptyAreaContextMenu`, `_buildToolbar`,
-//! commit 313ba7f).
+//! commit b9040a3).
 
 use crate::assets::IconName;
 use crate::theme::palette::Rgba8;
@@ -25,6 +25,7 @@ pub enum MenuEntryKind {
     Cut,
     Copy,
     Paste,
+    ChangeCredentials,
     RenameProperties,
     Properties,
     Delete,
@@ -36,7 +37,8 @@ pub enum MenuEntryKind {
 }
 
 impl MenuEntryKind {
-    /// The Dart label, shortcut hint included.
+    /// The Dart label of a right-click menu row; the shortcut has its own
+    /// column ([`MenuEntryKind::shortcut`]).
     pub fn label(self) -> &'static str {
         match self {
             MenuEntryKind::OpenFolder => "Open Folder",
@@ -44,37 +46,60 @@ impl MenuEntryKind {
             MenuEntryKind::NewSubfolder => "New Subfolder",
             MenuEntryKind::Connect => "Connect",
             MenuEntryKind::OpenInFileExplorer => "Open in File Explorer",
-            MenuEntryKind::Duplicate => "Duplicate (Ctrl+D)",
-            MenuEntryKind::Cut => "Cut (Ctrl+X)",
-            MenuEntryKind::Copy => "Copy (Ctrl+C)",
-            MenuEntryKind::Paste => "Paste (Ctrl+V)",
+            MenuEntryKind::Duplicate => "Duplicate",
+            MenuEntryKind::Cut => "Cut",
+            MenuEntryKind::Copy => "Copy",
+            MenuEntryKind::Paste => "Paste",
+            MenuEntryKind::ChangeCredentials => "Change Credentials...",
             MenuEntryKind::RenameProperties => "Rename / Properties",
-            MenuEntryKind::Properties => "Properties (Alt+Enter)",
+            MenuEntryKind::Properties => "Properties",
             MenuEntryKind::Delete => "Delete",
-            MenuEntryKind::NewSession => "New Session (Ctrl+N)",
-            MenuEntryKind::NewFolder => "New Folder (Ctrl+Shift+N)",
+            MenuEntryKind::NewSession => "New Session",
+            MenuEntryKind::NewFolder => "New Folder",
             MenuEntryKind::ImportOpenSsh => "Import from OpenSSH config...",
             MenuEntryKind::ImportPutty => "Import from PuTTY...",
             MenuEntryKind::Divider => "---",
         }
     }
 
-    pub fn icon(self) -> Option<IconName> {
+    /// The shortcut shown right-aligned in a right-click menu.
+    pub fn shortcut(self) -> Option<&'static str> {
         Some(match self {
-            MenuEntryKind::OpenFolder => IconName::FolderOpen,
-            MenuEntryKind::NewSessionHere | MenuEntryKind::NewSession => IconName::Add,
-            MenuEntryKind::NewSubfolder | MenuEntryKind::NewFolder => IconName::CreateNewFolderOutlined,
-            MenuEntryKind::Connect => IconName::PlayArrow,
-            MenuEntryKind::OpenInFileExplorer => IconName::FolderShared,
-            MenuEntryKind::Duplicate => IconName::FileCopyOutlined,
-            MenuEntryKind::Cut => IconName::ContentCut,
-            MenuEntryKind::Copy => IconName::CopyOutlined,
-            MenuEntryKind::Paste => IconName::PasteOutlined,
-            MenuEntryKind::RenameProperties => IconName::Edit,
-            MenuEntryKind::Properties => IconName::Tune,
-            MenuEntryKind::Delete => IconName::DeleteOutline,
+            MenuEntryKind::OpenFolder | MenuEntryKind::Connect => "Enter",
+            MenuEntryKind::Duplicate => "Ctrl+D",
+            MenuEntryKind::Cut => "Ctrl+X",
+            MenuEntryKind::Copy => "Ctrl+C",
+            MenuEntryKind::Paste => "Ctrl+V",
+            MenuEntryKind::RenameProperties | MenuEntryKind::Properties => "Alt+Enter",
+            MenuEntryKind::Delete => "Del",
+            MenuEntryKind::NewSession => "Ctrl+N",
+            MenuEntryKind::NewFolder => "Ctrl+Shift+N",
+            _ => return None,
+        })
+    }
+
+    /// Destructive: drawn in the error colour (`labelColor: statusError`).
+    pub fn is_danger(self) -> bool {
+        self == MenuEntryKind::Delete
+    }
+
+    /// The label in the toolbar `New` menu, a Material menu that keeps the
+    /// shortcut in the text.
+    pub fn toolbar_label(self) -> &'static str {
+        match self {
+            MenuEntryKind::NewSession => "New Session (Ctrl+N)",
+            MenuEntryKind::NewFolder => "New Folder (Ctrl+Shift+N)",
+            other => other.label(),
+        }
+    }
+
+    /// The icon in the toolbar `New` menu; right-click menus have none.
+    pub fn toolbar_icon(self) -> Option<IconName> {
+        Some(match self {
+            MenuEntryKind::NewSession => IconName::Add,
+            MenuEntryKind::NewFolder => IconName::CreateNewFolderOutlined,
             MenuEntryKind::ImportOpenSsh | MenuEntryKind::ImportPutty => IconName::DownloadOutlined,
-            MenuEntryKind::Divider => return None,
+            _ => return None,
         })
     }
 }
@@ -87,8 +112,22 @@ pub const FOLDER_YELLOW: Rgba8 = Rgba8::hex(0xFFCA28);
 pub fn menu_for(target: MenuTarget, has_clipboard: bool) -> Vec<MenuEntryKind> {
     use MenuEntryKind::*;
     match target {
-        MenuTarget::Folder => vec![OpenFolder, NewSessionHere, NewSubfolder, Divider, Cut, Copy, Divider, RenameProperties, Delete],
-        MenuTarget::Session => vec![Connect, OpenInFileExplorer, Duplicate, Divider, Cut, Copy, Divider, Properties, Delete],
+        MenuTarget::Folder => vec![
+            OpenFolder,
+            NewSessionHere,
+            NewSubfolder,
+            Divider,
+            Cut,
+            Copy,
+            Divider,
+            ChangeCredentials,
+            RenameProperties,
+            Divider,
+            Delete,
+        ],
+        MenuTarget::Session => {
+            vec![Connect, OpenInFileExplorer, Duplicate, Divider, Cut, Copy, Divider, Properties, Divider, Delete]
+        }
         MenuTarget::Empty => {
             let mut items = vec![NewSession, NewFolder];
             if has_clipboard {
@@ -120,6 +159,8 @@ pub fn is_wired(kind: MenuEntryKind) -> bool {
         OpenInFileExplorer => false,
         // Session import (OpenSSH config, PuTTY) is outside Stage 1B.
         ImportOpenSsh | ImportPutty => false,
+        // The Change Credentials dialog comes with Task 23.
+        ChangeCredentials => false,
         _ => true,
     }
 }
@@ -148,42 +189,82 @@ mod tests {
         items.iter().map(|k| k.label()).collect()
     }
 
+    /// Label and shortcut of each row; a divider is `("---", None)`.
+    fn rows(items: &[MenuEntryKind]) -> Vec<(&'static str, Option<&'static str>)> {
+        items.iter().map(|k| (k.label(), k.shortcut())).collect()
+    }
+
+    #[test]
+    fn delete_is_a_danger_item() {
+        for target in [MenuTarget::Folder, MenuTarget::Session, MenuTarget::Empty] {
+            for kind in menu_for(target, true) {
+                assert_eq!(kind.is_danger(), kind == MenuEntryKind::Delete, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn change_credentials_is_hidden_until_it_is_wired() {
+        assert!(menu_for(MenuTarget::Folder, false).contains(&MenuEntryKind::ChangeCredentials));
+        assert!(!is_wired(MenuEntryKind::ChangeCredentials));
+        assert!(!wired_only(menu_for(MenuTarget::Folder, false)).contains(&MenuEntryKind::ChangeCredentials));
+    }
+
+    #[test]
+    fn the_toolbar_new_menu_keeps_the_shortcut_in_the_label_and_its_icons() {
+        // `_buildToolbar`'s PopupMenuButton, not a palette menu.
+        let items = new_menu();
+        let labels: Vec<_> = items.iter().map(|k| k.toolbar_label()).collect();
+        assert_eq!(&labels[..4], ["New Session (Ctrl+N)", "New Folder (Ctrl+Shift+N)", "---", "Import from OpenSSH config..."]);
+        assert_eq!(items[0].toolbar_icon(), Some(IconName::Add));
+        assert_eq!(items[1].toolbar_icon(), Some(IconName::CreateNewFolderOutlined));
+        assert_eq!(items[3].toolbar_icon(), Some(IconName::DownloadOutlined));
+        assert_eq!(MenuEntryKind::Delete.toolbar_icon(), None);
+    }
+
     #[test]
     fn menu_items_match_dart() {
+        // sessions_screen.dart at b9040a3.
         assert_eq!(
-            labels(&menu_for(MenuTarget::Folder, false)),
+            rows(&menu_for(MenuTarget::Folder, false)),
             [
-                "Open Folder",
-                "New Session Here",
-                "New Subfolder",
-                "---",
-                "Cut (Ctrl+X)",
-                "Copy (Ctrl+C)",
-                "---",
-                "Rename / Properties",
-                "Delete"
+                ("Open Folder", Some("Enter")),
+                ("New Session Here", None),
+                ("New Subfolder", None),
+                ("---", None),
+                ("Cut", Some("Ctrl+X")),
+                ("Copy", Some("Ctrl+C")),
+                ("---", None),
+                ("Change Credentials...", None),
+                ("Rename / Properties", Some("Alt+Enter")),
+                ("---", None),
+                ("Delete", Some("Del")),
             ]
         );
         assert_eq!(
-            labels(&menu_for(MenuTarget::Session, true)),
+            rows(&menu_for(MenuTarget::Session, true)),
             [
-                "Connect",
-                "Open in File Explorer",
-                "Duplicate (Ctrl+D)",
-                "---",
-                "Cut (Ctrl+X)",
-                "Copy (Ctrl+C)",
-                "---",
-                "Properties (Alt+Enter)",
-                "Delete"
+                ("Connect", Some("Enter")),
+                ("Open in File Explorer", None),
+                ("Duplicate", Some("Ctrl+D")),
+                ("---", None),
+                ("Cut", Some("Ctrl+X")),
+                ("Copy", Some("Ctrl+C")),
+                ("---", None),
+                ("Properties", Some("Alt+Enter")),
+                ("---", None),
+                ("Delete", Some("Del")),
             ]
         );
-        assert_eq!(labels(&menu_for(MenuTarget::Empty, false)), ["New Session (Ctrl+N)", "New Folder (Ctrl+Shift+N)"]);
         assert_eq!(
-            labels(&menu_for(MenuTarget::Empty, true)),
-            ["New Session (Ctrl+N)", "New Folder (Ctrl+Shift+N)", "---", "Paste (Ctrl+V)"]
+            rows(&menu_for(MenuTarget::Empty, false)),
+            [("New Session", Some("Ctrl+N")), ("New Folder", Some("Ctrl+Shift+N"))]
         );
-        assert_eq!(&labels(&new_menu())[..4], ["New Session (Ctrl+N)", "New Folder (Ctrl+Shift+N)", "---", "Import from OpenSSH config..."]);
+        assert_eq!(
+            rows(&menu_for(MenuTarget::Empty, true)),
+            [("New Session", Some("Ctrl+N")), ("New Folder", Some("Ctrl+Shift+N")), ("---", None), ("Paste", Some("Ctrl+V"))]
+        );
+        assert_eq!(&labels(&new_menu())[..4], ["New Session", "New Folder", "---", "Import from OpenSSH config..."]);
     }
 
     #[test]
@@ -191,11 +272,11 @@ mod tests {
         use MenuEntryKind::*;
         assert_eq!(
             wired_only(menu_for(MenuTarget::Folder, false)),
-            [OpenFolder, NewSessionHere, NewSubfolder, Divider, Cut, Copy, Divider, RenameProperties, Delete]
+            [OpenFolder, NewSessionHere, NewSubfolder, Divider, Cut, Copy, Divider, RenameProperties, Divider, Delete]
         );
         assert_eq!(
             wired_only(menu_for(MenuTarget::Session, false)),
-            [Connect, Duplicate, Divider, Cut, Copy, Divider, Properties, Delete]
+            [Connect, Duplicate, Divider, Cut, Copy, Divider, Properties, Divider, Delete]
         );
         assert_eq!(wired_only(menu_for(MenuTarget::Empty, true)), [NewSession, NewFolder, Divider, Paste]);
         assert_eq!(wired_only(new_menu()), [NewSession, NewFolder]);

@@ -75,3 +75,34 @@ compare side by side with the Dart app.
   no change.
 - A light theme (for example Light 2026): the ink focus border is near black, and the card border
   is visible against the dimmed window.
+
+## Task 13: menus follow the theme and show shortcuts in their own column
+
+**Built from** Dart `b9040a3`: `lib/widgets/palette_widgets.dart` (`showPaletteMenu`,
+`PaletteMenuColors`, `PaletteMenuItem`, `PaletteMenuDivider`) and the three right-click menus of
+`lib/screens/sessions_screen.dart`.
+
+- The menu card: dark themes keep the fixed dark card; the three light themes use their own
+  surface and border, so the text is readable.
+- A row is 30 px high with 24 px of padding left and 20 px right, and its highlight runs from
+  edge to edge of the card (no rounded inset highlight any more). The pointer gives a faint
+  highlight (4 %), the arrow keys a stronger one (12 %), as Flutter's ink does.
+- The Sessions dialog's right-click menus have no icons now, and the shortcut sits right-aligned
+  in its own column: `Enter`, `Ctrl+D`, `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Alt+Enter`, `Del`,
+  `Ctrl+N`, `Ctrl+Shift+N`. "Delete" is red and has its own group under a divider.
+
+**Differs because**
+
+- "Change Credentials..." is not in the folder menu yet: its dialog comes with Task 23.
+- "Open in File Explorer" is not in the session menu: there is no File Explorer page yet.
+- Flutter's ink has a short fade and a splash on click; here the highlight changes at once.
+- The tab and terminal right-click menus still have their icons; they are redone in Task 20.
+- The toolbar "New" menu still uses this card; in Dart it is a Material menu on the surface
+  colour with 12 px text. Its labels and icons are Dart's.
+
+**To check**
+
+- Right-click a session, a folder and the empty area in the Sessions dialog: order of rows,
+  dividers, shortcut column, red "Delete".
+- Hover and arrow-key highlight strength against Dart.
+- A light theme: the menu card is light, with a visible border.

@@ -583,7 +583,10 @@ impl SessionsDialog {
         cx.notify();
     }
 
-    fn menu_items(&self, kinds: Vec<MenuEntryKind>, row: Option<Row>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    /// `toolbar` is the `New` button's menu, which keeps icons and has the
+    /// shortcut in the label; right-click menus are plain rows with a
+    /// shortcut column.
+    fn menu_items(&self, kinds: Vec<MenuEntryKind>, row: Option<Row>, toolbar: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let this = cx.entity().downgrade();
         kinds
             .into_iter()
@@ -593,10 +596,11 @@ impl SessionsDialog {
                     let this = this.clone();
                     let row = row.clone();
                     MenuItem::Action {
-                        label: kind.label().into(),
-                        icon: kind.icon().map(IconName::file_path),
-                        shortcut: None,
+                        label: if toolbar { kind.toolbar_label() } else { kind.label() }.into(),
+                        icon: kind.toolbar_icon().filter(|_| toolbar).map(IconName::file_path),
+                        shortcut: kind.shortcut().filter(|_| !toolbar),
                         enabled: true,
+                        danger: kind.is_danger(),
                         on_click: Rc::new(move |window, cx| {
                             let _ = this.update(cx, |d, cx| d.run_menu(kind, row.as_ref(), window, cx));
                         }),
@@ -642,7 +646,7 @@ impl SessionsDialog {
 
     fn show_menu(&mut self, target: MenuTarget, row: Option<Row>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let has_clipboard = lock(&self.sessions).has_clipboard();
-        let items = self.menu_items(wired_only(menu_for(target, has_clipboard)), row, cx);
+        let items = self.menu_items(wired_only(menu_for(target, has_clipboard)), row, false, cx);
         show_popup_menu(window, cx, position, items);
     }
 
@@ -765,7 +769,7 @@ impl SessionsDialog {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let items = this.menu_items(wired_only(new_menu()), None, cx);
+                    let items = this.menu_items(wired_only(new_menu()), None, true, cx);
                     show_popup_menu(window, cx, e.position, items);
                 }),
             )
