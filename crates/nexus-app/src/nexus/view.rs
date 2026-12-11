@@ -19,6 +19,7 @@ use nexus_core::settings::TabStyle;
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::assets::IconName;
+use crate::nexus::status_bar::{bar_state, render_status_bar};
 use crate::nexus::tab_strip::{
     DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, close_all_look, list_pad_left, status_dot_color, tab_metrics,
     tab_width,
@@ -57,6 +58,8 @@ pub struct NexusView {
     /// Width of each pane's tab strip at the last paint (left, right); the
     /// tabs share it out (`tab_width`).
     strip_widths: [Rc<Cell<f32>>; 2],
+    /// Width of the status bar at the last paint: narrow bars drop items.
+    bar_width: Rc<Cell<f32>>,
     _events: Task<()>,
 }
 
@@ -81,6 +84,7 @@ impl NexusView {
             focus_pending: false,
             hovered: None,
             strip_widths: Default::default(),
+            bar_width: Default::default(),
             _events: task,
         }
     }
@@ -845,7 +849,7 @@ impl Render for NexusView {
         let p = theme.palette();
         let t = theme.terminal_colors().background;
         let body = Rgba8::rgb(t.0, t.1, t.2);
-        let root = div().id("nexus-page").size_full().track_focus(&self.focus);
+        let root = div().debug_selector(|| "nexus-page".to_string()).id("nexus-page").size_full().track_focus(&self.focus);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
             return root.child(empty_state(p));
         }
@@ -862,7 +866,50 @@ impl Render for NexusView {
         } else {
             div().flex_1().min_h_0().flex().child(self.pane_body(Pane::Left, p, cx))
         };
-        root.flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes)
+        root.flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx))
+    }
+}
+
+impl NexusView {
+    /// `_buildBottomStatusBar`: the bar of the active session, else of the
+    /// first tab there is.
+    fn status_bar(&self, p: &AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self
+            .shown(self.tabs.effective_pane())
+            .or_else(|| self.shown(Pane::Left))
+            .or_else(|| self.shown(Pane::Right))?;
+        let target = self.workspace.session_target(session)?;
+        let font_size = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.get().status_bar_font_size
+        };
+        let state = bar_state(self.workspace.status(session).as_ref());
+        let log = self.workspace.log_path(session).map(|path| path.to_string_lossy().into_owned());
+        // The bar's width is known at paint; a change lays it out again.
+        let measured = self.bar_width.clone();
+        let width = measured.get();
+        let view = cx.entity_id();
+        let sizer = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                if width != measured.get() {
+                    measured.set(width);
+                    cx.defer(move |cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        Some(
+            div()
+                .flex_shrink_0()
+                .relative()
+                .child(sizer)
+                .child(render_status_bar(state, &target, log, font_size, width, p))
+                .into_any_element(),
+        )
     }
 }
 
@@ -1331,6 +1378,37 @@ mod tests {
         cx.run_until_parked();
         assert!(titles(&view, Pane::Left, cx).is_empty());
         assert_eq!(open_count(&root, cx), 0);
+    }
+
+    // 'nexus_bottom_status_bar': under the panes while a tab is open.
+    #[gpui::test]
+    fn the_status_bar_shows_under_the_terminals_while_a_tab_is_open(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("nexus-status-bar").is_none(), "no tab, no bar");
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let bar = cx.debug_bounds("nexus-status-bar").expect("the bar");
+        let page = cx.debug_bounds("nexus-page").expect("the page");
+        assert_eq!(f32::from(bar.size.height), 26.0);
+        assert_eq!((bar.left(), bar.right(), bar.bottom()), (page.left(), page.right(), page.bottom()));
+        assert_eq!(f32::from(cx.debug_bounds("nexus-status-dot").expect("the dot").size.width), 7.0);
+        // Wide enough for everything; the Log badge goes with a log file.
+        assert!(cx.debug_bounds("nexus-status-state").is_some());
+        assert!(cx.debug_bounds("nexus-status-target").is_some());
+        assert!(cx.debug_bounds("nexus-status-encoding").is_some());
+        let logged = root.read_with(cx, |r, _| r.workspace().log_path(id).is_some());
+        assert_eq!(cx.debug_bounds("nexus-status-log").is_some(), logged);
+        // A larger font makes the bar taller.
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.status_bar_font_size = 17.25).ok();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(f32::from(cx.debug_bounds("nexus-status-bar").unwrap().size.height), 39.0);
+        cleanup(&root, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("nexus-status-bar").is_none());
     }
 
     /// A click on a button runs it.

@@ -86,6 +86,7 @@ icons! {
     AltRoute => "alt_route.svg",
     Cable => "cable.svg",
     DescriptionOutlined => "description_outlined.svg",
+    ArticleOutlined => "article_outlined.svg",
     ErrorOutline => "error_outline.svg",
     LockOutline => "lock_outline.svg",
     SettingsEthernet => "settings_ethernet.svg",

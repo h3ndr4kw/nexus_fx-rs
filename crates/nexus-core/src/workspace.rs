@@ -34,6 +34,27 @@ fn end_screen_text(status: &ConnectionStatus, ever_connected: bool) -> Option<&'
     }
 }
 
+/// Who a session talks to, for the status bar (Dart `SshConnection`'s
+/// `isLocalShell`, `targetUsername`, `currentHost`, `port`, `jumpClusterHost`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTarget {
+    pub is_local: bool,
+    pub username: String,
+    /// The host in use: the fallback one when the connection went there.
+    pub host: String,
+    pub port: u16,
+    pub jump_host: Option<String>,
+}
+
+/// Dart's `currentHost`: the profile's host, or its fallback once a
+/// connection was made through it.
+fn host_in_use<'a>(host: &'a str, fallback: Option<&'a str>, used_fallback: bool) -> &'a str {
+    match fallback.filter(|f| used_fallback && !f.trim().is_empty()) {
+        Some(fallback) => fallback,
+        None => host,
+    }
+}
+
 /// `_restartSession`: the cursor shows again, then the `[SYS]` line.
 fn restart_line(host: &str) -> String {
     format!("\r\n\x1b[?25h\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n")
@@ -640,6 +661,26 @@ impl Workspace {
         }
     }
 
+    /// Who the session talks to; `None` for an unknown session or one whose
+    /// profile is gone.
+    pub fn session_target(&self, id: SessionId) -> Option<SessionTarget> {
+        let session = self.inner.session(id)?;
+        if session.is_local {
+            return Some(SessionTarget { is_local: true, username: String::new(), host: String::new(), port: 0, jump_host: None });
+        }
+        let used_fallback = matches!(*lock(&session.status), ConnectionStatus::Connected { used_fallback: true, .. });
+        let sessions = lock(&self.inner.sessions);
+        let profile = sessions.session(&session.profile_id)?;
+        let jump_host = sessions.resolve_route(profile).ok().and_then(|route| route.jump_host);
+        Some(SessionTarget {
+            is_local: false,
+            username: profile.username.clone(),
+            host: host_in_use(&profile.host, profile.fallback_host.as_deref(), used_fallback).to_owned(),
+            port: profile.port,
+            jump_host,
+        })
+    }
+
     pub fn log_path(&self, id: SessionId) -> Option<PathBuf> {
         let session = self.inner.session(id)?;
         lock(&session.log).current.as_ref().map(|l| l.path().to_path_buf())
@@ -1012,6 +1053,24 @@ mod tests {
         assert_eq!(end_screen_text(&stopped(), false), None, "the tab shows its own bar");
         assert_eq!(end_screen_text(&connected, true), None);
         assert_eq!(end_screen_text(&ConnectionStatus::Connecting, true), None);
+    }
+
+    #[test]
+    fn the_target_host_is_the_one_in_use() {
+        assert_eq!(host_in_use("10.0.0.5", Some("10.0.0.6"), false), "10.0.0.5");
+        assert_eq!(host_in_use("10.0.0.5", Some("10.0.0.6"), true), "10.0.0.6");
+        assert_eq!(host_in_use("10.0.0.5", None, true), "10.0.0.5");
+        assert_eq!(host_in_use("10.0.0.5", Some("  "), true), "10.0.0.5");
+    }
+
+    #[tokio::test]
+    async fn a_local_session_has_a_local_target_and_an_unknown_one_none() {
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let target = ws.session_target(id).expect("a target");
+        assert!(target.is_local && target.jump_host.is_none());
+        ws.close_session(id);
+        assert_eq!(ws.session_target(id), None);
     }
 
     #[test]

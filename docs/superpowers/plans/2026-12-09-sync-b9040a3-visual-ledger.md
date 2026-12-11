@@ -261,3 +261,35 @@ compare side by side with the Dart app.
 - Restart: the overlay goes, the yellow "[SYS] Restarting session to <host>..." line, the
   cursor back.
 - Readability of the output behind the scrim on a light terminal theme.
+
+## Task 19: the Nexus status bar
+
+**Built from** Dart `b9040a3`: `lib/widgets/nexus_status_bar.dart`, `lib/screens/nexus_screen_view.dart`
+(`_buildBottomStatusBar`).
+
+- A bar across the bottom of the Nexus page while a tab is open, for the active tab's session:
+  26 px high at the default font size (11.5), surface colour, a 1 px top border, 12 px side
+  padding.
+- From the left: a 7 px dot (green connected, amber connecting, red after a session ended, grey
+  otherwise) with the state as tooltip; the state in semibold in the dot's colour ("Connected",
+  "Connecting...", "Disconnected"); a "•"; the target in Courier New ("Local Shell", or
+  `user@host:port`, with ` via <jump host>`), cut with an ellipsis when it does not fit; and,
+  when the session is logged, "•" and a "Log" badge with a document icon whose tooltip is the
+  log file's path. At the right: "UTF-8" in Courier New.
+- Narrow bars drop items as in Dart: the state label under 300 px, the Log badge under 380 px,
+  "UTF-8" under 470 px. Everything scales with Settings' status bar font size.
+
+**Differs because**
+
+- No "Broadcast: On/Off" control and no "Tunnels: N": those features are later stages (spec 7.1).
+  So "UTF-8" stands alone at the right, without the "|" separator Dart puts before it.
+- The Log badge is not clickable (Dart reveals the file in the File Explorer page, a later stage).
+- The right group is not scaled down to 65 % of the bar: it holds one short word.
+
+**To check**
+
+- The bar under one pane and under a split view; the dot and the label while connecting,
+  connected and after `exit`.
+- An SSH session through a jump host: "user@host:port via <jump>".
+- A logged session: the Log badge and its tooltip.
+- A narrow window: the items go in the order above.

@@ -1,5 +1,6 @@
 //! The Nexus page: tab bookkeeping, the tab strip and the page view.
 
+pub mod status_bar;
 pub mod tab_strip;
 pub mod tabs;
 pub mod view;
