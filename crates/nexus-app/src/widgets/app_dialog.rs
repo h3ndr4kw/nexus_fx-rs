@@ -15,7 +15,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::dialog::{ModalOptions, close_modal, open_modal_with, swallow_mouse_down};
+use crate::widgets::dialog::{ModalOptions, close_modal_view, open_modal_with, swallow_mouse_down};
 
 /// `AppDialog.width`'s default.
 pub const DIALOG_WIDTH: f32 = 460.0;
@@ -83,9 +83,17 @@ pub fn app_dialog(
         .flex()
         .flex_row()
         .items_center()
-        .when_some(footer_leading, |d, leading| d.child(div().flex_1().min_w_0().mr(px(12.0)).child(leading)))
-        // `Wrap(alignment: end, spacing: 10, runSpacing: 8)`.
-        .child(div().flex_1().flex().flex_row().flex_wrap().justify_end().gap_x(px(10.0)).gap_y(px(8.0)).children(actions));
+        .map(|d| {
+            // `Wrap(alignment: end, spacing: 10, runSpacing: 8)`.
+            let actions = div().flex().flex_row().flex_wrap().justify_end().gap_x(px(10.0)).gap_y(px(8.0)).children(actions);
+            match footer_leading {
+                // The text takes what the buttons leave (`Expanded` beside `Flexible(flex: 0)`).
+                Some(leading) => {
+                    d.child(div().flex_1().min_w_0().mr(px(12.0)).child(leading)).child(actions.flex_none())
+                }
+                None => d.child(actions.flex_1()),
+            }
+        });
     swallow_mouse_down(
         div()
             .id("app-dialog")
@@ -358,13 +366,16 @@ impl Render for ConfirmDialog {
                 d.child(div().mt(px(6.0)).text_size(px(12.0)).text_color(p.text.hsla()).child(detail))
             });
         let (no, yes) = (self.answer.clone(), self.answer.clone());
+        // Closed by view, not "the top modal": a second key press before the
+        // next frame must not close the dialog underneath.
+        let (this, also_this): (AnyView, AnyView) = (cx.entity().into(), cx.entity().into());
         let cancel = app_button("confirm-cancel", spec.cancel_label.clone(), move |window, cx| {
-            close_modal(window, cx);
+            close_modal_view(window, cx, &this);
             no(false, window, cx);
         })
         .focus(&self.cancel);
         let confirm = app_button("confirm-ok", spec.confirm_label.clone(), move |window, cx| {
-            close_modal(window, cx);
+            close_modal_view(window, cx, &also_this);
             yes(true, window, cx);
         })
         .focus(&self.confirm);
@@ -560,6 +571,34 @@ mod tests {
         click("app-dialog-header", cx);
         assert!(answers.borrow().is_empty());
         assert_eq!(modal_count(&root, cx), 1);
+    }
+
+    #[gpui::test]
+    fn footer_text_leaves_the_buttons_their_own_width(cx: &mut TestAppContext) {
+        // `_DialogShell`: the leading text is `Expanded`, the actions are
+        // `Flexible(flex: 0)`, so the buttons stay on one row at the right.
+        struct Host(gpui::FocusHandle);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let button = |id: &'static str, label: &'static str| app_button(id, label, |_, _| {}).into_any_element();
+                let actions = vec![button("b1", "Keep Both Files"), button("b2", "Replace Everything"), button("b3", "Cancel")];
+                let spec = AppDialogSpec { title: "t".into(), icon: IconName::HelpOutline, danger: false, width: 460.0 };
+                dialog_layer(
+                    app_dialog(spec, gpui::div(), actions, Some(gpui::div().child("Esc").into_any_element()), cx)
+                        .track_focus(&self.0),
+                )
+            }
+        }
+        let (_root, cx) = root_window(cx);
+        let focus = cx.update(|_, cx| cx.focus_handle());
+        let view = cx.update(|_, cx| cx.new(|_| Host(focus.clone())));
+        cx.update(|window, cx| crate::widgets::dialog::open_modal(window, cx, view, focus));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("app-dialog-header").expect("the header");
+        let [b1, b2, b3] = ["b1", "b2", "b3"].map(|id| cx.debug_bounds(id).expect("a button"));
+        assert_eq!((b1.top(), b2.top()), (b2.top(), b3.top()), "one row");
+        assert!(b1.right() < b2.left() && b2.right() < b3.left());
+        assert_eq!(f32::from(card.right() - b3.right()), 16.0, "right-aligned inside the footer padding");
     }
 
     #[gpui::test]

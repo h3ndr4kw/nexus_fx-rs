@@ -284,6 +284,12 @@ impl Root {
         cx.notify();
     }
 
+    /// Closes `view` if it is open, wherever it is in the stack.
+    pub fn remove_modal(&mut self, view: &AnyView, cx: &mut Context<Self>) {
+        self.modals.remove(view, self.focus.clone());
+        cx.notify();
+    }
+
     /// Escape or a click on the barrier: closes the top modal and tells it.
     fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_dismiss = self.modals.top().and_then(|(_, options)| options.on_dismiss.clone());

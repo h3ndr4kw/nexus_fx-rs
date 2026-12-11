@@ -201,6 +201,14 @@ pub fn close_modal(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Closes `view` wherever it is in the stack; nothing happens when it is
+/// not open (any more).
+pub fn close_modal_view(window: &mut Window, cx: &mut App, view: &AnyView) {
+    if let Some(Some(root)) = window.root::<Root>() {
+        root.update(cx, |root, cx| root.remove_modal(view, cx));
+    }
+}
+
 /// Keeps every mouse button press inside a card from reaching the barrier
 /// behind it (which would close the modal).
 pub fn swallow_mouse_down<E: InteractiveElement>(element: E) -> E {
