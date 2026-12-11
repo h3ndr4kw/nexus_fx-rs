@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, AppContext, BoxShadow, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyView, AppContext, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    div, point, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder, px,
 };
 use nexus_core::known_hosts::HostKeyDecision;
 use nexus_core::paths::FirstRunImport;
@@ -22,7 +22,8 @@ use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::shell::placeholder::Placeholder;
-use crate::shell::sidebar::{self, render_sash, render_sidebar};
+use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
+use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
@@ -97,9 +98,6 @@ pub fn startup_banners(import: &FirstRunImport, load_errors: &[(PathBuf, Option<
     banners
 }
 
-/// How long the sash dots stay after the pointer leaves the sidebar.
-const SASH_DOTS_FADE: Duration = Duration::from_secs(3);
-
 pub struct Root {
     workspace: Workspace,
     /// Ends the app once the exit flush is done (`cx.quit`; tests record it).
@@ -120,13 +118,16 @@ pub struct Root {
     sidebar_focus_pending: bool,
     /// Pointer x and width when the sash drag started.
     sash_drag: Option<(f32, f32)>,
-    show_sash_dots: bool,
-    /// Hides the sash dots after the fade delay; replacing it cancels it.
-    sash_dots_timer: Option<Task<()>>,
+    /// When the pointer came to rest on the resize handle.
+    handle_hovered_since: Option<Instant>,
+    /// Redraws once the handle's accent bar is due; replacing it cancels it.
+    handle_bar_timer: Option<Task<()>>,
+    /// The grip dots of the resize handle.
+    dots: DotsState,
+    /// Hides the dots after `DOTS_IDLE`; replacing it cancels it.
+    dots_timer: Option<Task<()>>,
     /// Newest sidebar width waiting to be written (see `save_sidebar_width`).
     pending_width: Arc<Mutex<Option<f64>>>,
-    /// The body card was clicked last (Dart `_isMainWidgetSelected`).
-    main_selected: bool,
     banners: Vec<Banner>,
     retrying: bool,
     toasts: ToastQueue,
@@ -164,10 +165,11 @@ impl Root {
             sidebar_index: 0,
             sidebar_focus_pending: false,
             sash_drag: None,
-            show_sash_dots: false,
-            sash_dots_timer: None,
+            handle_hovered_since: None,
+            handle_bar_timer: None,
+            dots: DotsState::default(),
+            dots_timer: None,
             pending_width: Arc::default(),
-            main_selected: false,
             banners,
             retrying: false,
             toasts: ToastQueue::default(),
@@ -319,6 +321,14 @@ impl Root {
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_visible = !self.sidebar_visible;
+        if !self.sidebar_visible {
+            // No handle on screen: nothing hovered, nothing to hide later.
+            self.sash_drag = None;
+            self.handle_hovered_since = None;
+            self.handle_bar_timer = None;
+            self.dots.reset();
+            self.dots_timer = None;
+        }
         cx.notify();
     }
 
@@ -490,32 +500,61 @@ impl Root {
         }
     }
 
-    /// Pointer over or down on the sidebar or sash: the body loses its
-    /// highlight and the sash dots show for 3 s.
+    /// Pointer over or down on the sidebar or the resize handle: the grip
+    /// dots show, also after the user worked in the page.
     pub fn on_sidebar_pointer(&mut self, cx: &mut Context<Self>) {
-        if self.main_selected || !self.show_sash_dots {
-            self.main_selected = false;
-            self.show_sash_dots = true;
+        self.update_dots(cx, DotsState::sidebar_pointer);
+    }
+
+    /// Applies a pointer event to the dots and starts the idle timer again
+    /// when the event asks for it.
+    fn update_dots(&mut self, cx: &mut Context<Self>, event: fn(&mut DotsState) -> bool) {
+        if !self.sidebar_visible {
+            return;
+        }
+        let was = self.dots.visible();
+        let restart = event(&mut self.dots);
+        if self.dots.visible() != was {
             cx.notify();
         }
-        self.sash_dots_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SASH_DOTS_FADE).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.sash_drag.is_none() {
-                    this.show_sash_dots = false;
-                    cx.notify();
-                }
-            });
-        }));
+        if restart {
+            self.dots_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DOTS_IDLE).await;
+                let _ = this.update(cx, |this, cx| {
+                    let busy = this.sash_drag.is_some() || this.handle_hovered_since.is_some();
+                    let was = this.dots.visible();
+                    this.dots.idle(busy);
+                    if this.dots.visible() != was {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+    }
+
+    /// The pointer came onto or left the resize handle. The accent bar
+    /// follows after `BAR_DELAY`, so the handle is drawn again then.
+    pub fn on_handle_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.handle_hovered_since = hovered.then(Instant::now);
+        self.handle_bar_timer = hovered.then(|| {
+            cx.spawn(async move |this, cx| {
+                // A little over the delay: the redraw must find it elapsed.
+                cx.background_executor().timer(BAR_DELAY + Duration::from_millis(15)).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+        cx.notify();
     }
 
     pub fn start_sash_drag(&mut self, x: f32, cx: &mut Context<Self>) {
-        self.main_selected = false;
         self.sash_drag = Some((x, self.sidebar_width));
+        self.on_sidebar_pointer(cx);
         cx.notify();
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // `MouseRegion.onHover` around the whole window.
+        self.update_dots(cx, DotsState::pointer_moved);
         // The release can be missed (e.g. over the caption drag area): end
         // the drag once the left button is no longer down.
         if self.sash_drag.is_some() && e.pressed_button != Some(MouseButton::Left) {
@@ -584,10 +623,11 @@ impl Root {
         if self.sidebar_focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        if !self.main_selected || self.show_sash_dots {
-            self.main_selected = true;
-            self.show_sash_dots = false;
-            self.sash_dots_timer = None;
+        // Working in the page: the dots go until a sidebar is touched.
+        let was = self.dots.visible();
+        self.dots.select_main();
+        self.dots_timer = None;
+        if was {
             cx.notify();
         }
     }
@@ -725,10 +765,13 @@ impl Render for Root {
             p,
             cx,
         );
-        let border = if self.main_selected { p.primary.with_alpha(0.45) } else { p.input_border.with_alpha(0.6) };
         let page = self.nav.page;
         let page_layer = |view: AnyView, shown: bool| div().absolute().inset_0().when(!shown, |d| d.hidden()).child(view);
+        // The page frame. In Dart the Nexus page draws this same frame
+        // itself, because there it depends on the right sidebar; until that
+        // sidebar exists one frame here serves every page.
         let body = div()
+            .debug_selector(|| "body".to_string())
             .id("body")
             .flex_1()
             .min_w_0()
@@ -741,16 +784,7 @@ impl Render for Root {
             .overflow_hidden()
             .bg(p.surface.hsla())
             .border_1()
-            .border_color(border.hsla())
-            .when(self.main_selected, |d| {
-                d.shadow(vec![BoxShadow {
-                    color: p.primary.with_alpha(0.08).hsla(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(10.0),
-                    spread_radius: px(1.0),
-                    inset: false,
-                }])
-            })
+            .border_color(p.border_subtle().with_alpha(0.6).hsla())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.select_main(window, cx)))
             .child(self.render_banners(cx))
             .child(
@@ -774,7 +808,15 @@ impl Render for Root {
                     p,
                     cx,
                 ))
-                .child(render_sash(self.sash_drag.is_some(), self.show_sash_dots && !self.main_selected, p, cx));
+                .child(render_resize_handle(
+                    &HandleState {
+                        hovered_since: self.handle_hovered_since,
+                        dragging: self.sash_drag.is_some(),
+                        dots: self.dots.visible(),
+                    },
+                    p,
+                    cx,
+                ));
         }
 
         div()
@@ -963,7 +1005,7 @@ mod tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, point};
     use nexus_core::paths::AppPaths;
     use nexus_core::settings::TerminalThemeMode;
     use nexus_core::workspace::WorkspaceConfig;
@@ -1076,6 +1118,73 @@ mod shortcut_tests {
             cx.simulate_keystrokes(key);
             assert_ne!(page(&root, cx), Page::Settings, "after {key}");
         }
+    }
+
+    fn move_to(x: f32, y: f32, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(point(px(x), px(y)), None, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn dots(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
+        root.read_with(cx, |r, _| r.dots.visible())
+    }
+
+    #[gpui::test]
+    fn the_grip_dots_follow_the_pointer_and_hide_after_three_idle_seconds(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        // No sidebar, no handle: nothing to show.
+        move_to(900.0, 500.0, cx);
+        assert!(!dots(&root, cx));
+        cx.simulate_keystrokes("ctrl-b");
+        move_to(910.0, 500.0, cx);
+        assert!(dots(&root, cx), "any movement in the window shows them");
+        cx.executor().advance_clock(Duration::from_millis(2900));
+        cx.run_until_parked();
+        assert!(dots(&root, cx));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(!dots(&root, cx));
+    }
+
+    #[gpui::test]
+    fn working_in_the_page_hides_the_grip_dots_until_a_sidebar_is_touched(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        move_to(900.0, 500.0, cx);
+        assert!(dots(&root, cx));
+        cx.simulate_click(point(px(900.0), px(500.0)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!dots(&root, cx));
+        move_to(950.0, 520.0, cx);
+        assert!(!dots(&root, cx), "moving over the page does not bring them back");
+        let sidebar = cx.debug_bounds("sidebar").expect("the sidebar").center();
+        move_to(f32::from(sidebar.x), f32::from(sidebar.y), cx);
+        assert!(dots(&root, cx));
+    }
+
+    #[gpui::test]
+    fn the_handle_sits_between_the_sidebar_and_the_page(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        let width = root.read_with(cx, |r, _| r.sidebar_width);
+        let sidebar = cx.debug_bounds("sidebar").expect("the sidebar");
+        let handle = cx.debug_bounds("resize-handle").expect("the handle");
+        let body = cx.debug_bounds("body").expect("the page frame");
+        assert_eq!((f32::from(sidebar.left()), f32::from(sidebar.size.width)), (3.0, width));
+        assert_eq!((handle.left(), f32::from(handle.size.width)), (sidebar.right(), 5.0));
+        assert_eq!(body.left(), handle.right(), "the page gives up the sidebar and the handle, nothing more");
+        // Hovering the handle marks it busy at once; the bar follows after its delay.
+        let on = handle.center();
+        move_to(f32::from(on.x), f32::from(on.y), cx);
+        assert!(root.read_with(cx, |r, _| r.handle_hovered_since.is_some()));
+        move_to(900.0, 500.0, cx);
+        assert!(root.read_with(cx, |r, _| r.handle_hovered_since.is_none()));
+        // Without the sidebar the page keeps a 3 px margin.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert_eq!(f32::from(cx.debug_bounds("body").unwrap().left()), 3.0);
+        assert!(cx.debug_bounds("resize-handle").is_none());
     }
 
     #[gpui::test]

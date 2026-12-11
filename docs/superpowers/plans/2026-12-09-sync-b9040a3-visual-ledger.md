@@ -161,3 +161,33 @@ compare side by side with the Dart app.
   empty part of the title bar and a double click there maximizes.
 - The Settings item at the bottom in both the wide and the icon-only sidebar; its tooltip in both.
 - Item hover against Dart, on a dark and a light theme.
+
+## Task 16: the shared resize handle; the page frame without the focus highlight
+
+**Built from** Dart `b9040a3`: `lib/widgets/sidebar_resize_handle.dart` (`SidebarResizeHandle`,
+`SashDotsController`), `lib/widgets/sliding_side_panel.dart`, `lib/screens/main_screen.dart`
+(`build`), `lib/screens/nexus_screen.dart` (the `nexus_main_area` frame).
+
+- Handle: 5 px wide, full height. The accent bar (accent at 50 %, fully rounded ends, 3 px from
+  top and bottom) shows after the pointer has rested on the handle for 100 ms, and at once while
+  dragging; it replaces the three grip dots (3 px, 3 px apart, muted text at 60 %).
+- Grip dots: appear when the mouse moves anywhere in the window, go after 3 s without movement
+  (not while the handle is hovered or dragged), and stay away after a click in the page until
+  the pointer is over the sidebar or the handle again.
+- Page frame: margin 3, radius 8, 1 px border at 60 %. The accent border and the glow that
+  marked "the page was clicked last" are gone. The frame starts right at the handle.
+
+**Differs because**
+
+- The sidebar does not slide and fade in over 180 ms, and the bar and the dots do not fade over
+  200 ms (no animations, spec 7.1). The bar also disappears at once when the pointer leaves;
+  Dart waits 100 ms and then fades.
+- One frame in the shell serves every page. In Dart the Nexus page draws the same frame itself
+  because its right margin depends on the right sidebar, which is a later stage.
+
+**To check**
+
+- Rest the pointer on the handle: the bar after a short moment; cross it quickly: no flash.
+- Drag the handle, double-click it (compact / default width).
+- The dots: move the mouse, wait 3 s, click into a terminal, move over the sidebar.
+- The page frame on a dark and a light theme: no accent outline after clicking into the page.

@@ -73,9 +73,6 @@ pub fn settings_tooltip_delay(compact: bool) -> Duration {
     Duration::from_millis(if compact { 300 } else { 500 })
 }
 
-/// Width of the sash between the sidebar and the body.
-pub const SASH_WIDTH: f32 = 5.0;
-
 /// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
 /// `focused` is the keyboard-focused item while the sidebar has focus.
 pub fn render_sidebar(
@@ -194,56 +191,6 @@ fn nav_item(
     }
 }
 
-/// The resize sash (`_buildResizeHandle`): 5 px, a 1 px accent line and
-/// accent dots while hovered or dragged; muted dots for 3 s after the
-/// pointer touches the sidebar.
-pub fn render_sash(dragging: bool, show_dots: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
-    let accent = p.primary;
-    let idle_dot = if show_dots { p.muted().with_alpha(0.6) } else { Rgba8 { a: 0, ..accent } };
-    let dot_color = if dragging { accent } else { idle_dot };
-    let line_color = if dragging { accent.with_alpha(0.5) } else { Rgba8 { a: 0, ..accent } };
-    let dot = move || {
-        div()
-            .size(px(3.0))
-            .rounded_full()
-            .bg(dot_color.hsla())
-            .group_hover("sash", move |s| s.bg(accent.hsla()))
-    };
-    div()
-        .id("sidebar-sash")
-        .group("sash")
-        .w(px(SASH_WIDTH))
-        .h_full()
-        .flex_shrink_0()
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_col_resize()
-        .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                if e.click_count == 2 {
-                    this.sash_double_click(cx);
-                } else {
-                    this.start_sash_drag(f32::from(e.position.x), cx);
-                }
-            }),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(2.0))
-                .w(px(1.0))
-                .bg(line_color.hsla())
-                .group_hover("sash", move |s| s.bg(accent.with_alpha(0.5).hsla())),
-        )
-        .child(div().flex().flex_col().gap(px(3.0)).child(dot()).child(dot()).child(dot()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,12 +228,10 @@ mod tests {
         use crate::theme::palette::palette;
         use nexus_core::settings::AppTheme;
         let p = palette(AppTheme::Dracula);
-        let clear = Rgba8 { a: 0, ..p.primary };
         // `_buildSidebarItemTile`: selected, then hovered, then focused.
         let idle = nav_item_look(false, false, false, p);
         assert_eq!(idle.fill, None);
         assert_eq!(idle.border.a, 0, "a border in every state, drawn or not");
-        let _ = clear;
         let hovered = nav_item_look(false, true, false, p);
         assert_eq!((hovered.fill, hovered.border), (Some(p.text.with_alpha(0.06)), p.text.with_alpha(0.08)));
         let focused = nav_item_look(false, false, true, p);
