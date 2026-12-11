@@ -1411,6 +1411,38 @@ mod tests {
         assert!(cx.debug_bounds("nexus-status-bar").is_none());
     }
 
+    /// A tab's terminal view is made when the tab is first shown. A session
+    /// that connected and ended before that still gets the overlay (Dart
+    /// keeps every tab mounted, so it always saw the connection).
+    #[gpui::test]
+    fn a_tab_whose_session_ended_in_the_background_gets_the_overlay(cx: &mut TestAppContext) {
+        use crate::terminal::view::TabPhase;
+        use nexus_core::connection::ConnectionStatus;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        // Both opened before a frame: the first one is never shown.
+        let first = view.update(cx, |v, cx| {
+            let first = v.open_profile(LOCAL, cx).unwrap();
+            v.open_profile(LOCAL, cx).unwrap();
+            first
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.terminal(first).is_none()), "no view for the hidden tab yet");
+        wait_until(cx, "connected", |_| matches!(ws.status(first), Some(ConnectionStatus::Connected { .. })));
+        exit_until(&ws, first, cx, "ended", |_| matches!(ws.status(first), Some(ConnectionStatus::Stopped { .. })));
+        view.update(cx, |v, cx| v.select_number(1, cx));
+        cx.run_until_parked();
+        let t = terminal(&view, first, cx);
+        assert!(
+            t.read_with(cx, |t, _| matches!(t.phase(), TabPhase::Ended { end: Some(_), error: None })),
+            "{:?}",
+            t.read_with(cx, |t, _| t.phase().clone())
+        );
+        assert!(cx.debug_bounds("session-end-close").is_some());
+        cleanup(&root, cx);
+    }
+
     /// A click on a button runs it.
     #[gpui::test]
     fn clicking_close_tab_on_the_overlay_closes_the_tab(cx: &mut TestAppContext) {

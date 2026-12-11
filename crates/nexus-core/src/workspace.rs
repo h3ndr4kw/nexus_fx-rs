@@ -588,6 +588,11 @@ impl Workspace {
         self.inner.session(id).map(|s| s.terminal.clone())
     }
 
+    /// Whether the session was connected at some point (`_wasEverConnected`).
+    pub fn ever_connected(&self, id: SessionId) -> bool {
+        self.inner.session(id).is_some_and(|s| s.ever_connected.load(Ordering::Acquire))
+    }
+
     pub fn status(&self, id: SessionId) -> Option<ConnectionStatus> {
         self.inner.session(id).map(|s| lock(&s.status).clone())
     }

@@ -225,8 +225,9 @@ pub fn next_phase(phase: &TabPhase, status: &ConnectionStatus, was_connected: bo
         ConnectionStatus::Connecting => TabPhase::Connecting,
         ConnectionStatus::Connected { .. } => TabPhase::Connected,
         ConnectionStatus::Failed { message } => TabPhase::Ended { end: None, error: Some(message.clone()) },
-        ConnectionStatus::Stopped { end } if was_connected => TabPhase::Ended { end: Some(end.clone()), error: None },
         // The failed connect's own end: its error stays.
+        ConnectionStatus::Stopped { .. } if matches!(phase, TabPhase::Ended { error: Some(_), .. }) => phase.clone(),
+        ConnectionStatus::Stopped { end } if was_connected => TabPhase::Ended { end: Some(end.clone()), error: None },
         ConnectionStatus::Stopped { .. } if matches!(phase, TabPhase::Ended { .. }) => phase.clone(),
         ConnectionStatus::Stopped { .. } => TabPhase::FailedBanner(format!("Disconnected from {host}")),
     }
@@ -357,7 +358,9 @@ impl TerminalView {
             active: true,
             phase: TabPhase::Connecting,
             end_choice: EndChoice::Restart,
-            was_connected: false,
+            // The view is made when its tab is first shown; the session may
+            // have connected, and ended, before that.
+            was_connected: workspace_for_host.ever_connected(id),
             host: session_host(&workspace_for_host, id),
             _events: task,
         }
@@ -1108,10 +1111,12 @@ mod tests {
 
     #[test]
     fn a_stop_after_a_failed_connect_keeps_the_error() {
-        // The connect failed and the connection then reports its end.
+        // The connect failed and the connection then reports its end, also
+        // when the tab had been connected before (a failed restart).
         let error = ended(None, Some("Connection refused"));
         let stopped = ConnectionStatus::Stopped { end: SessionEnd::connection_lost(None) };
         assert_eq!(next_phase(&error, &stopped, false, "h"), error);
+        assert_eq!(next_phase(&error, &stopped, true, "h"), error);
     }
 
     #[test]
