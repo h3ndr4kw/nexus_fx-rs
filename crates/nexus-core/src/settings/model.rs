@@ -165,7 +165,9 @@ pub const UI_ZOOM_MAX: f64 = 2.0;
 
 /// Dart `setInterfaceFont`: the name as it is stored. Quotes and
 /// backslashes go, because Dart writes the name between quotes as it is; an
-/// empty name is the default.
+/// empty name is the default. Dart trims before it drops them and trims
+/// again at its next load; here the name is trimmed after, which is where
+/// Dart ends up. A name read from the file is cleaned the same way.
 pub fn clean_interface_font(typed: &str) -> String {
     let name: String = typed.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
     let name = name.trim();

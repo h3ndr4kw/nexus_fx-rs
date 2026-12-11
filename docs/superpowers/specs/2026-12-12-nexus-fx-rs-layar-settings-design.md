@@ -291,6 +291,7 @@ baris Terminal Font Size memakai huruf terminal terpilih pada ukuran yang dibata
 | Pemilih shell dan pemilih JSON | menyaring ekstensi | semua berkas | batasan gpui |
 | Dialog simpan ekspor | folder awal pilihan Windows | folder Documents pengguna | gpui meminta folder awal |
 | `Courier` sebagai font antarmuka | nama font | berarti huruf antarmuka Rust hari ini | lihat 8.2 |
+| `interface_font` di berkas yang berisi `"` atau `\` | dibaca apa adanya, lalu ditulis sebagai baris yang tidak bisa dibaca lagi | kedua karakter itu dibuang saat berkas dibaca | berkas tetap bisa dibaca kedua aplikasi |
 | Tab antarkontrol | ada | belum ada | belum ada di seluruh aplikasi Rust; pekerjaan tersendiri |
 
 ### 8.2 Tidak bisa diperiksa tanpa layar

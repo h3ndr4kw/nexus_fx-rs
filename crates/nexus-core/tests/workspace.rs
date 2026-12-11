@@ -1376,3 +1376,34 @@ fn the_documents_folder_is_the_one_given() {
     let paths = AppPaths::with_roots(Path::new(r"C:\h"), Path::new(r"D:\Docs"));
     assert_eq!(paths.documents(), Path::new(r"D:\Docs"));
 }
+
+// A reopening that is still reading a large folder when the folder is
+// changed again must not put its sessions over those of the later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_reopening_does_not_replace_a_later_one() {
+    let env = Env::new();
+    let ws = env.start();
+    let big = env.dir.path().join("big");
+    {
+        let mut m = SessionManager::open_storage(big.clone(), env.dir.path().join("no-legacy.json"));
+        for n in 0..100 {
+            m.create_session(SessionProfile::new(format!("sess_{n}"), format!("S{n}"), now())).unwrap();
+        }
+    }
+    let small = env.dir.path().join("small");
+    std::fs::create_dir_all(&small).unwrap();
+
+    for round in 0..3 {
+        set_sessions_folder(&ws, &big);
+        let slow = {
+            let ws = ws.clone();
+            std::thread::spawn(move || ws.reopen_sessions())
+        };
+        // Long enough for the slow one to have read the settings.
+        std::thread::sleep(Duration::from_millis(5));
+        set_sessions_folder(&ws, &small);
+        ws.reopen_sessions();
+        slow.join().unwrap();
+        assert_eq!(ws.sessions().lock().unwrap().storage_folder(), small, "round {round}");
+    }
+}

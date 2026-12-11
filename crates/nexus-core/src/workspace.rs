@@ -188,6 +188,10 @@ struct Inner {
     sessions: Arc<Mutex<SessionManager>>,
     known_hosts: Arc<Mutex<KnownHosts>>,
     import: Mutex<FirstRunImport>,
+    /// Held while the session storage is opened again and swapped in
+    /// (`reopen_sessions`, `retry_first_run_import`), so that the manager
+    /// that stays is the one opened from the settings read last.
+    storage_gate: Mutex<()>,
     verifier: Arc<HostKeyVerifier>,
     runtime: tokio::runtime::Handle,
     owned_runtime: Mutex<Option<tokio::runtime::Runtime>>,
@@ -366,6 +370,7 @@ impl Workspace {
                 sessions,
                 known_hosts,
                 import: Mutex::new(import),
+                storage_gate: Mutex::new(()),
                 verifier,
                 runtime,
                 owned_runtime: Mutex::new(owned_runtime),
@@ -405,6 +410,7 @@ impl Workspace {
     /// shared stores, so clones held elsewhere see the imported data.
     pub fn retry_first_run_import(&self) -> FirstRunImport {
         let inner = &self.inner;
+        let _gate = lock(&inner.storage_gate);
         let outcome = inner.paths.import_from_dart_if_first_run();
         if matches!(outcome, FirstRunImport::AlreadyInitialised) {
             // Nothing changed on disk; keep the current state and outcome.
@@ -423,11 +429,18 @@ impl Workspace {
     /// Opens the session storage again where the settings now put it
     /// (Settings > Sessions folder; Dart `openStorage`), by the rules of the
     /// start, into the shared manager: clones held elsewhere see the
-    /// sessions of that folder. Nothing is moved or deleted, and open
-    /// sessions stay connected.
+    /// sessions of that folder. It does what opening at the start does and
+    /// no more: nothing is moved or deleted, and an empty folder gets the
+    /// local profile, as in Dart. Open sessions stay connected.
+    ///
+    /// Blocks on the sessions lock: do not call it with a guard of
+    /// `sessions()` held on the same thread.
     pub fn reopen_sessions(&self) {
         let inner = &self.inner;
-        // Read first, open without a lock held, then swap.
+        // One at a time, and not during a retry of the import: a manager
+        // opened from older settings must not replace a newer one.
+        let _gate = lock(&inner.storage_gate);
+        // Read first, open without another lock held, then swap.
         let settings = lock(&inner.settings).get().clone();
         let import = lock(&inner.import).clone();
         let sessions = open_sessions(&inner.paths, &settings, &import);

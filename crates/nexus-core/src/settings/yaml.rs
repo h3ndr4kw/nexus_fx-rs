@@ -615,9 +615,24 @@ mod tests {
         assert_eq!((s.ui_zoom, s.interface_font.as_str()), (0.5, "Courier"));
     }
 
+    // Dart reads both through `toString()`: a quoted number is a zoom, and a
+    // bare number is a font name.
+    #[test]
+    fn a_quoted_zoom_and_a_bare_number_as_font_are_read_as_dart_reads_them() {
+        assert_eq!(parse_settings("ui_zoom: \"1.3\"\n").unwrap().ui_zoom, 1.3);
+        assert_eq!(parse_settings("ui_zoom: 1\n").unwrap().ui_zoom, 1.0);
+        assert_eq!(parse_settings("interface_font: 12\n").unwrap().interface_font, "12");
+        // Dart keeps a quote or a backslash it read and then writes a line
+        // that no longer parses; here they go when the file is read.
+        assert_eq!(parse_settings("interface_font: 'A\"B\\C'\n").unwrap().interface_font, "ABC");
+    }
+
     // `setInterfaceFont`
     #[test]
     fn the_interface_font_is_cleaned_as_dart_does() {
+        // Dart trims first and so keeps the inner spaces until its next
+        // load trims them; here they go at once.
+        assert_eq!(clean_interface_font(" \" Fira \" "), "Fira");
         assert_eq!(clean_interface_font("  Segoe UI  "), "Segoe UI");
         assert_eq!(clean_interface_font("\"Fira\\Code\""), "FiraCode");
         assert_eq!(clean_interface_font(""), "Courier");
