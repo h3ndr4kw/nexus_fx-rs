@@ -14,6 +14,7 @@ use gpui::{
     div, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::connection::ConnectionStatus;
+use nexus_core::connection::end::SessionEnd;
 use nexus_core::settings::TerminalFontFamily;
 use nexus_core::terminal::actor::TerminalHandle;
 use nexus_core::terminal::frame::{Frame, Scrollbar};
@@ -26,6 +27,7 @@ use crate::nexus::view::copy_and_reveal_log;
 use crate::shell::root::Root;
 use crate::shell::toast::ToastKind;
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
+use crate::terminal::end_overlay::{EndChoice, EndKeyAction, default_choice, end_key, render_end_overlay};
 use crate::terminal::gestures::{ClipboardKey, Gesture, GestureEffect, SelectionTracker, clipboard_key};
 use crate::terminal::key_map::key_input_from_keystroke;
 use crate::theme::Theme;
@@ -201,49 +203,32 @@ pub fn terminal_font_family(choice: TerminalFontFamily, installed: &[String]) ->
 }
 
 /// Where a tab is in its connection's life (`ssh_tab_view.dart`
-/// `_isConnecting` / `_error` / `_isSessionStopped`, commit 313ba7f).
+/// `_isConnecting` / `_error` / `_endInfo` / `_loginError`, commit b9040a3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabPhase {
     Connecting,
     Connected,
-    /// Never connected: the red bar with Retry and Close Tab.
+    /// Dropped before it ever connected: the red bar with Retry and Close Tab.
     FailedBanner(String),
-    /// Ended after connecting: the core wrote the "Session stopped" block;
-    /// Enter closes the tab, R restarts it.
-    Stopped,
+    /// The overlay covers the terminal: the session ended after connecting
+    /// (`end`), or a connect failed (`error`, shown in the red box).
+    Ended { end: Option<SessionEnd>, error: Option<String> },
 }
 
-/// The `connectionState` listener in `initState`: an end after the tab was
-/// ever connected is the stopped block, before that it is the banner:
-/// "Failed to connect to <host>" when the connect failed (`_connect`),
-/// "Disconnected from <host>" when it dropped first. With
-/// `nexus_auto_close_tab_on_disconnect` the core closes the session itself
-/// and the page drops the tab on `Closed`.
+/// The `connectionState` and `connectFailure` listeners: a failed connect is
+/// the overlay with its error; an end after the tab was ever connected is
+/// the overlay with how it ended; a drop before that is the banner
+/// "Disconnected from <host>". With `nexus_auto_close_tab_on_disconnect`
+/// the core closes the session itself and the page drops the tab on `Closed`.
 pub fn next_phase(phase: &TabPhase, status: &ConnectionStatus, was_connected: bool, host: &str) -> TabPhase {
     match status {
         ConnectionStatus::Connecting => TabPhase::Connecting,
         ConnectionStatus::Connected { .. } => TabPhase::Connected,
-        _ if was_connected || *phase == TabPhase::Stopped => TabPhase::Stopped,
-        ConnectionStatus::Failed { .. } => TabPhase::FailedBanner(format!("Failed to connect to {host}")),
+        ConnectionStatus::Failed { message } => TabPhase::Ended { end: None, error: Some(message.clone()) },
+        ConnectionStatus::Stopped { end } if was_connected => TabPhase::Ended { end: Some(end.clone()), error: None },
+        // The failed connect's own end: its error stays.
+        ConnectionStatus::Stopped { .. } if matches!(phase, TabPhase::Ended { .. }) => phase.clone(),
         ConnectionStatus::Stopped { .. } => TabPhase::FailedBanner(format!("Disconnected from {host}")),
-    }
-}
-
-/// A key the stopped prompt takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StoppedKey {
-    CloseTab,
-    Restart,
-}
-
-/// `_handleKeyEvent` while `_isSessionStopped`: Enter (main or numpad, any
-/// modifiers) closes the tab; R with no modifier restarts.
-pub fn stopped_key(key: &str, mods: Mods) -> Option<StoppedKey> {
-    let plain = !(mods.ctrl || mods.meta || mods.alt || mods.shift);
-    match key {
-        "enter" => Some(StoppedKey::CloseTab),
-        "r" if plain => Some(StoppedKey::Restart),
-        _ => None,
     }
 }
 
@@ -259,7 +244,7 @@ pub fn log_failed_text(label: &str, error: &str, disk_full: bool) -> String {
 /// What a terminal asks its page to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalEvent {
-    /// `widget.onClose`: Close Tab on the banner, Enter in the stopped prompt.
+    /// `widget.onClose`: Close Tab on the banner or on the session-end overlay.
     CloseTab,
 }
 
@@ -305,6 +290,8 @@ pub struct TerminalView {
     selection: SelectionTracker,
     active: bool,
     phase: TabPhase,
+    /// The overlay button Enter runs (`_endChoice`).
+    end_choice: EndChoice,
     /// `_wasEverConnected`.
     was_connected: bool,
     /// `connection.currentHost`, for the banner.
@@ -369,6 +356,7 @@ impl TerminalView {
             selection: SelectionTracker::default(),
             active: true,
             phase: TabPhase::Connecting,
+            end_choice: EndChoice::Restart,
             was_connected: false,
             host: session_host(&workspace_for_host, id),
             _events: task,
@@ -388,7 +376,14 @@ impl TerminalView {
         if matches!(status, ConnectionStatus::Connected { .. }) {
             self.was_connected = true;
         }
-        self.phase = next_phase(&self.phase, status, self.was_connected, &self.host);
+        let next = next_phase(&self.phase, status, self.was_connected, &self.host);
+        // A new overlay starts on its default button.
+        if let TabPhase::Ended { error, .. } = &next
+            && next != self.phase
+        {
+            self.end_choice = default_choice(error.is_some());
+        }
+        self.phase = next;
     }
 
     fn on_status(&mut self, status: &ConnectionStatus, cx: &mut Context<Self>) {
@@ -399,6 +394,27 @@ impl TerminalView {
     #[cfg(test)]
     pub fn phase(&self) -> &TabPhase {
         &self.phase
+    }
+
+    #[cfg(test)]
+    pub fn end_choice(&self) -> EndChoice {
+        self.end_choice
+    }
+
+    /// The pointer came onto an overlay button.
+    pub(crate) fn choose_end(&mut self, choice: EndChoice, cx: &mut Context<Self>) {
+        if self.end_choice != choice {
+            self.end_choice = choice;
+            cx.notify();
+        }
+    }
+
+    /// An overlay button was clicked, or Enter ran the chosen one.
+    pub(crate) fn run_end_choice(&mut self, choice: EndChoice, cx: &mut Context<Self>) {
+        match choice {
+            EndChoice::Restart => self.restart(cx),
+            EndChoice::CloseTab => cx.emit(TerminalEvent::CloseTab),
+        }
     }
 
     /// `_restartSession` (R, Retry): the core writes the `[SYS]` line and
@@ -727,10 +743,10 @@ impl TerminalView {
         let k = &event.keystroke;
         let mods = mods_of(k.modifiers);
         cx.stop_propagation();
-        if self.phase == TabPhase::Stopped {
-            match stopped_key(&k.key, mods) {
-                Some(StoppedKey::CloseTab) => return cx.emit(TerminalEvent::CloseTab),
-                Some(StoppedKey::Restart) => return self.restart(cx),
+        if matches!(self.phase, TabPhase::Ended { .. }) {
+            match end_key(&k.key, mods, self.end_choice) {
+                Some(EndKeyAction::Run(choice)) => return self.run_end_choice(choice, cx),
+                Some(EndKeyAction::Select(choice)) => return self.choose_end(choice, cx),
                 None => {}
             }
         }
@@ -761,7 +777,7 @@ impl TerminalView {
             KeyAction::ZoomReset => self.reset_zoom(cx),
             KeyAction::Swallow => {}
             // The connection is gone: nothing more is sent to it.
-            KeyAction::Send if self.phase == TabPhase::Stopped => {}
+            KeyAction::Send if matches!(self.phase, TabPhase::Ended { .. }) => {}
             KeyAction::Send => {
                 if let Some(input) = key_input_from_keystroke(k) {
                     self.terminal.key(input);
@@ -921,6 +937,21 @@ impl Render for TerminalView {
             TabPhase::FailedBanner(text) => Some(self.failed_banner(text.clone(), cx)),
             _ => None,
         };
+        let overlay = match self.phase.clone() {
+            TabPhase::Ended { end, error } => {
+                Some(render_end_overlay(self.id.0, end.as_ref(), error.as_deref(), self.end_choice, cx))
+            }
+            _ => None,
+        };
+        // No cursor under the overlay (`alwaysShowCursor: !_overlayVisible`);
+        // the core hides it on the screen too.
+        let frame = if overlay.is_some() && frame.cursor.is_some() {
+            let mut hidden = (*frame).clone();
+            hidden.cursor = None;
+            std::sync::Arc::new(hidden)
+        } else {
+            frame
+        };
         div()
             .id(("terminal-view", self.id.0))
             .relative()
@@ -971,6 +1002,7 @@ impl Render for TerminalView {
                 )
             })
             .children(banner)
+            .children(overlay)
     }
 }
 
@@ -1040,19 +1072,24 @@ mod tests {
         ConnectionStatus::Connected { used_fallback: false, via: None }
     }
 
+    fn ended(end: Option<SessionEnd>, error: Option<&str>) -> TabPhase {
+        TabPhase::Ended { end, error: error.map(str::to_owned) }
+    }
+
+    // `_onConnectFailure`: the overlay with the error, before or after a
+    // first connection.
     #[test]
-    fn failure_before_connect_shows_banner() {
+    fn a_failed_connect_is_the_overlay_with_its_error() {
         let failed = ConnectionStatus::Failed { message: "Connection to h:22 timed out after 10 s".into() };
-        assert_eq!(
-            next_phase(&TabPhase::Connecting, &failed, false, "web01"),
-            TabPhase::FailedBanner("Failed to connect to web01".into())
-        );
+        let expected = ended(None, Some("Connection to h:22 timed out after 10 s"));
+        assert_eq!(next_phase(&TabPhase::Connecting, &failed, false, "web01"), expected);
+        assert_eq!(next_phase(&TabPhase::Connecting, &failed, true, "web01"), expected);
         assert_eq!(next_phase(&TabPhase::Connecting, &connected(), false, "web01"), TabPhase::Connected);
     }
 
     #[test]
     fn disconnect_before_connect_shows_disconnected_banner() {
-        let stopped = ConnectionStatus::Stopped { end: nexus_core::connection::end::SessionEnd::connection_lost(None) };
+        let stopped = ConnectionStatus::Stopped { end: SessionEnd::connection_lost(None) };
         assert_eq!(
             next_phase(&TabPhase::Connecting, &stopped, false, "web01"),
             TabPhase::FailedBanner("Disconnected from web01".into())
@@ -1060,29 +1097,29 @@ mod tests {
     }
 
     #[test]
-    fn stop_after_connect_is_stopped_phase() {
-        let stopped = ConnectionStatus::Stopped { end: nexus_core::connection::end::SessionEnd::exited(0) };
-        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true, "h"), TabPhase::Stopped);
-        let failed = ConnectionStatus::Failed { message: "x".into() };
-        assert_eq!(next_phase(&TabPhase::Connected, &failed, true, "h"), TabPhase::Stopped);
+    fn an_end_after_a_connection_is_the_overlay_with_how_it_ended() {
+        let end = SessionEnd::exited(0);
+        let stopped = ConnectionStatus::Stopped { end: end.clone() };
+        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true, "h"), ended(Some(end), None));
+        let lost = SessionEnd::connection_lost(Some("Broken pipe"));
+        let stopped = ConnectionStatus::Stopped { end: lost.clone() };
+        assert_eq!(next_phase(&TabPhase::Connected, &stopped, true, "h"), ended(Some(lost), None));
     }
 
     #[test]
-    fn restart_from_stopped_goes_connecting() {
-        assert_eq!(next_phase(&TabPhase::Stopped, &ConnectionStatus::Connecting, true, "h"), TabPhase::Connecting);
+    fn a_stop_after_a_failed_connect_keeps_the_error() {
+        // The connect failed and the connection then reports its end.
+        let error = ended(None, Some("Connection refused"));
+        let stopped = ConnectionStatus::Stopped { end: SessionEnd::connection_lost(None) };
+        assert_eq!(next_phase(&error, &stopped, false, "h"), error);
+    }
+
+    #[test]
+    fn restart_from_the_overlay_goes_connecting() {
+        let over = ended(Some(SessionEnd::exited(0)), None);
+        assert_eq!(next_phase(&over, &ConnectionStatus::Connecting, true, "h"), TabPhase::Connecting);
         let banner = TabPhase::FailedBanner("x".into());
         assert_eq!(next_phase(&banner, &ConnectionStatus::Connecting, false, "h"), TabPhase::Connecting);
-    }
-
-    #[test]
-    fn only_enter_and_plain_r_act_in_the_stopped_phase() {
-        let none = Mods::default();
-        assert_eq!(stopped_key("enter", none), Some(StoppedKey::CloseTab));
-        assert_eq!(stopped_key("enter", Mods { shift: true, ..none }), Some(StoppedKey::CloseTab));
-        assert_eq!(stopped_key("r", none), Some(StoppedKey::Restart));
-        assert_eq!(stopped_key("r", Mods { ctrl: true, ..none }), None);
-        assert_eq!(stopped_key("r", Mods { shift: true, ..none }), None);
-        assert_eq!(stopped_key("a", none), None);
     }
 
     #[test]

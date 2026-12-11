@@ -1279,10 +1279,63 @@ mod tests {
         });
     }
 
-    /// `ssh_tab_view.dart`: a shell that ends after connecting leaves the
-    /// "Session stopped" block; R restarts in the same tab, Enter closes it.
+    /// `ssh_tab_view.dart`: a shell that ends after connecting gets the
+    /// overlay with Close Tab chosen; R restarts in the same tab, Enter runs
+    /// the chosen button.
     #[gpui::test]
     fn exit_stops_the_tab_r_restarts_and_enter_closes(cx: &mut TestAppContext) {
+        use crate::terminal::end_overlay::EndChoice;
+        use crate::terminal::view::TabPhase;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, id, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let ended = |t: &TerminalView| matches!(t.phase(), TabPhase::Ended { end: Some(_), error: None });
+        let choice = |cx: &mut VisualTestContext| t.read_with(cx, |t, _| t.end_choice());
+        wait_for(&t, cx, "connected", |t| *t.phase() == TabPhase::Connected);
+        exit_until(&ws, id, cx, "ended", |cx| t.read_with(cx, |t, _| ended(t)));
+        cx.run_until_parked();
+        assert_eq!(choice(cx), EndChoice::CloseTab);
+        assert!(cx.debug_bounds("session-end-restart").is_some() && cx.debug_bounds("session-end-close").is_some());
+        assert!(cx.debug_bounds("session-end-error").is_none(), "no error box after a normal end");
+        cx.simulate_keystrokes("x");
+        assert!(t.read_with(cx, |t, _| ended(t)), "other keys do nothing");
+        // Arrows and Tab move the choice; hovering a button chooses it.
+        cx.simulate_keystrokes("left");
+        assert_eq!(choice(cx), EndChoice::Restart);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(choice(cx), EndChoice::CloseTab);
+        let restart = cx.debug_bounds("session-end-restart").unwrap().center();
+        cx.simulate_mouse_move(restart, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(choice(cx), EndChoice::Restart);
+        cx.simulate_keystrokes("right");
+        assert_eq!(choice(cx), EndChoice::CloseTab);
+        cx.simulate_keystrokes("r");
+        assert!(!t.read_with(cx, |t, _| ended(t)), "R restarted");
+        wait_for(&t, cx, "connected again", |t| *t.phase() == TabPhase::Connected);
+        assert!(cx.debug_bounds("session-end-restart").is_none(), "the overlay is gone");
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"], "restarted in the same tab");
+        exit_until(&ws, id, cx, "ended again", |cx| t.read_with(cx, |t, _| ended(t)));
+        cx.run_until_parked();
+        assert_eq!(choice(cx), EndChoice::CloseTab, "every end starts on Close Tab");
+        // Enter with Restart chosen restarts; with Close Tab it closes.
+        cx.simulate_keystrokes("left enter");
+        assert!(!t.read_with(cx, |t, _| ended(t)), "Enter ran Restart");
+        wait_for(&t, cx, "connected a third time", |t| *t.phase() == TabPhase::Connected);
+        exit_until(&ws, id, cx, "ended a third time", |cx| t.read_with(cx, |t, _| ended(t)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(titles(&view, Pane::Left, cx).is_empty());
+        assert_eq!(open_count(&root, cx), 0);
+    }
+
+    /// A click on a button runs it.
+    #[gpui::test]
+    fn clicking_close_tab_on_the_overlay_closes_the_tab(cx: &mut TestAppContext) {
         use crate::terminal::view::TabPhase;
         let (root, cx) = root_window(cx);
         let view = nexus(&root, cx);
@@ -1291,15 +1344,17 @@ mod tests {
         let t = terminal(&view, id, cx);
         let ws = root.read_with(cx, |r, _| r.workspace().clone());
         wait_for(&t, cx, "connected", |t| *t.phase() == TabPhase::Connected);
-        exit_until(&ws, id, cx, "stopped", |cx| t.read_with(cx, |t, _| *t.phase() == TabPhase::Stopped));
-        cx.simulate_keystrokes("x");
-        assert_eq!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "other keys do nothing");
-        cx.simulate_keystrokes("r");
-        assert_ne!(t.read_with(cx, |t, _| t.phase().clone()), TabPhase::Stopped, "R restarted");
-        wait_for(&t, cx, "connected again", |t| *t.phase() == TabPhase::Connected);
-        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"], "restarted in the same tab");
-        exit_until(&ws, id, cx, "stopped again", |cx| t.read_with(cx, |t, _| *t.phase() == TabPhase::Stopped));
-        cx.simulate_keystrokes("enter");
+        exit_until(&ws, id, cx, "ended", |cx| t.read_with(cx, |t, _| matches!(t.phase(), TabPhase::Ended { .. })));
+        cx.run_until_parked();
+        // The buttons sit in the middle of the pane, 36 px high, 10 px apart.
+        let pane = cx.debug_bounds("session-end-overlay").expect("the overlay");
+        let (restart, close) = (cx.debug_bounds("session-end-restart").unwrap(), cx.debug_bounds("session-end-close").unwrap());
+        assert_eq!((f32::from(restart.size.height), f32::from(close.size.height)), (36.0, 36.0));
+        assert_eq!(f32::from(close.left() - restart.right()), 10.0);
+        let middle = (restart.left() + close.right()) / 2.0;
+        assert!(f32::from(middle - pane.center().x).abs() <= 1.0);
+        assert!(f32::from(restart.center().y - pane.center().y).abs() <= 1.0);
+        cx.simulate_click(close.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(titles(&view, Pane::Left, cx).is_empty());
         assert_eq!(open_count(&root, cx), 0);

@@ -222,3 +222,42 @@ compare side by side with the Dart app.
 - Hover an inactive tab in each of the three Tab Styles, dark and light theme; in attached the
   label must not move.
 - Split view: each pane's tabs share that pane's strip.
+
+## Task 18: the session-end overlay replaces the "Session stopped" block
+
+**Built from** Dart `b9040a3`: `lib/widgets/session_end_overlay.dart`, `lib/widgets/ssh_tab_view.dart`
+(`_showSessionEndOverlay`, `_onConnectFailure`, `_restartSession`, `_handleKeyEvent`).
+
+- When a session ends after it connected, or a connect fails, the terminal is covered by a black
+  scrim at 35 % with two buttons in the middle of the pane: "Restart" (refresh icon;
+  "Reconnect" after a lost connection) and "Close Tab". 36 px high, 10 px apart, 8 px corners,
+  14 px medium text in Segoe UI. The chosen button is filled light blue (#A3C6FF) with dark
+  text; the other is dark (#1C1F25) with a subtle outline. The colours are the same on every
+  theme, as in Dart.
+- After a failed connect the error is in a box with a red border above the buttons (max 560 px
+  wide): an error icon, the title "Login failed" (the message mentions auth, password,
+  permission denied, publickey, login or credential) or "Connection failed", and the message.
+  This replaces the red "Failed to connect to <host>" bar. The bar "Disconnected from <host>"
+  stays for a connection that dropped before it was ever connected.
+- Chosen button at the start: Close Tab after an end, Restart after a failed connect. Enter and
+  Space run it; Left / Right / Tab move it; hovering a button chooses it; a click runs it;
+  R restarts whatever is chosen.
+- The text block "Session stopped / Press <Return> ... / Press R ..." is no longer written into
+  the terminal. No cursor is drawn under the overlay.
+
+**Differs because**
+
+- No blur of the terminal behind the scrim: gpui has no backdrop blur. The output stays
+  readable through the 35 % scrim.
+- No 120 ms colour transition on the buttons (no animations, spec 7.1).
+- The error message cannot be selected with the mouse (Dart: `SelectableText`).
+- A very tall error message is cut off at the pane's edge; Dart scrolls it.
+
+**To check**
+
+- `exit` in a local shell: the overlay, Close Tab chosen; arrows, Tab, hover, Enter, R.
+- Pull the network on an SSH session: "Reconnect".
+- A wrong password and an unreachable host: the red box with the right title; Restart chosen.
+- Restart: the overlay goes, the yellow "[SYS] Restarting session to <host>..." line, the
+  cursor back.
+- Readability of the output behind the scrim on a light terminal theme.

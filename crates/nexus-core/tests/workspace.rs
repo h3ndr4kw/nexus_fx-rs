@@ -401,9 +401,6 @@ async fn send_bytes_reaches_every_listed_session() {
     let _ = c;
 }
 
-/// Dart's bytes, copied from ssh_tab_view.dart `_showSessionStoppedPrompt`.
-const DART_STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
-
 /// Records every chunk fed to the terminal (replaces the log tap).
 fn capture(ws: &Workspace, id: SessionId) -> Arc<std::sync::Mutex<Vec<u8>>> {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -418,7 +415,7 @@ fn count(haystack: &[u8], needle: &str) -> usize {
 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_its_buffer() {
+async fn an_ended_session_gets_a_hidden_cursor_and_no_stopped_block() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
@@ -432,17 +429,18 @@ async fn a_dropped_ssh_session_gets_the_stopped_block_and_can_restart_keeping_it
 
     srv.close_channel().await;
     until(&mut rx, is_stopped).await;
-    let text = wait_text(&ws, id, "Session stopped").await;
-    assert!(text.contains("Press <Return> to exit tab"), "{text}");
-    assert!(text.contains("Press R to restart session"), "{text}");
-    assert_eq!(nexus_core::workspace::SESSION_STOPPED_BLOCK, DART_STOPPED_BLOCK);
-    assert_eq!(count(&fed.lock().unwrap(), DART_STOPPED_BLOCK), 0, "local text bypasses the taps");
+    // The tab covers the terminal with its overlay: no block is written.
+    // (The cursor-hide sequence is; the engine's frame keeps the cursor for
+    // the view, which leaves it out under the overlay.)
+    let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+    assert!(!text.contains("Session stopped"), "{text}");
+    assert_eq!(count(&fed.lock().unwrap(), "\x1b[?25l"), 0, "local text bypasses the taps");
     assert!(matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
 
     ws.restart_session(id).unwrap();
     until(&mut rx, is_connected).await;
-    let text = wait_text(&ws, id, "before-the-drop").await;
-    assert!(text.contains("Session stopped"), "the buffer is kept");
+    let text = wait_text(&ws, id, "[SYS] Restarting session to ").await;
+    assert!(text.contains("before-the-drop"), "the buffer is kept");
     // The new connection works with the same terminal.
     ws.send_bytes(&[id], b"after-restart");
     wait_text(&ws, id, "after-restart").await;
@@ -662,7 +660,7 @@ async fn auto_close_does_not_log_the_stopped_block() {
     ws.terminal(id).unwrap().feed(b"kept-in-log".to_vec()).await;
     srv.close_channel().await;
     until(&mut rx, |e| matches!(e, WorkspaceEvent::Closed { .. })).await;
-    // The block is local text; the log has the session's own output only.
+    // The log has the session's own output only.
     eventually("the log is flushed", || {
         std::fs::read_to_string(&path).is_ok_and(|t| t.contains("kept-in-log"))
     })
@@ -739,7 +737,7 @@ async fn restart_after_stop_writes_the_sys_line() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stopped_block_is_on_screen_but_not_in_the_log() {
+async fn local_screen_text_is_not_in_the_log() {
     let env = Env::new();
     let ws = env.start();
     local_logged(&env, &ws);
@@ -748,10 +746,11 @@ async fn stopped_block_is_on_screen_but_not_in_the_log() {
     let path = ws.log_path(id).unwrap();
     ws.send_bytes(&[id], b"exit\r");
     until(&mut rx, is_stopped).await;
-    wait_text(&ws, id, "Session stopped").await;
+    ws.restart_session(id).unwrap();
+    wait_text(&ws, id, "[SYS] Restarting session to ").await;
     ws.close_session_and_flush(id).await;
     let log = std::fs::read_to_string(&path).unwrap();
-    assert!(!log.contains("Session stopped"), "{log}");
+    assert!(!log.contains("[SYS] Restarting session"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

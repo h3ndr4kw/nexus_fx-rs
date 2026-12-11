@@ -22,9 +22,22 @@ use crate::settings::{Settings, SettingsStore, TerminalThemeMode};
 use crate::terminal::actor::{TapId, TerminalConfig, TerminalHandle, spawn_terminal};
 use crate::terminal::{Scroll, TerminalColors, TextScope, builtin_colors};
 
-/// What the Dart app writes into a tab whose session ended
-/// (`ssh_tab_view.dart`, `_showSessionStoppedPrompt`).
-pub const SESSION_STOPPED_BLOCK: &str = "\r\n\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n\x1b[31mSession stopped\x1b[0m\r\n    - Press \x1b[35m<Return>\x1b[0m to exit tab\r\n    - Press \x1b[35mR\x1b[0m to restart session\r\n\r\n";
+/// What the screen gets when `status` arrives (`ssh_tab_view.dart`
+/// `_showSessionEndOverlay`, `_onConnectFailure`): the tab covers an ended
+/// session, or a failed connect, with its overlay, and the cursor is hidden
+/// under it. A stop before any connection is the tab's own bar: nothing.
+fn end_screen_text(status: &ConnectionStatus, ever_connected: bool) -> Option<&'static str> {
+    match status {
+        ConnectionStatus::Stopped { .. } if ever_connected => Some("\x1b[?25l"),
+        ConnectionStatus::Failed { .. } => Some("\x1b[?25l"),
+        _ => None,
+    }
+}
+
+/// `_restartSession`: the cursor shows again, then the `[SYS]` line.
+fn restart_line(host: &str) -> String {
+    format!("\r\n\x1b[?25h\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SessionId(pub u64);
@@ -459,9 +472,7 @@ impl Workspace {
         }
         // The tab's status dot and view follow events, so Connecting is one.
         inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: ConnectionStatus::Connecting });
-        // Dart's `_restartSession` (313ba7f) writes this line without a
-        // cursor-show sequence, so neither does this.
-        self.write_local(id, &format!("\r\n\x1b[33m[SYS] Restarting session to {host}...\x1b[0m\r\n"));
+        self.write_local(id, &restart_line(&host));
         replace_connection(&session, |old| old.close(), || launch(inner, &session, &route, &local_shell, size));
         Ok(())
     }
@@ -856,17 +867,20 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     }
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
-    // Dart (313ba7f, `initState`) shows the block only when
-    // `_wasEverConnected`; an earlier end is the tab's banner.
-    if matches!(status, ConnectionStatus::Stopped { .. }) && session.ever_connected.load(Ordering::Acquire) {
-        // Dart shows the block and then, with auto-close on, closes the tab.
-        session.terminal.feed_local(SESSION_STOPPED_BLOCK.as_bytes().to_vec());
-        if lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect {
-            if let Some(session) = inner.detach(id) {
-                finish(session).await;
-            }
-            return false;
+    let ever_connected = session.ever_connected.load(Ordering::Acquire);
+    if let Some(text) = end_screen_text(&status, ever_connected) {
+        session.terminal.feed_local(text.as_bytes().to_vec());
+    }
+    // An end after a connection (`_wasEverConnected`); an earlier one is the
+    // tab's banner and never closes it.
+    if matches!(status, ConnectionStatus::Stopped { .. })
+        && ever_connected
+        && lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect
+    {
+        if let Some(session) = inner.detach(id) {
+            finish(session).await;
         }
+        return false;
     }
     true
 }
@@ -961,7 +975,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn on_status_filters_by_generation_and_only_the_current_one_feeds_the_block() {
+    async fn on_status_filters_by_generation() {
         let (_dir, ws) = local_workspace();
         let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
         let session = ws.inner.session(id).unwrap();
@@ -972,39 +986,37 @@ mod tests {
         let current = session.generation.load(Ordering::Acquire);
         assert_ne!(stale, current);
 
-        // Auto-close on: a stale Stopped must neither close nor feed.
+        // Auto-close on: a stale Stopped must not close.
         SettingsStore::update_blocking(&ws.inner.settings, |s| s.nexus_auto_close_tab_on_disconnect = true).unwrap();
         assert!(!on_status(&ws.inner, id, stale, stopped()).await);
         assert_eq!(ws.open_sessions().len(), 1, "the session stays open");
         assert!(!matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
-        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
-        assert!(!text.contains("Session stopped"), "{text}");
 
-        // Auto-close off: the current generation feeds the block.
+        // Auto-close off: the current generation is taken.
         SettingsStore::update_blocking(&ws.inner.settings, |s| s.nexus_auto_close_tab_on_disconnect = false).unwrap();
         assert!(on_status(&ws.inner, id, current, stopped()).await);
+        assert!(matches!(ws.status(id), Some(ConnectionStatus::Stopped { .. })));
+        // The "Session stopped" block is gone: the tab draws an overlay.
         let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
-        assert!(text.contains("Session stopped"), "{text}");
+        assert!(!text.contains("Session stopped"), "{text}");
         ws.close_session(id);
     }
 
-    #[tokio::test]
-    async fn a_session_that_never_connected_gets_no_stopped_block() {
-        let (_dir, ws) = local_workspace();
-        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
-        let session = ws.inner.session(id).unwrap();
-        // Outdate the real connection so only the statuses below count.
-        let generation = session.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        session.ever_connected.store(false, Ordering::Release);
-        assert!(on_status(&ws.inner, id, generation, stopped()).await);
-        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
-        assert!(!text.contains("Session stopped"), "{text}");
+    #[test]
+    fn an_end_hides_the_cursor_only_after_a_connection_or_a_failed_connect() {
+        let failed = ConnectionStatus::Failed { message: "x".into() };
         let connected = ConnectionStatus::Connected { used_fallback: false, via: None };
-        assert!(on_status(&ws.inner, id, generation, connected).await);
-        assert!(on_status(&ws.inner, id, generation, stopped()).await);
-        let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
-        assert!(text.contains("Session stopped"), "{text}");
-        ws.close_session(id);
+        assert_eq!(end_screen_text(&stopped(), true), Some("\x1b[?25l"));
+        assert_eq!(end_screen_text(&failed, false), Some("\x1b[?25l"));
+        assert_eq!(end_screen_text(&failed, true), Some("\x1b[?25l"));
+        assert_eq!(end_screen_text(&stopped(), false), None, "the tab shows its own bar");
+        assert_eq!(end_screen_text(&connected, true), None);
+        assert_eq!(end_screen_text(&ConnectionStatus::Connecting, true), None);
+    }
+
+    #[test]
+    fn the_restart_line_shows_the_cursor_again() {
+        assert_eq!(restart_line("web01"), "\r\n\x1b[?25h\x1b[33m[SYS] Restarting session to web01...\x1b[0m\r\n");
     }
 
     #[tokio::test]
