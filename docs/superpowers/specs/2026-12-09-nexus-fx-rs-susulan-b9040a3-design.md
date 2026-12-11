@@ -350,6 +350,51 @@ sessions to files?" (Move / Not now) dengan teks Dart; kegagalan ditampilkan dan
 
 Perbedaan lama di spec 7.5 tetap berlaku.
 
+**Ditambahkan selama pengerjaan (2026-12-12).** Semuanya dipilih karena lebih aman bagi berkas
+pengguna, atau karena fitur pasangannya belum ada. Daftar per layar ada di buku besar visual
+(`docs/superpowers/plans/2026-12-09-sync-b9040a3-visual-ledger.md`, bagian "Differs because").
+
+- **Penyimpan berkas sesi.**
+  - Ganti nama tidak pernah menimpa berkas yang bukan milik sesi itu (Dart menimpanya); ganti
+    nama itu gagal dan dilaporkan.
+  - Nama berkas yang bukan Unicode sah dibiarkan: tidak diganti nama, ditulis, atau dihapus.
+  - Galat saat memeriksa sebuah nama (selain "tidak ada") dianggap "nama sudah dipakai".
+  - Direktori yang dihapus dari luar tidak dibuat ulang diam-diam; simpannya gagal dan dilaporkan.
+  - Rahasia "terkunci" baru dilepas setelah berkasnya benar-benar tertulis.
+- **Pengelola sesi.**
+  - Kalau simpan gagal dan folder tidak bisa dibaca ulang, pengelola menjadi hanya-baca sampai
+    muat ulang berhasil (Dart terus menerima perubahan yang tidak bisa disimpannya).
+  - Simpan `sessions.json` lama yang gagal mengembalikan isi memori ke isi disk (Dart menyimpan
+    perubahan itu di memori).
+  - Penanda `.migrating` mendapat baris kedua berisi nama berkas lama setelah dipindah. Penanda
+    hanya dianggap "pemindahan terputus" selama berkas lama masih ada dan berkas bernama itu
+    belum ada; penanda yang basi dihapus saat membuka.
+  - Setelah berkas lama berganti nama menjadi `.migrated`, gagal menghapus penanda diabaikan
+    (Dart membatalkan pemindahan).
+  - Hapus banyak sesi yang mendapati foldernya hilang tidak mengubah sesi lain ke Direct.
+- **Impor pertama.**
+  - Penanda `.migrating` Dart hanya dihitung bersama `sessions.json` Dart.
+  - Folder sesi Dart tetap diambil walau `%USERPROFILE%\.nexus_fx` tidak ada.
+  - Satu `.nxsh.renaming` saja sudah dihitung sebagai "folder berisi sesi".
+  - Settings salinan ditulis ulang bila `sessions_folder` di dalamnya dieja tidak biasa.
+- **Sesi dan log.**
+  - Setelah jump host gagal, hanya baris merah jump host yang dicatat (Dart menambah baris
+    `Connection to <target> via <jump> failed: ...`).
+  - Setelah log gagal ditulis, Restart tidak membuka lagi berkas log pilihan pengguna (Dart
+    membukanya lagi).
+- **Aplikasi.**
+  - Empat pengaturan huruf dan scroll terminal (5.7) belum punya kontrol; diubah lewat
+    `settings.yaml` sampai layar Settings ada (Tahap 2).
+  - Label kolom isian dialog ada di atas kolomnya (Dart: label mengambang di dalam kolom).
+  - Setelah hapus banyak sesi, baris pertama terpilih (Dart: tidak ada yang terpilih).
+  - Ganti kredensial: bila folder menolak sebagian berkas, toast hanya menghitung sesi yang
+    benar-benar berubah (Dart menghitung semua yang direncanakan).
+  - Pesan galat di overlay akhir sesi tidak bisa diseleksi dan tidak bisa digulir.
+  - Pemindahan sesi ke berkas berjalan di thread UI (Dart: I/O asinkron).
+  - Keluar: jendela dihapus dan aplikasi berakhir karena jendela terakhirnya hilang, lalu `main`
+    memberi log sesi paling lama 1 detik (Dart menyembunyikan jendela lalu memanggil `exit`).
+  - Tab belum bisa diseret (di luar rencana ini).
+
 ### 7.2 Tidak bisa diperiksa tanpa layar
 
 Pekerja otomatis tidak punya layar. Semua perbandingan tampilan berdampingan dengan aplikasi

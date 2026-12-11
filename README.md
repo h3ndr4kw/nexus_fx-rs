@@ -9,7 +9,9 @@ The work happens in stages; see `docs/superpowers/specs/` and
 `docs/superpowers/plans/`. Stage 1A built the UI-free `nexus-core`, and Stage 1B
 delivers the `nexus-app` desktop shell (window chrome, sidebar, command palette,
 Sessions & Properties dialogs, host-key prompt, Nexus tabs/split panes, and
-the Ghostty-backed terminal view).
+the Ghostty-backed terminal view). That surface was then brought up to the Dart
+app at commit `b9040a3`: sessions as one file each, the shared dialog look, the
+Nexus status bar and the session-end overlay (spec and plan dated 2026-12-09).
 
 ## Layout
 
@@ -29,11 +31,47 @@ the Ghostty-backed terminal view).
 
 ## Data
 
-The app keeps its data in `%USERPROFILE%\.nexus_fx-rs` (`sessions.json`,
-`known_hosts.json`, `snippets.json`, `config\settings.yaml`), in the same
-formats as the Dart app. On the first run it copies those files from the Dart
-app's `%USERPROFILE%\.nexus_fx`; the Dart folder is only ever read. Session
-logs go to `Documents\NexusFX\logs`, as in the Dart app.
+The app keeps its data in `%USERPROFILE%\.nexus_fx-rs`, in the Dart app's formats:
+
+| What | Where |
+|---|---|
+| Sessions | `Sessions\`: one `.nxsh` file per session, one directory per folder (its description in `folder.nxfolder`). Passwords and passphrases are written as `enc:v1:` values, as the Dart app writes them. |
+| Known hosts, snippets | `known_hosts.json`, `snippets.json` |
+| Settings | `config\settings.yaml` |
+
+Session logs go to `Documents\NexusFX\logs`, as in the Dart app.
+
+**First run.** When `%USERPROFILE%\.nexus_fx-rs` does not exist yet, the app
+copies the Dart app's data from `%USERPROFILE%\.nexus_fx`: known hosts,
+snippets, settings and the sessions. The sessions come from the Dart app's
+sessions folder (`Documents\NexusFX\Sessions`, or the `sessions_folder` of its
+settings) when that holds `.nxsh` files, and from its `sessions.json` otherwise.
+The Dart app's files are only read. `sessions_folder` is blank in the copied
+settings, so from then on each app has its own sessions.
+
+**Sessions still in `sessions.json`.** The sessions can still be in one
+`sessions.json`: in a data folder made by an older build, or after a first run
+that found the Dart app before it moved to files. The app then asks at startup
+"Move sessions to files?". *Move* writes one `.nxsh` file per session into the
+sessions folder and keeps the old file as `sessions.json.migrated`. *Not now*
+changes nothing and the question comes again at the next start.
+
+**Sharing the Dart app's sessions.** Set `sessions_folder` in
+`%USERPROFILE%\.nexus_fx-rs\config\settings.yaml` to the folder the Dart app
+uses (there is no control for it in the app yet):
+
+```yaml
+sessions_folder: 'C:\Users\<you>\Documents\NexusFX\Sessions'
+```
+
+Both apps then read and write the same files. A file that changed outside the
+app since it was read is not overwritten: the Sessions dialog says which
+change was not saved, and it reads the folder again each time it opens.
+
+**Importing again.** The copy from the Dart app happens once. To take the Dart
+app's current data again, close the app and delete or rename
+`%USERPROFILE%\.nexus_fx-rs`; the next start copies it afresh. Sessions that
+were changed only in this app go with that folder.
 
 ## Commands
 

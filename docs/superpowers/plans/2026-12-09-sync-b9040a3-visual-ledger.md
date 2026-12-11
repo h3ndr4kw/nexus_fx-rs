@@ -93,10 +93,11 @@ compare side by side with the Dart app.
 
 **Differs because**
 
-- "Change Credentials..." is not in the folder menu yet: its dialog comes with Task 23.
+- "Change Credentials..." was not in the folder menu at this task; Task 23 added it with its
+  dialog.
 - "Open in File Explorer" is not in the session menu: there is no File Explorer page yet.
 - Flutter's ink has a short fade and a splash on click; here the highlight changes at once.
-- The tab and terminal right-click menus still have their icons; they are redone in Task 20.
+- The tab and terminal right-click menus have icons; Task 20 brought their rows up to date.
 - The toolbar "New" menu still uses this card; in Dart it is a Material menu on the surface
   colour with 12 px text. Its labels and icons are Dart's.
 
@@ -363,7 +364,8 @@ compare side by side with the Dart app.
 - The field labels sit above the fields. Dart draws them inside the field and floats them to
   the border when the field has text (Material `labelText`); the Rust field has no such label.
 - Session Properties closes when the folder did not take the save, and the Sessions window
-  shows the line, as in Dart. Its name check ("already exists in this folder") is Task 24.
+  shows the line, as in Dart. Its name check ("already exists in this folder") came with
+  Task 24.
 
 **To check**
 
@@ -534,3 +536,57 @@ post-frame callback of `initState`, `_quitNow`, `_confirmAndExit`, `onWindowClos
   text wraps inside the card.
 - Exit with several tabs open, one of them busy printing: the window goes at once, and each log
   file ends with the last output.
+
+## For the owner: where to start
+
+Every section above ends with its own "To check" list. This is the short route through them,
+with the points no agent could settle.
+
+**Before the first start on your own PC**
+
+- According to the spec (section 11, number 2) your `%USERPROFILE%\.nexus_fx-rs` was made by an
+  older build and holds a `sessions.json` copied on 2026-11-30. If that is still so, the app
+  asks "Move sessions to files?" for those old sessions. To work with the Dart app's current
+  sessions instead, either point `sessions_folder` at the Dart folder or delete
+  `%USERPROFILE%\.nexus_fx-rs` so the first-run copy happens again (both are in the README,
+  section Data).
+- The tests and the smoke runs work in temporary folders; none of them is pointed at your real
+  data folders. The first start of the app itself is the first thing that writes there.
+
+**Two open questions**
+
+- Does Alt+letter make the Windows bell sound? The Dart app needed a fix in its Flutter runner
+  for that (`f1d6908`); nobody could listen to the gpui app. Try Alt+1 to Alt+4 and an Alt+letter
+  that is not a shortcut.
+- The powerline prompt: after a green or red notice line (Task 20), is the prompt's trailing
+  coloured space still there?
+
+**Known limit**
+
+- The sessions folder is read synchronously (spec 5.1). On a slow or cloud-synced drive the
+  Sessions dialog waits while the folder is read, at opening and after a save that the folder
+  refused. Dart reads it in the background.
+
+**A route that touches every changed screen**
+
+1. Start: the move question (when `sessions.json` is still in use), then the Sessions dialog.
+2. Sessions dialog: the right-click menus (no icons, shortcut column, red Delete), a folder's
+   "Change Credentials...", Ctrl+click / Shift+click / Ctrl+A, Delete on several, the New
+   Folder dialog with a name that is already taken.
+3. Properties of an SSH session: the web-link rows, "Add link", a name that is already taken.
+4. Connect to a new host: the host-key dialog on the shared card.
+5. Nexus page: the tab strip (open tabs until they shrink, hover an inactive tab in each tab
+   style), the status bar (dot, state, target, Log badge), the resize handle and its dots.
+6. Terminal right-click: Save Output to File, Change Log File, Stop Logging, and the notice
+   line each of them prints above the prompt.
+7. End a session three ways: `exit`, a wrong password, pulling the network. Each shows the
+   overlay with the right buttons and the right one chosen.
+8. Title bar: the brand opens the Sessions dialog; Settings is at the bottom of the sidebar.
+9. Ctrl+Q: the red Exit question, and the window gone at once.
+10. Once on a light theme (for example Light 2026): menus, dialogs and the focus borders.
+
+**Set in `settings.yaml` until there is a Settings screen**
+
+- `nexus_terminal_font_weight`, `nexus_terminal_font_weight_bold`, `nexus_terminal_cell_width`,
+  `nexus_terminal_scroll_speed` (Task 11A), `nexus_tab_width`, `status_bar_font_size` and
+  `sessions_folder`.

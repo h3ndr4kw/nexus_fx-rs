@@ -1,5 +1,9 @@
 # Stage 1B visual ledger
 
+> Superseded where `2026-12-09-sync-b9040a3-visual-ledger.md` covers a screen (dialogs, menus,
+> title bar, sidebar, tab strip, session end, status bar, Sessions and Properties dialogs,
+> startup and exit): compare those against Dart `b9040a3` with the new ledger.
+
 Side-by-side checks of `cargo run -p nexus-app` against the Dart app (commit
 `313ba7f`) at the same window size. Each line: matches / fixed in `<commit>` /
 differs because `<reason>` / to check.

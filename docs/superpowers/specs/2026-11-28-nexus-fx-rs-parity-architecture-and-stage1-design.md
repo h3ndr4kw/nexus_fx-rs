@@ -1,5 +1,10 @@
 # NexusFX Rust: arsitektur dua lapis dan Tahap 1
 
+> **Susulan:** perubahan aplikasi Dart sampai commit `b9040a3` (sesi sebagai berkas, dialog dan
+> status bar baru, overlay akhir sesi) ada di
+> `2026-12-09-nexus-fx-rs-susulan-b9040a3-design.md`. Untuk hal yang dibahas di sana, dokumen
+> itulah yang berlaku.
+
 **Tanggal:** 2026-11-28
 **Proyek:** `C:\Dev\projects\nexus_fx-rs` (Rust + gpui)
 **Acuan:** `C:\Dev\projects\nexus_fx` (Flutter/Dart), commit `313ba7f` (2026-11-28)
