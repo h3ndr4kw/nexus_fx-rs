@@ -1487,6 +1487,16 @@ pub mod test_support {
         (root, cx)
     }
 
+    /// A key pressed and let go, as a keyboard sends it. `simulate_keystrokes`
+    /// sends the press alone, and gpui clicks the focused element when Enter
+    /// or Space is let go.
+    pub fn press_and_release(cx: &mut VisualTestContext, key: &'static str) {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+        cx.run_until_parked();
+    }
+
     /// The modal on top, when it is a `V`.
     pub fn top_modal<V: 'static>(root: &Entity<Root>, cx: &mut VisualTestContext) -> Option<Entity<V>> {
         root.read_with(cx, |r, _| r.modals.top().and_then(|(view, _)| view.clone().downcast::<V>().ok()))

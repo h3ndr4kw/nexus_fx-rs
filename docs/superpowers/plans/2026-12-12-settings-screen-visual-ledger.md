@@ -46,4 +46,9 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   the sentence under "Session Tabs" follows the style.
 - The checkbox by a click on the box, on the text, and with Space while the box has focus; the
   Sessions dialog at the next start follows it.
+- **Space and Enter everywhere else.** The review of this task found that the shared checkbox
+  and the shared button acted twice on one key press (once when the key went down, once when it
+  was let go), so Space left a box as it was. Fixed in both. Worth a try in the dialogs that
+  use them: the checkboxes of Properties and Change Credentials with Space, and a button that
+  stays open after it is pressed with Enter.
 - A window too short for the page: the page scrolls with the wheel.

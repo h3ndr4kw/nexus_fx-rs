@@ -293,7 +293,14 @@ impl RenderOnce for AppButton {
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(look.hover_background.hsla()))
-                    .on_click(move |_, window, cx| click(window, cx))
+                    // gpui also clicks the focused element when Enter or
+                    // Space is let go; the key has run the button already
+                    // when it went down.
+                    .on_click(move |e, window, cx| {
+                        if !e.is_keyboard() {
+                            click(window, cx);
+                        }
+                    })
                     .on_key_down(move |e: &KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                             // A key still held from the dialog before must
@@ -660,5 +667,41 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(*taps.borrow(), vec!["on", "on"]);
+    }
+
+    /// A button that stays where it is when pressed, and counts.
+    struct Counter(Rc<RefCell<usize>>);
+
+    impl Render for Counter {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let presses = self.0.clone();
+            div().size_full().child(app_button("count", "Count", move |_, _| *presses.borrow_mut() += 1))
+        }
+    }
+
+    // gpui clicks the focused element when Enter or Space is let go; the
+    // button itself runs when the key goes down. A button that keeps the
+    // focus must still run once.
+    #[gpui::test]
+    fn a_key_runs_a_button_that_keeps_the_focus_once(cx: &mut TestAppContext) {
+        use crate::shell::root::test_support::press_and_release;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(crate::theme::Theme {
+                app: nexus_core::settings::AppTheme::Dracula,
+                terminal_mode: nexus_core::settings::TerminalThemeMode::FollowAppTheme,
+            });
+        });
+        let presses: Rc<RefCell<usize>> = Rc::default();
+        let count = presses.clone();
+        let (_view, cx) = cx.add_window_view(|_, _| Counter(count));
+        cx.run_until_parked();
+        // A click presses it and gives it the focus.
+        click("count", cx);
+        assert_eq!(*presses.borrow(), 1);
+        press_and_release(cx, "enter");
+        assert_eq!(*presses.borrow(), 2);
+        press_and_release(cx, "space");
+        assert_eq!(*presses.borrow(), 3);
     }
 }

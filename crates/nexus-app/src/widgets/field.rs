@@ -193,7 +193,13 @@ impl RenderOnce for Checkbox {
             .border_color(if focused { p.primary } else { p.input_border }.hsla())
             .when(checked, |d| d.bg(p.primary.hsla()))
             .cursor_pointer()
-            .on_click(move |_, window, cx| click(window, cx))
+            // gpui also clicks the focused element when Space or Enter is
+            // let go; Space has toggled already when it went down.
+            .on_click(move |e, window, cx| {
+                if !e.is_keyboard() {
+                    click(window, cx);
+                }
+            })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "space" {
                     toggle(window, cx);
@@ -219,5 +225,60 @@ mod tests {
         assert_eq!(dialog_field_border(false, true, p), (p.primary, 1.5));
         assert_eq!(dialog_field_border(true, false, p), (p.error, 1.0));
         assert_eq!(dialog_field_border(true, true, p), (p.error, 1.5));
+    }
+
+    use crate::shell::root::test_support::press_and_release;
+    use gpui::{Context, Modifiers, Render, TestAppContext};
+    use nexus_core::settings::TerminalThemeMode;
+    use std::cell::RefCell;
+
+    /// A box that follows what it is asked, and remembers the requests.
+    struct Boxed {
+        checked: bool,
+        asked: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let this = cx.weak_entity();
+            let asked = self.asked.clone();
+            // A row, so that the selector is as small as the box.
+            div().size_full().flex().flex_row().items_start().child(div().debug_selector(|| "box".to_string()).child(checkbox("box", self.checked).on_change(
+                move |value, _, cx| {
+                    asked.borrow_mut().push(value);
+                    let _ = this.update(cx, |b, cx| {
+                        b.checked = value;
+                        cx.notify();
+                    });
+                },
+            )))
+        }
+    }
+
+    // gpui clicks the focused element when Space or Enter is let go; the
+    // box itself toggles when Space goes down.
+    #[gpui::test]
+    fn space_toggles_a_focused_box_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Theme { app: AppTheme::Dracula, terminal_mode: TerminalThemeMode::FollowAppTheme });
+        });
+        let asked: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let log = asked.clone();
+        let (_view, cx) = cx.add_window_view(|_, _| Boxed { checked: false, asked: log });
+        cx.run_until_parked();
+        // A click ticks the box and gives it the focus.
+        let at = cx.debug_bounds("box").expect("the box").center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [true]);
+
+        press_and_release(cx, "space");
+        assert_eq!(*asked.borrow(), [true, false]);
+        press_and_release(cx, "space");
+        assert_eq!(*asked.borrow(), [true, false, true]);
+        // Enter is not the box's key.
+        press_and_release(cx, "enter");
+        assert_eq!(*asked.borrow(), [true, false, true]);
     }
 }

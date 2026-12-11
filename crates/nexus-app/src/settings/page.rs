@@ -192,8 +192,10 @@ impl SettingsPage {
         self.save(move |s| s.nexus_tab_width = width, cx);
     }
 
-    pub(crate) fn set_show_sessions_at_startup(&mut self, show: bool, cx: &mut Context<Self>) {
-        self.save(move |s| s.show_session_dialog_at_startup = show, cx);
+    /// The other value than the file holds when the write happens, so that
+    /// two clicks faster than a write are two toggles.
+    pub(crate) fn toggle_show_sessions_at_startup(&mut self, cx: &mut Context<Self>) {
+        self.save(|s| s.show_session_dialog_at_startup = !s.show_session_dialog_at_startup, cx);
     }
 
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
@@ -211,13 +213,13 @@ impl SettingsPage {
             .flex_shrink_0()
             .cursor_pointer()
             .on_click(move |_: &ClickEvent, _, cx| {
-                let _ = this.update(cx, |page, cx| page.set_show_sessions_at_startup(!checked, cx));
+                let _ = this.update(cx, |page, cx| page.toggle_show_sessions_at_startup(cx));
             })
             .child(div().debug_selector(|| "settings_show_sessions_at_startup".to_string()).child(
-                checkbox("settings-startup-box", checked).on_change(move |value, _, cx| {
-                    // The line around the box would ask for the same again.
+                checkbox("settings-startup-box", checked).on_change(move |_, _, cx| {
+                    // The line around the box must not toggle a second time.
                     cx.stop_propagation();
-                    let _ = box_this.update(cx, |page, cx| page.set_show_sessions_at_startup(value, cx));
+                    let _ = box_this.update(cx, |page, cx| page.toggle_show_sessions_at_startup(cx));
                 }),
             ))
             .child(
@@ -287,7 +289,7 @@ mod tests {
     use super::*;
     use crate::palette::items::PaletteEntry;
     use crate::shell::root::Root;
-    use crate::shell::root::test_support::{modal_count, root_window_with};
+    use crate::shell::root::test_support::{modal_count, press_and_release, root_window_with};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use nexus_core::paths::AppPaths;
 
@@ -476,7 +478,7 @@ mod tests {
         assert_eq!(stored(&root, cx).nexus_tab_style, TabStyle::Attached);
         assert_eq!(shown_labels(&page, cx)[3], label("Attached"));
 
-        // Each of the five boxes opens its own list.
+        // Escape closes a list and picks nothing.
         for selector in &SELECTORS[1..6] {
             click(selector, cx);
             assert_eq!(modal_count(&root, cx), 1, "{selector}");
@@ -484,12 +486,29 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(modal_count(&root, cx), 0, "{selector}");
         }
-        click("settings_app_theme", cx);
-        cx.simulate_input("gruvbox");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(stored(&root, cx).app_theme, AppTheme::GruvboxDark);
+        // Each box opens its own list: a name only that list holds.
+        for (selector, typed) in [
+            ("settings_app_theme", "gruvbox"),
+            ("settings_terminal_theme", "matrix"),
+            ("settings_terminal_font", "consolas"),
+            ("settings_nexus_tab_width", "240"),
+        ] {
+            click(selector, cx);
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(modal_count(&root, cx), 0, "{selector}");
+        }
+        let s = stored(&root, cx);
+        assert_eq!(
+            (s.app_theme, s.nexus_terminal_theme_mode, s.nexus_terminal_font_family, s.nexus_tab_width, s.nexus_tab_style),
+            (AppTheme::GruvboxDark, TerminalThemeMode::MatrixGreen, TerminalFontFamily::Consolas, 240, TabStyle::Attached)
+        );
         assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::GruvboxDark);
+        assert_eq!(
+            shown_labels(&page, cx),
+            [label("Gruvbox Dark"), label("Matrix Green"), label("Consolas"), label("Attached"), label("Fixed 240 px")]
+        );
     }
 
     #[gpui::test]
@@ -507,6 +526,29 @@ mod tests {
         assert!(file(&root, cx).contains("show_session_dialog_at_startup: true\n"));
 
         click("settings_show_sessions_at_startup_label", cx);
+        assert!(!stored(&root, cx).show_session_dialog_at_startup);
+
+        // Space on the box, which the click focused: pressed and let go.
+        click("settings_show_sessions_at_startup", cx);
+        assert!(stored(&root, cx).show_session_dialog_at_startup);
+        press_and_release(cx, "space");
+        assert!(!stored(&root, cx).show_session_dialog_at_startup);
+        press_and_release(cx, "space");
+        assert!(stored(&root, cx).show_session_dialog_at_startup);
+        // The shortcuts of the window still work from there.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar").is_some());
+
+        // Two toggles asked for before the first write has ended are two.
+        page.update(cx, |p, cx| {
+            p.toggle_show_sessions_at_startup(cx);
+            p.toggle_show_sessions_at_startup(cx);
+        });
+        cx.run_until_parked();
+        assert!(stored(&root, cx).show_session_dialog_at_startup);
+        page.update(cx, |p, cx| p.toggle_show_sessions_at_startup(cx));
+        cx.run_until_parked();
         assert!(!stored(&root, cx).show_session_dialog_at_startup);
     }
 
@@ -600,6 +642,7 @@ mod tests {
             p.pick_tab_width(280, cx);
         });
         click("settings_show_sessions_at_startup", cx);
+        click("settings_show_sessions_at_startup_label", cx);
         cx.run_until_parked();
         let (app, mode) = cx.update(|_, cx| (cx.global::<Theme>().app, cx.global::<Theme>().terminal_mode));
         assert_eq!((app, mode), (AppTheme::Dracula, TerminalThemeMode::FollowAppTheme));
