@@ -3,7 +3,7 @@
 //! (and the tests) only talk to a `Workspace` and listen to its events.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -14,7 +14,7 @@ use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
 use crate::paths::{AppPaths, FirstRunImport};
-use crate::session_log::{LogFailure, SessionLogger, saved_output_path, session_log_path};
+use crate::session_log::{LogFailure, SessionLogger, marker_stamp, saved_output_path, session_log_path};
 use crate::sessions::SessionsError;
 use crate::sessions::manager::{ResolvedRoute, SessionManager};
 use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
@@ -91,12 +91,32 @@ struct Session {
     /// message, so a restart only swaps the handle.
     connection: Arc<Mutex<Option<ConnectionHandle>>>,
     status: Mutex<ConnectionStatus>,
-    logger: Option<Arc<SessionLogger>>,
+    /// Shared with the terminal's output tap, which writes to whatever is
+    /// current.
+    log: Arc<Mutex<LogSlot>>,
     /// Counts connections; status from an older one is ignored.
     generation: AtomicU64,
     /// `_wasEverConnected`: the stopped block (and auto-close) only follow
     /// a session that was connected at some point.
     ever_connected: std::sync::atomic::AtomicBool,
+}
+
+/// The log a session writes to now.
+#[derive(Default)]
+struct LogSlot {
+    current: Option<Arc<SessionLogger>>,
+    /// The session is gone: no new log may be put here.
+    closed: bool,
+}
+
+/// Whether two paths name the same file, as far as the text can tell.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let text = |p: &Path| {
+        let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let full = full.to_string_lossy().into_owned();
+        if cfg!(windows) { full.to_lowercase() } else { full }
+    };
+    text(a) == text(b)
 }
 
 struct Inner {
@@ -155,8 +175,28 @@ impl Inner {
 async fn finish(session: Arc<Session>) {
     let _ = tokio::time::timeout(FINISH_WAIT, session.terminal.text(TextScope::Screen)).await;
     session.terminal.shutdown();
-    if let Some(logger) = &session.logger {
+    let logger = {
+        let mut log = lock(&session.log);
+        log.closed = true;
+        log.current.clone()
+    };
+    if let Some(logger) = logger {
         let _ = tokio::time::timeout(FINISH_WAIT, logger.close()).await;
+    }
+}
+
+/// Reports a failing log of session `id` to the subscribers.
+fn log_failures(inner: &Arc<Inner>, id: SessionId) -> impl Fn(LogFailure) + Send + 'static {
+    let weak = Arc::downgrade(inner);
+    move |failure: LogFailure| {
+        if let Some(inner) = weak.upgrade() {
+            inner.emit(WorkspaceEvent::LogFailed {
+                id,
+                message: failure.message,
+                error: failure.error,
+                disk_full: failure.disk_full,
+            });
+        }
     }
 }
 
@@ -337,30 +377,23 @@ impl Workspace {
             }
         });
 
-        let logger = (profile.enable_session_logging && auto_log).then(|| {
+        // Every session is tapped, so a log can be started later.
+        let log = Arc::new(Mutex::new(LogSlot::default()));
+        if profile.enable_session_logging && auto_log {
             let path = session_log_path(&inner.logs_dir(), &profile.name, chrono::Local::now().naive_local());
-            let weak = weak.clone();
-            let logger = Arc::new(SessionLogger::open(
-                path,
-                move |failure: LogFailure| {
-                    if let Some(inner) = weak.upgrade() {
-                        inner.emit(WorkspaceEvent::LogFailed {
-                            id,
-                            message: failure.message,
-                            error: failure.error,
-                            disk_full: failure.disk_full,
-                        });
-                    }
-                },
-                &inner.runtime,
-            ));
-            let tap_logger = logger.clone();
-            let carry: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-            terminal.add_output_tap(move |bytes| {
-                let text = decode_chunk(&mut lock(&carry), bytes);
-                tap_logger.write_output(&text);
-            });
-            logger
+            match SessionLogger::try_open(path, log_failures(inner, id), &inner.runtime) {
+                Ok(logger) => lock(&log).current = Some(Arc::new(logger)),
+                // No log, as in Dart: nothing to show or copy a path of.
+                Err(e) => log_failures(inner, id)(LogFailure::from_io(&e, None)),
+            }
+        }
+        let tap_log = log.clone();
+        let carry: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        terminal.add_output_tap(move |bytes| {
+            let text = decode_chunk(&mut lock(&carry), bytes);
+            if let Some(logger) = &lock(&tap_log).current {
+                logger.write_output(&text);
+            }
         });
 
         let session = Arc::new(Session {
@@ -371,7 +404,7 @@ impl Workspace {
             terminal: terminal.clone(),
             connection: Arc::new(Mutex::new(None)),
             status: Mutex::new(ConnectionStatus::Connecting),
-            logger,
+            log,
             generation: AtomicU64::new(0),
             ever_connected: std::sync::atomic::AtomicBool::new(false),
         });
@@ -514,7 +547,7 @@ impl Workspace {
             if let Some(conn) = lock(&session.connection).clone() {
                 conn.send(command_bytes(command));
             }
-            if let Some(logger) = &session.logger {
+            if let Some(logger) = &lock(&session.log).current {
                 logger.write_command(command);
             }
         }
@@ -562,7 +595,99 @@ impl Workspace {
 
     pub fn log_path(&self, id: SessionId) -> Option<PathBuf> {
         let session = self.inner.session(id)?;
-        session.logger.as_ref().map(|l| l.path().to_path_buf())
+        lock(&session.log).current.as_ref().map(|l| l.path().to_path_buf())
+    }
+
+    /// Sends the session's log to `path` from now on, appending to a file that
+    /// is there; this also starts a log for a session that had none. The old
+    /// file keeps what it recorded, plus a line pointing here. `Ok(false)`
+    /// when `path` is the log already. A file that cannot be opened is an
+    /// error and the old log goes on.
+    pub async fn change_log_file(&self, id: SessionId, path: PathBuf) -> Result<bool, WorkspaceError> {
+        let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
+        let is_current = |log: &LogSlot| log.current.as_ref().is_some_and(|l| same_file(l.path(), &path));
+        if is_current(&lock(&session.log)) {
+            return Ok(false);
+        }
+        self.drain_output(&session).await;
+        let on_failure = log_failures(&self.inner, id);
+        let runtime = self.inner.runtime.clone();
+        let target = path.clone();
+        // The path may be on a slow share, and the caller on any executor.
+        let next = self
+            .inner
+            .runtime
+            .spawn_blocking(move || SessionLogger::try_open(target, on_failure, &runtime))
+            .await
+            .map_err(std::io::Error::other)??;
+        let next = Arc::new(next);
+        // Swapped and marked under the tap's lock, so no output lands between
+        // a file and its marker line.
+        let (replaced, outcome) = {
+            let mut log = lock(&session.log);
+            if log.closed {
+                (Some(next), Err(WorkspaceError::UnknownSession(id)))
+            } else if is_current(&log) {
+                (Some(next), Ok(false))
+            } else {
+                let stamp = marker_stamp(chrono::Local::now().naive_local());
+                let previous = log.current.replace(next.clone());
+                match &previous {
+                    Some(old) => {
+                        next.write_output(&format!("[LOG] {stamp} log continued from {}\r\n", old.path().display()));
+                        old.mute();
+                        old.write_output(&format!("\r\n[LOG] {stamp} log continues in {}\r\n", path.display()));
+                    }
+                    None => next.write_output(&format!("[LOG] {stamp} logging started\r\n")),
+                }
+                (previous, Ok(true))
+            }
+        };
+        if let Some(logger) = replaced {
+            self.close_log(logger).await;
+        }
+        outcome
+    }
+
+    /// Stops the session's log: the file ends with a "logging stopped" line
+    /// and is closed. Returns that file, or `None` when nothing was being
+    /// logged. A restarted session stays unlogged.
+    pub async fn stop_logging(&self, id: SessionId) -> Result<Option<PathBuf>, WorkspaceError> {
+        let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
+        self.drain_output(&session).await;
+        let logger = {
+            let mut log = lock(&session.log);
+            let logger = log.current.take();
+            if let Some(logger) = &logger {
+                logger.mute();
+                let stamp = marker_stamp(chrono::Local::now().naive_local());
+                logger.write_output(&format!("\r\n[LOG] {stamp} logging stopped\r\n"));
+            }
+            logger
+        };
+        let Some(logger) = logger else { return Ok(None) };
+        let path = logger.path().to_path_buf();
+        self.close_log(logger).await;
+        Ok(Some(path))
+    }
+
+    /// Waits (bounded) until the output received so far has reached the log.
+    async fn drain_output(&self, session: &Arc<Session>) {
+        let session = session.clone();
+        let _ = self
+            .inner
+            .runtime
+            .spawn(async move { tokio::time::timeout(FINISH_WAIT, session.terminal.text(TextScope::Screen)).await })
+            .await;
+    }
+
+    /// Flushes and closes a log that is no longer current (bounded).
+    async fn close_log(&self, logger: Arc<SessionLogger>) {
+        let _ = self
+            .inner
+            .runtime
+            .spawn(async move { tokio::time::timeout(FINISH_WAIT, logger.close()).await })
+            .await;
     }
 
     /// Writes the whole buffer (screen and scrollback) to a file under the

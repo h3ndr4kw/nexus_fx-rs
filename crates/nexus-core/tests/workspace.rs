@@ -280,6 +280,8 @@ fn async_methods_work_from_a_non_tokio_executor() {
     block_on_foreign(async {
         let _ = ws.read_text(id, TextScope::Screen).await;
         ws.save_output(id).await.unwrap();
+        ws.change_log_file(id, env.dir.path().join("foreign.log")).await.unwrap();
+        ws.stop_logging(id).await.unwrap();
         ws.close_session_and_flush(id).await;
     });
     assert!(ws.open_sessions().is_empty());
@@ -891,4 +893,227 @@ async fn the_sessions_folder_setting_is_where_sessions_are_opened() {
     let ws = env.start();
     assert_eq!(ws.sessions().lock().unwrap().storage_folder(), shared);
     assert!(shared.join("LOCAL.nxsh").is_file());
+}
+
+// Changing, starting and stopping a session's log file: the port of
+// `test/services/ssh_change_log_file_test.dart`.
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Output as the connection would deliver it, without waiting for the
+/// terminal to take it in.
+async fn output(ws: &Workspace, id: SessionId, text: &str) {
+    ws.terminal(id).unwrap().feed(text.as_bytes().to_vec()).await;
+}
+
+async fn log_has(path: &Path, needle: &str) {
+    eventually(&format!("{needle:?} in {path:?}"), || read(path).contains(needle)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn output_after_the_change_goes_only_to_the_new_file() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let old = ws.log_path(id).unwrap();
+    let picked = env.dir.path().join("picked").join("picked.log");
+
+    output(&ws, id, "before change\r\n").await;
+    assert!(ws.change_log_file(id, picked.clone()).await.unwrap());
+    assert_eq!(ws.log_path(id).as_deref(), Some(picked.as_path()));
+    output(&ws, id, "after change\r\n").await;
+    log_has(&picked, "after change").await;
+
+    let old_text = read(&old);
+    assert!(old_text.contains("before change"), "{old_text}");
+    assert!(!old_text.contains("after change"), "{old_text}");
+    assert!(old_text.ends_with(&format!(" log continues in {}\r\n", picked.display())), "{old_text}");
+    let new_text = read(&picked);
+    assert!(new_text.starts_with("[LOG] "), "{new_text}");
+    assert!(new_text.contains(&format!(" log continued from {}\r\n", old.display())), "{new_text}");
+    assert!(!new_text.contains("before change"), "{new_text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changing_the_log_file_appends_to_one_that_exists() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let existing = env.dir.path().join("existing.log");
+    std::fs::write(&existing, "earlier content\r\n").unwrap();
+
+    ws.change_log_file(id, existing.clone()).await.unwrap();
+    output(&ws, id, "new output\r\n").await;
+    log_has(&existing, "new output").await;
+    assert!(read(&existing).starts_with("earlier content\r\n[LOG] "), "{}", read(&existing));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changing_to_the_current_file_is_a_no_op() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let current = ws.log_path(id).unwrap();
+
+    assert!(!ws.change_log_file(id, current.clone()).await.unwrap());
+    // Windows file names are not case sensitive.
+    let shouted = PathBuf::from(current.to_string_lossy().to_uppercase());
+    if cfg!(windows) {
+        assert!(!ws.change_log_file(id, shouted).await.unwrap());
+    }
+    assert_eq!(ws.log_path(id).as_deref(), Some(current.as_path()));
+    ws.close_session_and_flush(id).await;
+    assert!(!read(&current).contains("[LOG] "), "{}", read(&current));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_file_that_cannot_be_opened_leaves_the_old_log_running() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let current = ws.log_path(id).unwrap();
+    let file = env.dir.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+
+    // The parent is a file, and a folder sits where the file should be.
+    assert!(ws.change_log_file(id, file.join("under.log")).await.is_err());
+    assert!(ws.change_log_file(id, env.dir.path().to_path_buf()).await.is_err());
+
+    assert_eq!(ws.log_path(id).as_deref(), Some(current.as_path()));
+    output(&ws, id, "still logging\r\n").await;
+    log_has(&current, "still logging").await;
+    assert!(!read(&current).contains("log continues in"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_without_a_log_can_start_one() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.nexus_auto_session_logging = false).unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "quiet", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    wait_text(&ws, id, "READY").await;
+    assert!(ws.log_path(id).is_none());
+    let fresh = env.dir.path().join("fresh.log");
+
+    assert!(ws.change_log_file(id, fresh.clone()).await.unwrap());
+    output(&ws, id, "captured\r\n").await;
+    log_has(&fresh, "captured").await;
+    let text = read(&fresh);
+    assert!(text.starts_with("[LOG] ") && text.contains(" logging started\r\n"), "{text}");
+    assert!(!text.contains("READY"), "output from before the log started: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_logging_closes_the_log_with_a_marker() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let path = ws.log_path(id).unwrap();
+
+    output(&ws, id, "kept\r\n").await;
+    assert_eq!(ws.stop_logging(id).await.unwrap(), Some(path.clone()));
+    // The file is complete as soon as the call returns.
+    let text = read(&path);
+    assert!(text.contains("kept") && text.ends_with(" logging stopped\r\n"), "{text}");
+
+    assert!(ws.log_path(id).is_none());
+    output(&ws, id, "not kept\r\n").await;
+    wait_text(&ws, id, "not kept").await;
+    assert_eq!(ws.stop_logging(id).await.unwrap(), None);
+    assert!(!read(&path).contains("not kept"));
+
+    // Logging can start again afterwards.
+    let again = env.dir.path().join("again.log");
+    ws.change_log_file(id, again.clone()).await.unwrap();
+    output(&ws, id, "back on\r\n").await;
+    log_has(&again, "back on").await;
+    assert!(read(&again).contains(" logging started\r\n"));
+}
+
+async fn drop_and_restart(ws: &Workspace, rx: &mut UnboundedReceiver<WorkspaceEvent>, srv: &TestServer, id: SessionId) {
+    srv.close_channel().await;
+    until(rx, is_stopped).await;
+    ws.restart_session(id).unwrap();
+    until(rx, is_connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn change_then_restart_keeps_the_file() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, mut rx, id) = logged_workspace(&env, &srv).await;
+    let kept = env.dir.path().join("kept.log");
+    ws.change_log_file(id, kept.clone()).await.unwrap();
+    output(&ws, id, "first run\r\n").await;
+
+    drop_and_restart(&ws, &mut rx, &srv, id).await;
+    output(&ws, id, "second run\r\n").await;
+    log_has(&kept, "second run").await;
+    assert!(read(&kept).contains("first run"));
+    assert_eq!(ws.log_path(id).as_deref(), Some(kept.as_path()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_then_restart_stays_unlogged() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, mut rx, id) = logged_workspace(&env, &srv).await;
+    let path = ws.log_path(id).unwrap();
+    ws.stop_logging(id).await.unwrap();
+
+    drop_and_restart(&ws, &mut rx, &srv, id).await;
+    output(&ws, id, "after restart\r\n").await;
+    wait_text(&ws, id, "after restart").await;
+    ws.close_session_and_flush(id).await;
+    assert!(!read(&path).contains("after restart"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_is_logged_to_the_file_in_use() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let old = ws.log_path(id).unwrap();
+    let picked = env.dir.path().join("commands.log");
+    ws.change_log_file(id, picked.clone()).await.unwrap();
+
+    ws.send_command(&[id], "uptime");
+    log_has(&picked, "[CMD] uptime").await;
+    assert!(!read(&old).contains("[CMD]"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_log_calls_refuse_a_closed_session() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    ws.close_session_and_flush(id).await;
+    let late = env.dir.path().join("late.log");
+
+    assert!(matches!(ws.change_log_file(id, late.clone()).await, Err(WorkspaceError::UnknownSession(_))));
+    assert!(matches!(ws.stop_logging(id).await, Err(WorkspaceError::UnknownSession(_))));
+    assert!(!late.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_that_cannot_be_opened_at_start_is_reported_and_has_no_path() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    // The logs folder is a file, so no log folder can be made under it.
+    let blocked = env.dir.path().join("blocked");
+    std::fs::write(&blocked, b"x").unwrap();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.logs_folder = blocked.to_string_lossy().into_owned())
+        .unwrap();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "nolog", srv.port);
+    let id = ws.open_session(&profile.id, (100, 30)).unwrap();
+    let seen = until(&mut rx, is_connected).await;
+    assert!(seen.iter().any(|e| matches!(e, WorkspaceEvent::LogFailed { .. })), "{seen:?}");
+    assert!(ws.log_path(id).is_none());
 }

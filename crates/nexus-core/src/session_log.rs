@@ -61,6 +61,11 @@ fn date_time(now: chrono::NaiveDateTime) -> String {
     now.format("%Y-%m-%d_%H-%M-%S").to_string()
 }
 
+/// The time in a `[LOG]` line (Dart `formatDateTime`).
+pub fn marker_stamp(now: chrono::NaiveDateTime) -> String {
+    date_time(now)
+}
+
 /// Replaces the characters Windows forbids in file names, as Dart does.
 fn safe_file_name(name: &str) -> String {
     name.chars()
@@ -129,6 +134,8 @@ struct State {
     dropped_chars: usize,
     closed: bool,
     failed: bool,
+    /// A log that was replaced or stopped no longer reports failures.
+    muted: bool,
 }
 
 struct Shared {
@@ -137,7 +144,18 @@ struct Shared {
     closing: Notify,
 }
 
+fn open_append(path: &Path) -> std::io::Result<File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 impl Shared {
+    fn new() -> Arc<Shared> {
+        Arc::new(Shared { state: Mutex::new(State::default()), wake: Notify::new(), closing: Notify::new() })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -158,26 +176,43 @@ impl SessionLogger {
         on_failure: impl Fn(LogFailure) + Send + 'static,
         runtime: &tokio::runtime::Handle,
     ) -> SessionLogger {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
-            wake: Notify::new(),
-            closing: Notify::new(),
-        });
-        let opened = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| OpenOptions::new().create(true).append(true).open(&path));
-        let file = match opened {
-            Ok(file) => file,
+        match open_append(&path) {
+            Ok(file) => SessionLogger::start(path, file, Box::new(on_failure), runtime),
             Err(e) => {
+                let shared = Shared::new();
                 shared.lock().failed = true;
                 on_failure(LogFailure::from_io(&e, None));
-                return SessionLogger { path, shared, done: Mutex::new(None) };
+                SessionLogger { path, shared, done: Mutex::new(None) }
             }
-        };
+        }
+    }
+
+    /// As `open`, but a file that cannot be opened is an error and gives no
+    /// logger; `on_failure` is for what goes wrong afterwards.
+    pub fn try_open(
+        path: PathBuf,
+        on_failure: impl Fn(LogFailure) + Send + 'static,
+        runtime: &tokio::runtime::Handle,
+    ) -> std::io::Result<SessionLogger> {
+        let file = open_append(&path)?;
+        Ok(SessionLogger::start(path, file, Box::new(on_failure), runtime))
+    }
+
+    fn start(
+        path: PathBuf,
+        file: File,
+        on_failure: Box<dyn Fn(LogFailure) + Send>,
+        runtime: &tokio::runtime::Handle,
+    ) -> SessionLogger {
+        let shared = Shared::new();
         let (done_tx, done_rx) = oneshot::channel();
-        runtime.spawn(flush_task(shared.clone(), file, path.clone(), Box::new(on_failure), done_tx));
+        runtime.spawn(flush_task(shared.clone(), file, path.clone(), on_failure, done_tx));
         SessionLogger { path, shared, done: Mutex::new(Some(done_rx)) }
+    }
+
+    /// Stops failure reports, for a log that is being replaced or stopped.
+    pub fn mute(&self) {
+        self.shared.lock().muted = true;
     }
 
     pub fn path(&self) -> &Path {
@@ -304,12 +339,15 @@ async fn flush_task(
 
 /// Stops the logger for good, drops what is buffered and reports once.
 fn fail(shared: &Shared, on_failure: &(dyn Fn(LogFailure) + Send), path: &Path, error: &std::io::Error) {
-    {
+    let muted = {
         let mut s = shared.lock();
         s.failed = true;
         s.buffer.clear();
+        s.muted
+    };
+    if !muted {
+        on_failure(LogFailure::from_io(error, Some(path.to_path_buf())));
     }
-    on_failure(LogFailure::from_io(error, Some(path.to_path_buf())));
 }
 
 #[cfg(test)]
