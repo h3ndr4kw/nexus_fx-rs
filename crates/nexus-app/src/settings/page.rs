@@ -1070,7 +1070,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(stored(&root, cx).nexus_terminal_scroll_speed, 2.25);
         assert_eq!(text_of(&page, Stepper::ScrollSpeed, cx), "225%");
-        // And by the button.
+        // By the button each write has ended before the next click.
         for _ in 0..5 {
             click("settings_scroll_speed_plus", cx);
         }
@@ -1096,6 +1096,63 @@ mod tests {
         cx.run_until_parked();
         let s = stored(&root, cx);
         assert_eq!((s.nexus_terminal_font_size, s.status_bar_font_size), (19.0, 14.0));
+    }
+
+    // A value typed into the file between two steps is stepped from where
+    // it is, as Dart does.
+    #[gpui::test]
+    fn a_value_between_two_steps_is_stepped_from_where_it_is(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| {
+            s.nexus_terminal_line_height = 1.23;
+            s.nexus_terminal_font_weight = 450;
+            s.status_bar_font_size = 11.7;
+            s.nexus_terminal_font_size = 17.5;
+        });
+        assert_eq!(text_of(&page, Stepper::LineHeight, cx), "123%");
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("17 pt"));
+        assert_eq!(page.read_with(cx, |p, _| status_bar_font_size_text(&p.stored)), "11.7 pt");
+
+        click("settings_line_height_plus", cx);
+        click("settings_font_weight_plus", cx);
+        click("settings_status_bar_font_size_inc", cx);
+        click("settings_font_size_dec", cx);
+        let s = stored(&root, cx);
+        assert_eq!(
+            (s.nexus_terminal_line_height, s.nexus_terminal_font_weight, s.status_bar_font_size, s.nexus_terminal_font_size),
+            (1.28, 550, 12.2, 16.5)
+        );
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("16 pt"));
+
+        // The last step before a bound lands on the bound.
+        store_and_sync(&root, &page, cx, |s| s.nexus_terminal_line_height = 1.995);
+        click("settings_line_height_plus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_line_height, 2.0);
+    }
+
+    #[gpui::test]
+    fn the_font_size_row_is_laid_out_as_dart_lays_it(cx: &mut TestAppContext) {
+        let (_root, _page, cx) = shown(cx);
+        let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        let (list, dec, inc, sample) =
+            (b("settings_font_size", cx), b("settings_font_size_dec", cx), b("settings_font_size_inc", cx), b("settings_font_size_sample", cx));
+        assert_eq!(list.size.width, px(280.0));
+        assert_eq!(dec.left() - list.right(), px(8.0));
+        assert_eq!((dec.size.width, dec.size.height), (px(28.0), px(28.0)));
+        assert_eq!(inc.left() - dec.right(), px(4.0));
+        assert_eq!((inc.size.width, inc.size.height), (px(28.0), px(28.0)));
+        assert_eq!(sample.left() - inc.right(), px(16.0));
+        // The row is as high as the higher of the list and the sample, with
+        // 12 px over it (the Terminal Font row) and under it (Font Weight).
+        let (row_top, row_bottom) = (list.top().min(sample.top()), list.bottom().max(sample.bottom()));
+        assert_eq!(row_top - b("settings_terminal_font", cx).bottom(), px(12.0));
+        let weight = b("settings_font_weight_minus", cx);
+        assert_eq!(weight.top() - row_bottom, px(12.0));
+        // A stepper row is 32 px with 8 px under it.
+        assert_eq!(b("settings_line_height_minus", cx).top() - weight.bottom(), px(8.0));
+        // The hint starts 12 px after "+", and only Font Weight has one.
+        assert_eq!(b("settings_font_weight_hint", cx).left() - b("settings_font_weight_plus", cx).right(), px(12.0));
+        assert!(cx.debug_bounds("settings_line_height_hint").is_none());
     }
 
     #[gpui::test]

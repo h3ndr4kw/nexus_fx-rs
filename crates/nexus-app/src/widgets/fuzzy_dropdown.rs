@@ -141,8 +141,15 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
                 up,
                 available,
                 on_pick: Rc::new(move |index, window, cx| {
-                    // The parent always shows what was picked (`selectedItem`).
-                    let _ = this.update(cx, |d, cx| d.set_selected(Some(index), cx));
+                    // The parent always shows what was picked (`selectedItem`),
+                    // unless its items were swapped while this list was open:
+                    // the index is one of the old list, and the parent sets
+                    // the selection when it has applied the pick.
+                    let _ = this.update(cx, |d, cx| {
+                        if Rc::ptr_eq(&d.items, &items) {
+                            d.set_selected(Some(index), cx);
+                        }
+                    });
                     if let Some(item) = items.get(index) {
                         on_select(item, window, cx);
                     }
@@ -452,6 +459,34 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(picked.borrow().last(), Some(&"beta"));
         assert_eq!(dropdown.read_with(cx, |d, _| d.selected), Some(1));
+    }
+
+    // The Settings page swaps the font sizes when a write ends, which can
+    // be while the list is open.
+    #[gpui::test]
+    fn a_pick_from_a_list_that_was_swapped_while_open(cx: &mut TestAppContext) {
+        let (_root, cx) = root_window(cx);
+        let picked: Rc<RefCell<Vec<u32>>> = Rc::default();
+        let log = picked.clone();
+        let dropdown = cx.update(|_, cx| {
+            cx.new(|_| FuzzyDropdown::new(vec![16, 17, 18, 20], |n| format!("{n} pt"), Some(1), move |n, _, _| log.borrow_mut().push(*n)))
+        });
+        dropdown.update_in(cx, |d, window, cx| d.open(window, cx));
+        cx.run_until_parked();
+        // 17 goes out of use and out of the list; 18 is selected now.
+        dropdown.update(cx, |d, cx| d.set_items(vec![16, 18, 20], Some(1), cx));
+        let shown: (Vec<String>, Option<String>) = dropdown.read_with(cx, |d, _| (d.labels(), d.current_label()));
+        assert_eq!(shown, (vec!["16 pt".to_string(), "18 pt".to_string(), "20 pt".to_string()], Some("18 pt".to_string())));
+        // The open list still shows the four: its third row is 18.
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(*picked.borrow(), [18], "the item of the list that was open");
+        // The box does not take the old index for the new list (20 pt).
+        assert_eq!(dropdown.read_with(cx, |d, _| d.current_label()), Some("18 pt".to_string()));
+
+        // A selection past the end shows the hint, without a panic.
+        dropdown.update(cx, |d, cx| d.set_items(vec![1, 2], Some(7), cx));
+        assert_eq!(dropdown.read_with(cx, |d, _| d.current_label()), None);
     }
 
     #[test]

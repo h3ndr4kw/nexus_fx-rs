@@ -83,6 +83,9 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   write happens). In Dart they count too, because its value changes before the write.
 - The sample's font falls back as the terminal does when the chosen font is not installed
   (Cascadia Mono, then Consolas).
+- A value typed into the file within a hundredth of a bound (line height 1.995) steps onto the
+  bound. Dart ignores a change smaller than 0.01, so its button stays lit and does nothing.
+- The bordered 28 px buttons show no highlight under the pointer; Dart's `InkWell` shows one.
 
 **To check**
 

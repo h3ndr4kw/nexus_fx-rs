@@ -197,7 +197,9 @@ pub fn step_row(row: StepRow, on_step: impl Fn(bool, &mut Window, &mut App) + 's
             move |window, cx| up(true, window, cx),
             p,
         ))
-        .when_some(row.hint, |d, hint| d.child(note(hint, p).ml(px(12.0)).flex_1().min_w_0()))
+        .when_some(row.hint, |d, hint| {
+            d.child(note(hint, p).debug_selector(move || format!("settings_{id}_hint")).ml(px(12.0)).flex_1().min_w_0())
+        })
 }
 
 /// `itemLabel` of the Tab Width dropdown.
