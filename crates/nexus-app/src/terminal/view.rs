@@ -358,6 +358,9 @@ impl EventEmitter<TerminalEvent> for TerminalView {}
 impl TerminalView {
     pub fn new(workspace: Workspace, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let terminal = workspace.terminal(id).expect("the tab's session is open");
+        // Subscribed before the state is read: a session that ends in
+        // between is then seen at least once, by the read or by its event.
+        let mut events = workspace.subscribe();
         let status = workspace.status(id);
         let workspace_for_host = workspace.clone();
         let settings = read_font_settings(&workspace);
@@ -365,7 +368,6 @@ impl TerminalView {
         let colors = cx.global::<Theme>().terminal_colors();
         terminal.set_colors(colors.clone());
 
-        let mut events = workspace.subscribe();
         let task = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 let alive = match event {

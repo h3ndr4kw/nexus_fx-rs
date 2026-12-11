@@ -195,8 +195,10 @@ impl ChangeCredentialsDialog {
                 return (0, Ok(0), 0);
             }
             let result = m.change_credentials(change);
-            // What a refused write put back is still to change.
-            let left = m.summarize_credential_change(change).sessions;
+            // What a refused write put back is still to change. When the
+            // folder could not be read again, memory still shows the change
+            // that was not written: all of it is still to do.
+            let left = if m.load_error().is_some() { planned } else { m.summarize_credential_change(change).sessions };
             (planned, result, left)
         });
         if planned == 0 {
@@ -475,6 +477,28 @@ mod tests {
         assert_eq!(modal_count(&root, cx), 1);
         assert!(done.borrow().is_empty());
         assert_eq!(password_of(&sessions, "a1"), "old");
+    }
+
+    /// Final review: the folder is gone, so the change was not written and
+    /// the manager is read-only. Nothing may be reported as updated.
+    #[gpui::test]
+    fn nothing_counts_as_updated_when_the_folder_cannot_be_read_again(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = sessions_of(&root, cx);
+        let (f, _) = tree(&sessions);
+        let (dialog, done) = open(&sessions, &f, cx);
+        dialog.update_in(cx, |d, window, cx| d.type_username("ops", window, cx));
+        cx.run_until_parked();
+        // Behind the app's back, a file takes the sessions folder's place.
+        let folder = lock(&sessions).storage_folder().to_path_buf();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, b"not a folder").unwrap();
+
+        press("cred-apply", cx);
+
+        assert!(lock(&sessions).load_error().is_some(), "the folder could not be read again");
+        assert_eq!(*done.borrow(), [0], "nothing was written, so nothing is reported as updated");
+        assert_eq!(modal_count(&root, cx), 0, "the dialog closed");
     }
 
     // 'summary follows the fields'
