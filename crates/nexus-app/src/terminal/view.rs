@@ -3,6 +3,7 @@
 //! that fits, sends keys, scrolls with the wheel, zooms per tab.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -23,7 +24,6 @@ use nexus_core::terminal::{GridPoint, Scroll, SelectionRequest, TerminalColors};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::assets::IconName;
-use crate::nexus::view::copy_and_reveal_log;
 use crate::shell::root::Root;
 use crate::shell::toast::ToastKind;
 use crate::terminal::element::{TerminalMetrics, measure_cell, terminal_element};
@@ -247,6 +247,57 @@ pub fn log_failed_text(label: &str, error: &str, disk_full: bool) -> String {
 pub enum TerminalEvent {
     /// `widget.onClose`: Close Tab on the banner or on the session-end overlay.
     CloseTab,
+    /// The session's log started, moved or stopped: what shows it (the
+    /// status bar's badge) is drawn again.
+    LogChanged,
+}
+
+/// What a file action of the terminal's menu reports (`_reportFileResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileNotice {
+    Saved(PathBuf),
+    SaveFailed(String),
+    AlreadyLogging(PathBuf),
+    LogChanged(PathBuf),
+    LogChangeFailed(String),
+    LogStopped(PathBuf),
+    LogStopFailed(String),
+    LogPathCopied(PathBuf),
+}
+
+/// The line written above the prompt: green with a check mark, or red with
+/// a cross for a failure.
+pub fn notice_text(notice: &FileNotice) -> String {
+    let (ok, text) = match notice {
+        FileNotice::Saved(path) => (true, format!("Terminal output saved to {}", path.display())),
+        FileNotice::SaveFailed(e) => (false, format!("Failed to save terminal output: {e}")),
+        FileNotice::AlreadyLogging(path) => (true, format!("Already logging to {}", path.display())),
+        FileNotice::LogChanged(path) => (true, format!("Session log now goes to {}", path.display())),
+        FileNotice::LogChangeFailed(e) => (false, format!("Failed to change the log file: {e}")),
+        FileNotice::LogStopped(path) => (true, format!("Session logging stopped. Log kept at {}", path.display())),
+        FileNotice::LogStopFailed(e) => (false, format!("Failed to stop logging: {e}")),
+        FileNotice::LogPathCopied(path) => (true, format!("Log path copied: {}", path.display())),
+    };
+    if ok { format!("\x1b[32m\u{2714} {text}") } else { format!("\x1b[31m\u{2716} {text}") }
+}
+
+/// The menu's log item: it changes the log file, or starts one.
+pub fn log_menu_label(logging: bool) -> &'static str {
+    if logging { "Change Log File..." } else { "Start Logging to File..." }
+}
+
+/// The file rows of the terminal's menu, in Dart's order: Stop Logging and
+/// Copy Session Log Path only while the session is logged.
+pub fn file_menu_labels(logging: bool) -> Vec<&'static str> {
+    let mut labels = vec!["Save Output to File..."];
+    if logging {
+        labels.push("Copy Session Log Path");
+    }
+    labels.push(log_menu_label(logging));
+    if logging {
+        labels.push("Stop Logging");
+    }
+    labels
 }
 
 /// Settings the view draws with.
@@ -291,6 +342,8 @@ pub struct TerminalView {
     selection: SelectionTracker,
     active: bool,
     phase: TabPhase,
+    /// A log change or stop is under way; a second one waits for it.
+    log_busy: bool,
     /// The overlay button Enter runs (`_endChoice`).
     end_choice: EndChoice,
     /// `_wasEverConnected`.
@@ -357,6 +410,7 @@ impl TerminalView {
             selection: SelectionTracker::default(),
             active: true,
             phase: TabPhase::Connecting,
+            log_busy: false,
             end_choice: EndChoice::Restart,
             // The view is made when its tab is first shown; the session may
             // have connected, and ended, before that.
@@ -605,12 +659,13 @@ impl TerminalView {
     }
 
     /// `_pasteFromClipboard`: false when the clipboard has no text.
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|t| !t.is_empty()) else {
             return false;
         };
         self.terminal.paste(text);
         self.set_selection(SelectionRequest::Clear);
+        self.terminal.scroll(Scroll::Bottom);
         true
     }
 
@@ -623,6 +678,7 @@ impl TerminalView {
                 let _ = this.update(cx, |this, cx| {
                     this.terminal.paste(text);
                     this.set_selection(SelectionRequest::Clear);
+                    this.terminal.scroll(Scroll::Bottom);
                     cx.notify();
                 });
             }
@@ -636,30 +692,117 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// `_saveTerminalOutputToFile`: a green or red line in the terminal and
-    /// a toast.
-    fn save_output(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let (workspace, id, handle) = (self.workspace.clone(), self.id, window.window_handle());
+    /// `_reportFileResult`: the result of a file action, above the prompt.
+    fn report(workspace: &Workspace, id: SessionId, notice: FileNotice) {
+        workspace.write_notice(id, &notice_text(&notice));
+    }
+
+    /// `_safeHostName`: the tab's label, else its host.
+    fn file_label(&self) -> String {
+        self.workspace.session_label(self.id).filter(|label| !label.trim().is_empty()).unwrap_or_else(|| self.host.clone())
+    }
+
+    /// `_saveTerminalOutputToFile`: the whole buffer, scrollback included,
+    /// to a file the user picks. The text is read before the dialog opens,
+    /// so output arriving while it is open is left out. A cancelled dialog
+    /// writes and reports nothing.
+    pub(crate) fn save_output(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, id) = (self.workspace.clone(), self.id);
+        let name = nexus_core::session_log::suggested_output_name(&self.file_label(), chrono::Local::now().naive_local());
         cx.spawn(async move |_, cx| {
-            let (line, text, kind) = match workspace.save_output(id).await {
-                Ok(path) => {
-                    let path = path.display();
-                    (
-                        format!("\r\n\x1b[32m\u{2714} Terminal output saved to: {path}\x1b[0m\r\n"),
-                        format!("Terminal output saved to {path}"),
-                        ToastKind::Success,
-                    )
-                }
-                Err(e) => (
-                    format!("\r\n\x1b[31m\u{2716} Failed to save terminal output: {e}\x1b[0m\r\n"),
-                    format!("Failed to save terminal output: {e}"),
-                    ToastKind::Error,
-                ),
+            let Some(text) = workspace.read_text(id, nexus_core::terminal::TextScope::ScreenAndScrollback).await else {
+                return;
             };
-            workspace.write_local(id, &line);
-            let _ = cx.update(|cx| handle.update(cx, |_, window, cx| toast(text.into(), kind, 4, window, cx)));
+            let directory = workspace.output_dialog_dir();
+            let picked = cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&name)));
+            let notice = match picked.await {
+                Ok(Ok(Some(path))) => match workspace.save_text(path, text).await {
+                    Ok(path) => FileNotice::Saved(path),
+                    Err(e) => FileNotice::SaveFailed(e.to_string()),
+                },
+                Ok(Err(e)) => FileNotice::SaveFailed(e.to_string()),
+                // Cancelled: nothing is written or reported.
+                _ => return,
+            };
+            Self::report(&workspace, id, notice);
         })
         .detach();
+    }
+
+    /// `_changeLogFile`: the session's log goes to a file the user picks,
+    /// from now on; this also starts a log for a session that has none. The
+    /// dialog starts at the current log's folder and name when there is one.
+    fn change_log_file(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.log_busy {
+            return;
+        }
+        let (workspace, id) = (self.workspace.clone(), self.id);
+        let current = workspace.log_path(id);
+        let directory = current
+            .as_ref()
+            .and_then(|path| path.parent())
+            .filter(|dir| dir.is_dir())
+            .map(|dir| dir.to_path_buf())
+            .unwrap_or_else(|| workspace.output_dialog_dir());
+        let name = current
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| nexus_core::session_log::suggested_log_name(&self.file_label(), chrono::Local::now().naive_local()));
+        self.log_busy = true;
+        cx.spawn(async move |this, cx| {
+            let picked = cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&name)));
+            let notice = match picked.await {
+                Ok(Ok(Some(path))) => {
+                    let path = nexus_core::workspace::with_log_extension(path);
+                    Some(match workspace.change_log_file(id, path.clone()).await {
+                        Ok(true) => FileNotice::LogChanged(path),
+                        Ok(false) => FileNotice::AlreadyLogging(path),
+                        Err(e) => FileNotice::LogChangeFailed(e.to_string()),
+                    })
+                }
+                Ok(Err(e)) => Some(FileNotice::LogChangeFailed(e.to_string())),
+                // Cancelled: the log stays where it is and nothing is reported.
+                _ => None,
+            };
+            if let Some(notice) = notice {
+                Self::report(&workspace, id, notice);
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.log_busy = false;
+                cx.emit(TerminalEvent::LogChanged);
+            });
+        })
+        .detach();
+    }
+
+    /// `_stopLogging`: the log file is closed and kept.
+    fn stop_logging(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.log_busy {
+            return;
+        }
+        let (workspace, id) = (self.workspace.clone(), self.id);
+        self.log_busy = true;
+        cx.spawn(async move |this, cx| {
+            match workspace.stop_logging(id).await {
+                Ok(Some(path)) => Self::report(&workspace, id, FileNotice::LogStopped(path)),
+                Ok(None) => {}
+                Err(e) => Self::report(&workspace, id, FileNotice::LogStopFailed(e.to_string())),
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.log_busy = false;
+                cx.emit(TerminalEvent::LogChanged);
+            });
+        })
+        .detach();
+    }
+
+    /// The menu's Copy Session Log Path: the clipboard, and a line saying so.
+    fn copy_log_path(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.workspace.log_path(self.id) {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+            Self::report(&self.workspace, self.id, FileNotice::LogPathCopied(path));
+        }
     }
 
     /// `_showContextMenu` without Find (no find bar yet) and Fullscreen
@@ -718,20 +861,17 @@ impl TerminalView {
                 }),
             ),
             action("Clear Buffer", IconName::ClearAll, None, run(|v, _, cx| v.clear_buffer(cx))),
-            // Dart's shortcut text for this row is the literal "S".
-            action("Save Output to File", IconName::SaveAlt, Some("S"), run(|v, window, cx| v.save_output(window, cx))),
         ];
-        if let Some(path) = self.workspace.log_path(self.id) {
-            let path = path.display().to_string();
-            items.push(action(
-                "Copy Session Log Path",
-                IconName::DescriptionOutlined,
-                None,
-                Rc::new(move |window: &mut Window, cx: &mut App| {
-                    let text = copy_and_reveal_log(&path, cx);
-                    toast(text, ToastKind::Success, 4, window, cx);
-                }),
-            ));
+        let logging = self.workspace.log_path(self.id).is_some();
+        for label in file_menu_labels(logging) {
+            type Handler = fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>);
+            let (icon, handler) = match label {
+                "Save Output to File..." => (IconName::SaveAlt, Self::save_output as Handler),
+                "Copy Session Log Path" => (IconName::DescriptionOutlined, Self::copy_log_path as Handler),
+                "Stop Logging" => (IconName::StopCircleOutlined, Self::stop_logging as Handler),
+                _ => (IconName::DriveFileMoveOutlined, Self::change_log_file as Handler),
+            };
+            items.push(action(label, icon, None, run(handler)));
         }
         items.extend([
             MenuItem::Divider,
@@ -1125,6 +1265,32 @@ mod tests {
         assert_eq!(next_phase(&over, &ConnectionStatus::Connecting, true, "h"), TabPhase::Connecting);
         let banner = TabPhase::FailedBanner("x".into());
         assert_eq!(next_phase(&banner, &ConnectionStatus::Connecting, false, "h"), TabPhase::Connecting);
+    }
+
+    #[test]
+    fn notice_texts_match_dart() {
+        let p = || PathBuf::from("D:/logs/a.log");
+        let green = |text: &str| format!("\x1b[32m\u{2714} {text}");
+        let red = |text: &str| format!("\x1b[31m\u{2716} {text}");
+        assert_eq!(notice_text(&FileNotice::Saved(p())), green("Terminal output saved to D:/logs/a.log"));
+        assert_eq!(notice_text(&FileNotice::SaveFailed("denied".into())), red("Failed to save terminal output: denied"));
+        assert_eq!(notice_text(&FileNotice::AlreadyLogging(p())), green("Already logging to D:/logs/a.log"));
+        assert_eq!(notice_text(&FileNotice::LogChanged(p())), green("Session log now goes to D:/logs/a.log"));
+        assert_eq!(notice_text(&FileNotice::LogChangeFailed("denied".into())), red("Failed to change the log file: denied"));
+        assert_eq!(notice_text(&FileNotice::LogStopped(p())), green("Session logging stopped. Log kept at D:/logs/a.log"));
+        assert_eq!(notice_text(&FileNotice::LogStopFailed("denied".into())), red("Failed to stop logging: denied"));
+        assert_eq!(notice_text(&FileNotice::LogPathCopied(p())), green("Log path copied: D:/logs/a.log"));
+    }
+
+    #[test]
+    fn the_menu_offers_start_logging_without_a_log_and_change_plus_stop_with_one() {
+        assert_eq!(log_menu_label(false), "Start Logging to File...");
+        assert_eq!(log_menu_label(true), "Change Log File...");
+        assert_eq!(file_menu_labels(false), ["Save Output to File...", "Start Logging to File..."]);
+        assert_eq!(
+            file_menu_labels(true),
+            ["Save Output to File...", "Copy Session Log Path", "Change Log File...", "Stop Logging"]
+        );
     }
 
     #[test]

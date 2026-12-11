@@ -304,6 +304,7 @@ impl NexusView {
                 let view = cx.new(|cx| TerminalView::new(workspace, session, window, cx));
                 cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| match event {
                     TerminalEvent::CloseTab => this.close_tab(session, cx),
+                    TerminalEvent::LogChanged => cx.notify(),
                 })
                 .detach();
                 self.terminals.insert(session, view);
@@ -412,20 +413,12 @@ impl NexusView {
     }
 }
 
-/// `copy_log_path`: clipboard, then (Windows) Explorer with the file selected.
+/// The tab menu's Copy Session Log Path: the clipboard and a toast (the
+/// tab's terminal may not be the one on screen).
 fn copy_log_path(path: &str, this: &WeakEntity<NexusView>, cx: &mut App) {
-    let text = copy_and_reveal_log(path, cx);
-    let _ = this.update(cx, |_, cx| cx.emit(NexusEvent::Toast(text, ToastKind::Success, Duration::from_secs(4))));
-}
-
-/// The log-path action shared by the tab and terminal menus: copies `path`,
-/// opens Explorer on it (Windows, when it exists) and returns the toast text.
-pub(crate) fn copy_and_reveal_log(path: &str, cx: &mut App) -> SharedString {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_string()));
-    if cfg!(windows) && std::path::Path::new(path).exists() {
-        let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
-    }
-    format!("Log path copied & opened: {path}").into()
+    let text: SharedString = format!("Log path copied: {path}").into();
+    let _ = this.update(cx, |_, cx| cx.emit(NexusEvent::Toast(text, ToastKind::Success, Duration::from_secs(4))));
 }
 
 // Rendering.
@@ -1440,6 +1433,86 @@ mod tests {
             t.read_with(cx, |t, _| t.phase().clone())
         );
         assert!(cx.debug_bounds("session-end-close").is_some());
+        cleanup(&root, cx);
+    }
+
+    fn screen_text(ws: &Workspace, id: SessionId) -> String {
+        ws.runtime()
+            .block_on(ws.read_text(id, nexus_core::terminal::TextScope::ScreenAndScrollback))
+            .unwrap_or_default()
+    }
+
+    fn connected_tab(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext, Workspace, SessionId, Entity<TerminalView>) {
+        use crate::terminal::view::TabPhase;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        let t = terminal(&view, id, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        wait_for(&t, cx, "connected", |t| *t.phase() == TabPhase::Connected);
+        (root, cx, ws, id, t)
+    }
+
+    // 'cancelling the dialog writes nothing'
+    #[gpui::test]
+    fn a_cancelled_save_dialog_writes_nothing(cx: &mut TestAppContext) {
+        let (root, cx, ws, id, t) = connected_tab(cx);
+        t.update_in(cx, |t, window, cx| t.save_output(window, cx));
+        wait_until(cx, "the save dialog", |cx| cx.did_prompt_for_new_path());
+        let logs = ws.output_dialog_dir();
+        let mut started_in = None;
+        cx.simulate_new_path_selection(|dir| {
+            started_in = Some(dir.to_path_buf());
+            None
+        });
+        cx.run_until_parked();
+        assert_eq!(started_in, Some(logs), "the dialog starts in the logs folder");
+        std::thread::sleep(Duration::from_millis(200));
+        let text = screen_text(&ws, id);
+        assert!(!text.contains("Terminal output saved") && !text.contains("Failed to save"), "{text}");
+        cleanup(&root, cx);
+    }
+
+    // 'saves the buffer to the picked file and reports it in the terminal'
+    #[gpui::test]
+    fn save_output_writes_the_picked_file_and_reports_above_the_prompt(cx: &mut TestAppContext) {
+        let (root, cx, ws, id, t) = connected_tab(cx);
+        ws.write_local(id, "kept-line-for-the-file\r\n");
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nexus-save-test-{}-{n}", std::process::id()));
+        let picked = dir.join("out");
+        t.update_in(cx, |t, window, cx| t.save_output(window, cx));
+        wait_until(cx, "the save dialog", |cx| cx.did_prompt_for_new_path());
+        let answer = picked.clone();
+        cx.simulate_new_path_selection(move |_| Some(answer));
+        let file = dir.join("out.log");
+        wait_until(cx, "the file", |_| file.exists());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("kept-line-for-the-file"));
+        let mut text = String::new();
+        wait_until(cx, "the notice", |_| {
+            text = screen_text(&ws, id);
+            text.contains("Terminal output saved to")
+        });
+        assert!(text.contains("\u{2714} Terminal output saved to"), "{text}");
+        assert!(root.read_with(cx, |r, _| r.toast_text().is_none()), "no toast for file actions");
+        cleanup(&root, cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 'pasting jumps back to the prompt'
+    #[gpui::test]
+    fn a_paste_returns_to_the_prompt(cx: &mut TestAppContext) {
+        let (root, cx, ws, id, t) = connected_tab(cx);
+        ws.write_local(id, &format!("{}filler-done\r\n", "filler\r\n".repeat(300)));
+        wait_until(cx, "the filler", |_| screen_text(&ws, id).contains("filler-done"));
+        let handle = ws.terminal(id).unwrap();
+        handle.scroll(nexus_core::terminal::Scroll::Top);
+        wait_until(cx, "scrolled up", |_| !handle.frame().at_bottom);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("rem".into()));
+        assert!(t.update(cx, |t, cx| t.paste_clipboard(cx)));
+        wait_until(cx, "back at the bottom", |_| handle.frame().at_bottom);
         cleanup(&root, cx);
     }
 

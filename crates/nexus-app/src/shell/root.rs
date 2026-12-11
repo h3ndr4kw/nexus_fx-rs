@@ -666,6 +666,12 @@ impl Root {
         .detach();
     }
 
+    /// The toast on screen (tests).
+    #[cfg(test)]
+    pub(crate) fn toast_text(&self) -> Option<SharedString> {
+        self.toasts.current().map(|toast| toast.text.clone())
+    }
+
     /// Shows a floating toast for `duration`; toasts queue one at a time.
     pub fn show_toast(&mut self, text: SharedString, kind: ToastKind, duration: Duration, cx: &mut Context<Self>) {
         if self.toasts.push(Toast { text, kind, duration }) {

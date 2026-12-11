@@ -86,10 +86,11 @@ pub fn session_log_path(logs_dir: &Path, session_name: &str, now: chrono::NaiveD
     day_dir(logs_dir, now).join(safe_file_name(&format!("session_{name}_{}.log", date_time(now))))
 }
 
-/// `<logs>\nexus\<date>\terminal_<label>_<date>_<time>.log`, the file
-/// "Save Output to File" writes.
-pub fn saved_output_path(logs_dir: &Path, label: &str, now: chrono::NaiveDateTime) -> PathBuf {
-    day_dir(logs_dir, now).join(format!("terminal_{}_{}.log", safe_file_name(label), date_time(now)))
+/// The file name offered when a log is started from the terminal's menu:
+/// `session_<name>_<date>_<time>.log`.
+pub fn suggested_log_name(session_name: &str, now: chrono::NaiveDateTime) -> String {
+    let path = session_log_path(Path::new(""), session_name, now);
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// The file name offered when saving a terminal's output:
@@ -373,10 +374,8 @@ mod tests {
             session_log_path(Path::new(r"D:\L"), "web-01", now),
             PathBuf::from(r"D:\L\nexus\2026-11-28\session_web-01_2026-11-28_09-05-07.log")
         );
-        assert_eq!(
-            saved_output_path(Path::new(r"D:\L"), "web-01", now),
-            PathBuf::from(r"D:\L\nexus\2026-11-28\terminal_web-01_2026-11-28_09-05-07.log")
-        );
+        assert_eq!(suggested_output_name("web-01", now), "terminal_web-01_2026-11-28_09-05-07.log");
+        assert_eq!(suggested_log_name("web-01", now), "session_web-01_2026-11-28_09-05-07.log");
     }
 
     #[test]
@@ -390,10 +389,9 @@ mod tests {
             session_log_path(Path::new(r"D:\L"), "   ", now),
             PathBuf::from(r"D:\L\nexus\2026-11-28\session_terminal_2026-11-28_23-59-01.log")
         );
-        assert_eq!(
-            saved_output_path(Path::new(r"D:\L"), "host:22", now),
-            PathBuf::from(r"D:\L\nexus\2026-11-28\terminal_host_22_2026-11-28_23-59-01.log")
-        );
+        assert_eq!(suggested_output_name("host:22", now), "terminal_host_22_2026-11-28_23-59-01.log");
+        assert_eq!(suggested_log_name("host:22", now), "session_host_22_2026-11-28_23-59-01.log");
+        assert_eq!(suggested_log_name("  ", now), "session_terminal_2026-11-28_23-59-01.log");
     }
 
     #[test]

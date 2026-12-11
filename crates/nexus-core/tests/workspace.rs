@@ -279,7 +279,6 @@ fn async_methods_work_from_a_non_tokio_executor() {
     let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
     block_on_foreign(async {
         let _ = ws.read_text(id, TextScope::Screen).await;
-        ws.save_output(id).await.unwrap();
         ws.change_log_file(id, env.dir.path().join("foreign.log")).await.unwrap();
         ws.stop_logging(id).await.unwrap();
         ws.save_text(env.dir.path().join("foreign-out"), "x".into()).await.unwrap();
@@ -561,7 +560,7 @@ async fn logging_is_off_when_either_switch_is_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn save_output_writes_the_whole_buffer() {
+async fn the_whole_buffer_is_saved_to_the_picked_file() {
     let env = Env::new();
     let srv = server().await;
     let ws = env.start();
@@ -576,15 +575,14 @@ async fn save_output_writes_the_whole_buffer() {
     }
     ws.terminal(id).unwrap().feed(lines.into_bytes()).await;
     wait_text(&ws, id, "scroll-line-99").await;
-    let path = ws.save_output(id).await.unwrap();
-    assert!(path.starts_with(env.logs()), "{path:?}");
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with("terminal_saved_"), "{name}");
+    let text = ws.read_text(id, TextScope::ScreenAndScrollback).await.unwrap();
+    let path = ws.save_text(env.logs().join("picked").join("out"), text).await.unwrap();
+    assert_eq!(path, env.logs().join("picked").join("out.log"), "a name without an extension gets .log");
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(content.contains("scroll-line-0"), "scrollback is included");
     assert!(content.contains("scroll-line-99"));
 
-    assert!(matches!(ws.save_output(SessionId(9999)).await, Err(WorkspaceError::UnknownSession(_))));
+    assert!(ws.read_text(SessionId(9999), TextScope::ScreenAndScrollback).await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

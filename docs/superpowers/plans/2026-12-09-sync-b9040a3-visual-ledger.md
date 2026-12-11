@@ -293,3 +293,44 @@ compare side by side with the Dart app.
 - An SSH session through a jump host: "user@host:port via <jump>".
 - A logged session: the Log badge and its tooltip.
 - A narrow window: the items go in the order above.
+
+## Task 20: Save As, log-file actions and notices in the terminal's menu
+
+**Built from** Dart `b9040a3`: `lib/widgets/ssh_tab_view.dart` (`_showContextMenu`,
+`_saveTerminalOutputToFile`, `_changeLogFile`, `_stopLogging`, `_reportFileResult`,
+`_pasteFromClipboard`, `_pasteSelection`), `lib/screens/nexus_screen_tabs.dart` (the tab menu's
+`copy_log_path`).
+
+- The terminal's right-click menu, after Clear Buffer: "Save Output to File..." (no shortcut
+  text any more), then, while the session is logged, "Copy Session Log Path", then
+  "Change Log File..." (or "Start Logging to File..." for a session without a log) with a
+  folder-with-arrow icon, then, while logged, "Stop Logging" with a stop-in-a-circle icon.
+- Save Output opens the Windows Save dialog in today's log folder (else the logs folder) with
+  `terminal_<tab name>_<date>_<time>.log` filled in. The text is taken before the dialog opens.
+  Cancel writes nothing and says nothing. A name typed without an extension gets `.log`.
+- Change Log File opens the same dialog at the current log's folder with its file name; Start
+  Logging offers `session_<tab name>_<date>_<time>.log`.
+- Every result is one line above the prompt, green with a check mark or red with a cross, with
+  Dart's texts ("Terminal output saved to ...", "Session log now goes to ...", "Already logging
+  to ...", "Session logging stopped. Log kept at ...", "Log path copied: ...", "Failed to ...").
+  No toast for these.
+- The status bar's Log badge follows a log that starts, moves or stops.
+- A paste (Ctrl+V, the menu, or pasting the selection) returns a scrolled-back terminal to the
+  prompt.
+
+**Differs because**
+
+- Copy Session Log Path only copies: Dart also shows the file in its File Explorer page, a later
+  stage (spec 7.1). The Windows Explorer window the earlier Rust build opened is gone, in both
+  the terminal's and the tab's menu. The tab's menu still answers with a toast.
+- The Save dialog lists "All files" only (gpui's dialog has no file-type list to set).
+- A second Change Log File or Stop Logging while one is still running is ignored.
+
+**To check**
+
+- The four rows, their icons and order, with and without a log.
+- The dialog's start folder and the offered name, for Save Output and for Change Log File.
+- The green line above the prompt after each action, and the prompt drawn again under it; with
+  a powerline prompt, its trailing coloured space (Task 11's open point).
+- A red line when the file cannot be written (for example a folder without write access).
+- Stop Logging: the Log badge leaves the status bar and the menu offers Start Logging.

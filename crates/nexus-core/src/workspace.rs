@@ -14,7 +14,7 @@ use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
 use crate::paths::{AppPaths, FirstRunImport};
-use crate::session_log::{LogFailure, SessionLogger, marker_stamp, saved_output_path, session_log_path};
+use crate::session_log::{LogFailure, SessionLogger, marker_stamp, session_log_path};
 use crate::sessions::SessionsError;
 use crate::sessions::manager::{ResolvedRoute, SessionManager};
 use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
@@ -810,23 +810,9 @@ impl Workspace {
             .await;
     }
 
-    /// Writes the whole buffer (screen and scrollback) to a file under the
-    /// logs folder and returns its path.
-    pub async fn save_output(&self, id: SessionId) -> Result<PathBuf, WorkspaceError> {
-        let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
-        let text = session.terminal.text(TextScope::ScreenAndScrollback).await;
-        let path = saved_output_path(&self.inner.logs_dir(), &session.label, chrono::Local::now().naive_local());
-        let target = path.clone();
-        // The caller may not be on a Tokio runtime, so go through the workspace's own.
-        self.inner.runtime.spawn_blocking(move || -> std::io::Result<()> {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&target, text)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
-        Ok(path)
+    /// The session's tab label (the profile's name when it was opened).
+    pub fn session_label(&self, id: SessionId) -> Option<String> {
+        self.inner.session(id).map(|s| s.label.clone())
     }
 
     /// Where a save dialog for terminal output or a log starts: today's log
@@ -865,7 +851,7 @@ impl Workspace {
 }
 
 /// Dart `_askForLogPath`: a file name without a dot gets `.log`.
-fn with_log_extension(path: PathBuf) -> PathBuf {
+pub fn with_log_extension(path: PathBuf) -> PathBuf {
     let Some(name) = path.file_name() else { return path };
     if name.to_string_lossy().contains('.') {
         return path;
