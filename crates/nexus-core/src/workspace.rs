@@ -420,6 +420,20 @@ impl Workspace {
         outcome
     }
 
+    /// Opens the session storage again where the settings now put it
+    /// (Settings > Sessions folder; Dart `openStorage`), by the rules of the
+    /// start, into the shared manager: clones held elsewhere see the
+    /// sessions of that folder. Nothing is moved or deleted, and open
+    /// sessions stay connected.
+    pub fn reopen_sessions(&self) {
+        let inner = &self.inner;
+        // Read first, open without a lock held, then swap.
+        let settings = lock(&inner.settings).get().clone();
+        let import = lock(&inner.import).clone();
+        let sessions = open_sessions(&inner.paths, &settings, &import);
+        *lock(&inner.sessions) = sessions;
+    }
+
     /// Every receiver gets every event emitted after it was created.
     pub fn subscribe(&self) -> UnboundedReceiver<WorkspaceEvent> {
         let (tx, rx) = unbounded_channel();

@@ -37,6 +37,43 @@ fn expand_environment(path: &str, env: &dyn Fn(&str) -> Option<String>) -> Strin
     .into_owned()
 }
 
+/// What an empty "Local shell" setting means, as Settings shows it (Dart
+/// `platformDefaultShell`).
+pub fn default_local_shell() -> &'static str {
+    WINDOWS_DEFAULT_SHELL
+}
+
+/// The line under the Local shell field in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellNote {
+    pub text: String,
+    /// The setting is a path with nothing there: the line is an error.
+    pub missing: bool,
+}
+
+/// Dart `_buildLocalShellRow`: what new local tabs will start. `exists` is
+/// asked about a path after `%VAR%` was expanded; a bare name (`cmd.exe`,
+/// `wsl.exe`) resolves through PATH and is never looked for.
+pub fn local_shell_note(
+    setting: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> ShellNote {
+    let typed = setting.trim();
+    if typed.is_empty() {
+        return ShellNote { text: format!("Using {WINDOWS_DEFAULT_SHELL}  (default)"), missing: false };
+    }
+    let expanded = expand_environment(typed, env);
+    let looks_like_path = expanded.contains(['\\', '/']);
+    if looks_like_path && !exists(&expanded) {
+        return ShellNote {
+            text: format!("Not found: {expanded}. New local tabs fall back to the default."),
+            missing: true,
+        };
+    }
+    ShellNote { text: format!("New local tabs start {expanded}"), missing: false }
+}
+
 /// `-NoLogo` for PowerShell, nothing for other shells.
 fn shell_arguments(program: &str) -> Vec<String> {
     let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_lowercase();
@@ -426,4 +463,57 @@ mod tests {
         s.conn.send(b"echo after-close\n".to_vec());
         s.conn.resize(80, 24);
     }
+
+    // Settings > Local Terminal (`_buildLocalShellRow`).
+    #[test]
+    fn the_shell_note_follows_the_setting() {
+        let env = |name: &str| (name == "TOOLS").then(|| r"D:\t".to_string());
+        let nowhere = |_: &str| false;
+        let everywhere = |_: &str| true;
+        assert_eq!(default_local_shell(), r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let default = ShellNote {
+            text: r"Using %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe  (default)".into(),
+            missing: false,
+        };
+        assert_eq!(local_shell_note("", &env, &nowhere), default);
+        assert_eq!(local_shell_note("   ", &env, &nowhere), default);
+        // A bare name resolves through PATH: it is never looked for.
+        assert_eq!(
+            local_shell_note("cmd.exe", &env, &nowhere),
+            ShellNote { text: "New local tabs start cmd.exe".into(), missing: false }
+        );
+        assert_eq!(
+            local_shell_note(r"%TOOLS%\pwsh.exe", &env, &everywhere),
+            ShellNote { text: r"New local tabs start D:\t\pwsh.exe".into(), missing: false }
+        );
+        assert_eq!(
+            local_shell_note(r"  C:\bin\sh.exe  ", &env, &everywhere).text,
+            r"New local tabs start C:\bin\sh.exe"
+        );
+        assert_eq!(
+            local_shell_note(r"C:\nope\sh.exe", &env, &nowhere),
+            ShellNote {
+                text: r"Not found: C:\nope\sh.exe. New local tabs fall back to the default.".into(),
+                missing: true
+            }
+        );
+        // An unknown variable stays as typed, and such a path does not exist.
+        assert_eq!(
+            local_shell_note(r"%NOPE%\x.exe", &env, &nowhere),
+            ShellNote {
+                text: r"Not found: %NOPE%\x.exe. New local tabs fall back to the default.".into(),
+                missing: true
+            }
+        );
+        assert!(local_shell_note("tools/sh.exe", &env, &nowhere).missing);
+        // The path that is looked for is the expanded one.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let record = |path: &str| {
+            asked.borrow_mut().push(path.to_string());
+            true
+        };
+        local_shell_note(r"%tools%\pwsh.exe", &env, &record);
+        assert_eq!(*asked.borrow(), vec![r"D:\t\pwsh.exe".to_string()]);
+    }
+
 }

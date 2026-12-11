@@ -114,6 +114,11 @@ impl AppPaths {
         self.data_root().join("snippets.json")
     }
 
+    /// The user's Documents folder.
+    pub fn documents(&self) -> &Path {
+        &self.documents
+    }
+
     pub fn default_logs_dir(&self) -> PathBuf {
         self.documents.join("NexusFX").join("logs")
     }

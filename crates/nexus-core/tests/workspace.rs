@@ -1261,3 +1261,118 @@ async fn the_bounded_exit_flush_writes_the_logs_when_there_is_time() {
     ws.close_all_and_flush_within(Duration::from_secs(5)).await;
     assert!(read(&path).contains("last-words"));
 }
+
+/// Every file under `dir` with its bytes, sorted.
+fn bytes_tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out: Vec<(PathBuf, Vec<u8>)> =
+        tree(dir).into_iter().map(|(path, _)| (path.clone(), std::fs::read(&path).unwrap())).collect();
+    out.sort();
+    out
+}
+
+fn set_sessions_folder(ws: &Workspace, folder: &Path) {
+    let folder = folder.to_string_lossy().into_owned();
+    SettingsStore::update_blocking(&ws.settings(), move |s| s.sessions_folder = folder.clone()).unwrap();
+}
+
+// Settings > Sessions folder (`settings.setSessionsFolder` then `openStorage`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopening_reads_the_folder_the_settings_now_name() {
+    let env = Env::new();
+    let ws = env.start();
+    let shared = ws.sessions();
+    let default_before = bytes_tree(&env.paths.default_sessions_dir());
+    assert!(!default_before.is_empty(), "the start put the local profile in the default folder");
+
+    let other = env.dir.path().join("team sessions");
+    {
+        let mut m = SessionManager::open_storage(other.clone(), env.dir.path().join("no-legacy.json"));
+        m.create_session(SessionProfile::new("sess_team".into(), "Team".into(), now())).unwrap();
+    }
+    let other_before = bytes_tree(&other);
+
+    set_sessions_folder(&ws, &other);
+    // The setting alone changes nothing.
+    assert!(shared.lock().unwrap().session("sess_team").is_none());
+
+    ws.reopen_sessions();
+    {
+        // The manager handed out before the call is the one that changed.
+        let m = shared.lock().unwrap();
+        assert!(m.session("sess_team").is_some());
+        assert_eq!(m.storage_folder(), other);
+        assert!(m.load_error().is_none(), "{:?}", m.load_error());
+    }
+    assert!(Arc::ptr_eq(&shared, &ws.sessions()));
+    // Nothing was moved, deleted or rewritten in either folder.
+    assert_eq!(bytes_tree(&env.paths.default_sessions_dir()), default_before);
+    assert_eq!(bytes_tree(&other), other_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopening_on_a_path_that_is_a_file_makes_the_list_read_only() {
+    let env = Env::new();
+    let ws = env.start();
+    let file = env.dir.path().join("not-a-folder.txt");
+    std::fs::write(&file, b"keep me").unwrap();
+    let default_before = bytes_tree(&env.paths.default_sessions_dir());
+
+    set_sessions_folder(&ws, &file);
+    ws.reopen_sessions();
+
+    let sessions = ws.sessions();
+    let mut m = sessions.lock().unwrap();
+    assert!(m.load_error().is_some(), "a file cannot be a sessions folder");
+    assert!(m.create_session(SessionProfile::new("sess_x".into(), "X".into(), now())).is_err());
+    drop(m);
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
+    assert_eq!(bytes_tree(&env.paths.default_sessions_dir()), default_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopening_back_to_the_default_folder_lists_its_sessions_again() {
+    let env = Env::new();
+    let ws = env.start();
+    ws.sessions()
+        .lock()
+        .unwrap()
+        .create_session(SessionProfile::new("sess_home".into(), "Home".into(), now()))
+        .unwrap();
+    let other = env.dir.path().join("empty");
+    std::fs::create_dir_all(&other).unwrap();
+
+    set_sessions_folder(&ws, &other);
+    ws.reopen_sessions();
+    assert!(ws.sessions().lock().unwrap().session("sess_home").is_none());
+
+    set_sessions_folder(&ws, Path::new(""));
+    ws.reopen_sessions();
+    let sessions = ws.sessions();
+    let m = sessions.lock().unwrap();
+    assert!(m.session("sess_home").is_some());
+    assert_eq!(m.storage_folder(), env.paths.default_sessions_dir());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopening_while_the_first_import_is_failed_writes_no_seed() {
+    let env = Env::new();
+    let dart = env.paths.dart_data_root();
+    std::fs::create_dir_all(dart.join("config")).unwrap();
+    std::fs::write(dart.join("sessions.json"), b"{\"version\":1,\"folders\":[],\"sessions\":[]}").unwrap();
+    // Unreadable as a file: the copy fails.
+    std::fs::create_dir(dart.join("config").join("settings.yaml")).unwrap();
+    let ws = env.start();
+    assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)), "{:?}", ws.first_run_import());
+
+    ws.reopen_sessions();
+
+    assert!(ws.sessions().lock().unwrap().session("sess_local_default").is_some());
+    // Creating the data root would end the retry of the import.
+    assert!(!env.paths.data_root().exists(), "reopening must leave no data root while the import is failed");
+}
+
+#[test]
+fn the_documents_folder_is_the_one_given() {
+    let paths = AppPaths::with_roots(Path::new(r"C:\h"), Path::new(r"D:\Docs"));
+    assert_eq!(paths.documents(), Path::new(r"D:\Docs"));
+}
