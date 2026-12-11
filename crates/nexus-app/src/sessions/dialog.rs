@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::Focusable;
 use gpui::{
-    AnyElement, App, AppContext, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    AnyElement, AnyView, App, AppContext, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
     prelude::FluentBuilder, px, relative, svg,
@@ -30,9 +30,9 @@ use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
-use crate::widgets::dialog::{DraggableDialog, close_modal, open_modal, swallow_mouse_down};
-use crate::widgets::field::{ButtonKind, dialog_button, text_field};
+use crate::widgets::app_dialog::{AppDialogSpec, ConfirmSpec, DIALOG_WIDTH, app_button, app_confirm, app_dialog, dialog_layer};
+use crate::widgets::dialog::{DraggableDialog, close_modal, close_modal_view, open_modal};
+use crate::widgets::field::text_field;
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// `_buildTableHeader` / row flex weights: Name, Host, User Name, Protocol,
@@ -194,6 +194,14 @@ fn toast(text: String, kind: ToastKind, secs: u64, window: &mut Window, cx: &mut
     }
 }
 
+/// An action's error. A storage problem is `storage_warning` by then, which
+/// the dialog shows as a line above the table; anything else is a toast.
+fn report_error(what: &str, e: &SessionsError, secs: u64, window: &mut Window, cx: &mut App) {
+    if !matches!(e, SessionsError::Storage(_)) {
+        toast(format!("{what}: {e}"), ToastKind::Error, secs, window, cx);
+    }
+}
+
 /// The dialog's content: everything below the draggable title bar.
 pub struct SessionsDialog {
     sessions: Arc<Mutex<SessionManager>>,
@@ -223,6 +231,11 @@ impl SessionsDialog {
     /// `SessionsDialog.show`: title `Sessions`, `dns_outlined`, 800 x 500 up
     /// to 1020 x 660; the list has the keyboard.
     pub fn open_for(workspace: &Workspace, window: &mut Window, cx: &mut App) {
+        Self::open_entity(workspace, window, cx);
+    }
+
+    /// `open_for`, returning the dialog's content.
+    fn open_entity(workspace: &Workspace, window: &mut Window, cx: &mut App) -> Entity<SessionsDialog> {
         let content = cx.new(|cx| SessionsDialog::new(workspace, window, cx));
         // `onConnectSessions`: the root opens the tab on the Nexus page.
         let handle = window.window_handle();
@@ -237,18 +250,21 @@ impl SessionsDialog {
         .detach();
         let focus = content.read(cx).focus.clone();
         let dialog = cx.new(|cx| {
-            DraggableDialog::new("Sessions", content, window, cx)
+            DraggableDialog::new("Sessions", content.clone(), window, cx)
                 .icon(IconName::DnsOutlined, None)
                 .min_size(800.0, 500.0)
                 .max_size(1020.0, 660.0)
         });
         open_modal(window, cx, dialog, focus);
+        content
     }
 
     fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sessions = workspace.sessions();
         let settings = workspace.settings();
         let show_at_startup = lock_settings(&settings).get().show_session_dialog_at_startup;
+        // `initState`: session files may have changed since the app read them.
+        lock(&sessions).reload();
         let list = SessionList::new(&lock(&sessions));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions... (/ or Ctrl+F)"));
         let subscription = cx.subscribe_in(&search, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
@@ -359,7 +375,7 @@ impl SessionsDialog {
         let sessions = self.sessions.clone();
         let result = lock(&sessions).paste_into(self.list.folder());
         if let Err(e) = result {
-            toast(format!("Cannot paste: {e}"), ToastKind::Error, 4, window, cx);
+            report_error("Cannot paste", &e, 4, window, cx);
         }
         self.list.refresh(&lock(&sessions));
         cx.notify();
@@ -372,7 +388,7 @@ impl SessionsDialog {
         let result = lock(&sessions).duplicate_session(&id);
         match result {
             Ok(dup) => self.list.select_row(&Row::Session(dup.id), &lock(&sessions)),
-            Err(e) => toast(format!("Cannot duplicate: {e}"), ToastKind::Error, 4, window, cx),
+            Err(e) => report_error("Cannot duplicate", &e, 4, window, cx),
         }
         self.list.refresh(&lock(&sessions));
         cx.notify();
@@ -402,7 +418,7 @@ impl SessionsDialog {
         let sessions = self.sessions.clone();
         let result = apply_delete(item, &mut lock(&sessions));
         if let Err(e) = result {
-            toast(format!("Cannot delete: {e}"), ToastKind::Error, 4, window, cx);
+            report_error("Cannot delete", &e, 4, window, cx);
         }
         self.list.refresh(&lock(&sessions));
         cx.notify();
@@ -447,26 +463,33 @@ impl SessionsDialog {
         PropertiesDialog::open_for(self.sessions.clone(), None, parent, on_saved, window, cx);
     }
 
+    /// The Properties dialog of session `id`; saving it comes back to
+    /// `after_save`.
+    fn open_properties(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<PropertiesDialog>> {
+        let on_saved = self.properties_saved(cx);
+        PropertiesDialog::open_for(self.sessions.clone(), Some(id), None, on_saved, window, cx)
+    }
+
     /// `_editSelectedProperties`: the Properties dialog for a session, the
     /// Folder Properties dialog for a folder.
     fn edit_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected_item() {
             Some(ItemRef::Session(id)) => {
-                let on_saved = self.properties_saved(cx);
-                PropertiesDialog::open_for(self.sessions.clone(), Some(id), None, on_saved, window, cx);
+                self.open_properties(id, window, cx);
             }
             Some(ItemRef::Folder(id)) => {
                 let Some(folder) = lock(&self.sessions).folders().iter().find(|f| f.id == id).cloned() else { return };
                 let this = cx.entity().downgrade();
                 let form = FolderForm::properties(&folder.name, &folder.description);
-                NewFolderDialog::open(form, window, cx, move |name, description, window, cx| {
+                let (sessions, parent, except) = (self.sessions.clone(), folder.parent_id.clone(), Some(folder.id.clone()));
+                FolderDialog::open(form, sessions, parent, except, window, cx, move |name, description, window, cx| {
                     let _ = this.update(cx, |d, cx| {
                         let mut updated = folder.clone();
                         updated.name = name;
                         updated.description = description;
                         let result = lock(&d.sessions).update_folder(updated);
                         if let Err(e) = result {
-                            toast(format!("Cannot save the folder: {e}"), ToastKind::Error, 4, window, cx);
+                            report_error("Cannot save the folder", &e, 4, window, cx);
                         }
                         let sessions = d.sessions.clone();
                         d.list.refresh(&lock(&sessions));
@@ -487,13 +510,14 @@ impl SessionsDialog {
         });
         let parent = parent.or_else(|| self.list.folder().map(str::to_string));
         let this = cx.entity().downgrade();
-        NewFolderDialog::open(FolderForm::create(), window, cx, move |name, description, window, cx| {
+        let (sessions, at) = (self.sessions.clone(), parent.clone());
+        FolderDialog::open(FolderForm::create(), sessions, at, None, window, cx, move |name, description, window, cx| {
             let _ = this.update(cx, |d, cx| {
                 let sessions = d.sessions.clone();
                 let result = lock(&sessions).create_folder(parent.as_deref(), &name, &description);
                 match result {
                     Ok(f) => d.list.select_row(&Row::Folder(f.id), &lock(&sessions)),
-                    Err(e) => toast(format!("Cannot create the folder: {e}"), ToastKind::Error, 4, window, cx),
+                    Err(e) => report_error("Cannot create the folder", &e, 4, window, cx),
                 }
                 d.list.refresh(&lock(&sessions));
                 cx.notify();
@@ -524,7 +548,7 @@ impl SessionsDialog {
         drop(m);
         match result {
             Ok(()) => toast(format!("Moved \"{}\" to {target_name}", payload.name), ToastKind::Info, 2, window, cx),
-            Err(e) => toast(format!("Failed to move: {e}"), ToastKind::Error, 3, window, cx),
+            Err(e) => report_error("Failed to move", &e, 3, window, cx),
         }
     }
 
@@ -1122,43 +1146,36 @@ impl SessionsDialog {
                     .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
             )
             .child(div().flex_1())
-            // `ElevatedButton` Connect: accent fill, white label, 24 x 10
-            // padding; Material's disabled look without a selected session.
+            // `AppDialogButton`s, 10 px apart; Connect needs a selected session.
             .child({
-                let button = div()
-                    .id("sessions-connect")
-                    .mr(px(8.0))
-                    .px(px(24.0))
-                    .py(px(10.0))
-                    .rounded(px(4.0))
-                    .text_size(px(12.0));
-                match selected_session {
-                    Some(id) => button
-                        .bg(p.primary.hsla())
-                        .text_color(gpui::white())
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.connect(id.clone(), window, cx))),
-                    None => button.bg(p.text.with_alpha(0.12).hsla()).text_color(p.text.with_alpha(0.38).hsla()),
-                }
-                .child("Connect")
+                let this = cx.entity().downgrade();
+                let enabled = selected_session.is_some();
+                app_button("sessions-connect", "Connect", move |window, cx| {
+                    if let Some(id) = selected_session.clone() {
+                        let _ = this.update(cx, |d, cx| d.connect(id, window, cx));
+                    }
+                })
+                .primary()
+                .enabled(enabled)
             })
-            .child(
-                div()
-                    .id("sessions-close")
-                    .px(px(20.0))
-                    .py(px(10.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(p.input_border.hsla())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.primary.with_alpha(0.08).hsla()))
-                    .text_size(px(12.0))
-                    .text_color(p.primary.hsla())
-                    .on_click(|_, window, cx| close_modal(window, cx))
-                    .child("Close"),
-            )
+            .child(div().w(px(10.0)).flex_none())
+            .child(app_button("sessions-close", "Close", close_modal))
     }
+}
+
+/// `_buildStorageWarning`: 12 px in the error colour with 12 x 6 padding,
+/// one line per problem.
+fn render_storage_warning(warning: &str, p: &AppPalette) -> Div {
+    div()
+        .debug_selector(|| "sessions-storage-warning".to_string())
+        .flex_none()
+        .px(px(12.0))
+        .py(px(6.0))
+        .flex()
+        .flex_col()
+        .text_size(px(12.0))
+        .text_color(p.error.hsla())
+        .children(warning.lines().map(|line| div().child(SharedString::from(line.to_string()))))
 }
 
 impl Render for SessionsDialog {
@@ -1168,7 +1185,12 @@ impl Render for SessionsDialog {
             self.drop_hover = None;
         }
         let sessions = self.sessions.clone();
-        let m = lock(&sessions);
+        let mut m = lock(&sessions);
+        // `_buildStorageWarning`: what is on screen counts as seen.
+        let warning = m.storage_warning();
+        if warning.is_some() {
+            m.mark_warning_seen();
+        }
         let rows = self.list.rows(&m);
         let selected = self.list.selected(&m);
         let selected_row = selected.map(|i| rows[i].clone());
@@ -1193,6 +1215,7 @@ impl Render for SessionsDialog {
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key(e, window, cx)))
             .child(toolbar)
             .child(breadcrumb)
+            .children(warning.map(|warning| render_storage_warning(&warning, p)))
             .child(Self::render_header(p))
             .child(
                 div()
@@ -1225,9 +1248,11 @@ impl Render for SessionsDialog {
     }
 }
 
-/// The texts of the folder `AlertDialog`, which Dart builds twice.
+/// The texts of the folder dialog (`_showFolderDialog`), which Dart opens
+/// for a new folder and for a folder's properties.
 struct FolderForm {
     title: &'static str,
+    icon: IconName,
     description_label: &'static str,
     confirm: &'static str,
     name: String,
@@ -1240,6 +1265,7 @@ impl FolderForm {
     fn create() -> Self {
         FolderForm {
             title: "Create New Folder",
+            icon: IconName::CreateNewFolderOutlined,
             description_label: "Description (optional)",
             confirm: "Create",
             name: "New Folder".into(),
@@ -1252,6 +1278,7 @@ impl FolderForm {
     fn properties(name: &str, description: &str) -> Self {
         FolderForm {
             title: "Folder Properties",
+            icon: IconName::FolderOutlined,
             description_label: "Description",
             confirm: "Save",
             name: name.into(),
@@ -1260,28 +1287,92 @@ impl FolderForm {
     }
 }
 
-/// The folder `AlertDialog` (a new folder, or a folder's properties).
-struct NewFolderDialog {
+/// `_showFolderDialog` on the shared dialog frame: a folder's name and
+/// description. A name the sessions folder cannot take shows as an error
+/// line and the dialog stays open.
+struct FolderDialog {
     title: &'static str,
+    icon: IconName,
     description_label: &'static str,
-    confirm: &'static str,
+    confirm_label: &'static str,
     name: Entity<InputState>,
     description: Entity<InputState>,
-    on_create: OnCreate,
+    sessions: Arc<Mutex<SessionManager>>,
+    /// The folder the name has to be free in, and the folder that may keep
+    /// its own name.
+    parent: Option<String>,
+    except: Option<String>,
+    error: Option<String>,
+    on_confirm: OnConfirm,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Called with the trimmed name and description.
-type OnCreate = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+type OnConfirm = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 
-impl NewFolderDialog {
-    fn open(form: FolderForm, window: &mut Window, cx: &mut App, on_create: impl Fn(String, String, &mut Window, &mut App) + 'static) {
-        let FolderForm { title, description_label, confirm, name, description } = form;
+impl FolderDialog {
+    fn open(
+        form: FolderForm,
+        sessions: Arc<Mutex<SessionManager>>,
+        parent: Option<String>,
+        except: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+        on_confirm: impl Fn(String, String, &mut Window, &mut App) + 'static,
+    ) -> Entity<FolderDialog> {
+        let FolderForm { title, icon, description_label, confirm, name, description } = form;
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let description = cx.new(|cx| InputState::new(window, cx).default_value(description));
         let focus = name.read(cx).focus_handle(cx);
-        let on_create: OnCreate = Rc::new(on_create);
-        let view = cx.new(|_| NewFolderDialog { title, description_label, confirm, name, description, on_create });
-        open_modal(window, cx, view, focus);
+        let on_confirm: OnConfirm = Rc::new(on_confirm);
+        let view = cx.new(|cx| {
+            // `onSubmitted`: Enter in either field confirms.
+            let enter = |this: &mut FolderDialog,
+                         _: &Entity<InputState>,
+                         event: &InputEvent,
+                         window: &mut Window,
+                         cx: &mut Context<FolderDialog>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.confirm(window, cx);
+                }
+            };
+            let subscriptions = vec![cx.subscribe_in(&name, window, enter), cx.subscribe_in(&description, window, enter)];
+            FolderDialog {
+                title,
+                icon,
+                description_label,
+                confirm_label: confirm,
+                name,
+                description,
+                sessions,
+                parent,
+                except,
+                error: None,
+                on_confirm,
+                _subscriptions: subscriptions,
+            }
+        });
+        open_modal(window, cx, view.clone(), focus);
+        view
+    }
+
+    /// Dart's `confirm`: an empty name does nothing, a refused one stays on
+    /// screen with the reason, a usable one closes the dialog.
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let problem = lock(&self.sessions).name_problem(&name, self.parent.as_deref(), true, self.except.as_deref());
+        if let Some(problem) = problem {
+            self.error = Some(problem);
+            cx.notify();
+            return;
+        }
+        let description = self.description.read(cx).value().trim().to_string();
+        let view: AnyView = cx.entity().into();
+        close_modal_view(window, cx, &view);
+        (self.on_confirm)(name, description, window, cx);
     }
 }
 
@@ -1289,47 +1380,35 @@ fn field_label(text: &'static str, p: &AppPalette) -> Div {
     div().mb(px(4.0)).text_size(px(12.0)).text_color(p.text.hsla()).child(text)
 }
 
-impl Render for NewFolderDialog {
+impl Render for FolderDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
-        let (name, description, on_create) = (self.name.clone(), self.description.clone(), self.on_create.clone());
-        div().size_full().flex().items_center().justify_center().child(swallow_mouse_down(
-            div()
-                .id("new-folder-dialog")
-                .w(px(280.0))
-                .p(px(24.0))
-                .flex()
-                .flex_col()
-                .rounded(px(28.0))
-                .bg(p.surface.hsla())
-                .shadow(vec![BoxShadow {
-                    color: Rgba8 { r: 0, g: 0, b: 0, a: 0x4D }.hsla(),
-                    offset: point(px(0.0), px(6.0)),
-                    blur_radius: px(12.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .child(div().text_size(px(14.0)).text_color(p.primary_text().hsla()).child(self.title))
-                .child(div().mt(px(16.0)).child(field_label("Folder Name", p)).child(text_field(&self.name).dense()))
-                .child(div().mt(px(10.0)).child(field_label(self.description_label, p)).child(text_field(&self.description).dense()))
-                .child(
+        let content = div()
+            .flex()
+            .flex_col()
+            .child(field_label("Folder Name", p))
+            .child(text_field(&self.name).dialog_style())
+            .child(div().mt(px(10.0)).child(field_label(self.description_label, p)))
+            .child(text_field(&self.description).dialog_style())
+            .when_some(self.error.clone(), |d, error| {
+                d.child(
                     div()
-                        .mt(px(24.0))
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(dialog_button("new-folder-cancel", ButtonKind::Secondary, "Cancel", close_modal))
-                        .child(dialog_button("new-folder-create", ButtonKind::Primary, self.confirm, move |window, cx| {
-                            let folder = name.read(cx).value().trim().to_string();
-                            let text = description.read(cx).value().trim().to_string();
-                            close_modal(window, cx);
-                            if !folder.is_empty() {
-                                on_create(folder, text, window, cx);
-                            }
-                        })),
-                ),
-        ))
+                        .debug_selector(|| "folder-dialog-error".to_string())
+                        .mt(px(10.0))
+                        .text_size(px(12.0))
+                        .text_color(p.error.hsla())
+                        .child(error),
+                )
+            });
+        let view: AnyView = cx.entity().into();
+        let this = cx.entity();
+        let cancel = app_button("folder-dialog-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
+        let confirm = app_button("folder-dialog-confirm", self.confirm_label, move |window, cx| {
+            this.update(cx, |dialog, cx| dialog.confirm(window, cx));
+        })
+        .primary();
+        let header = AppDialogSpec { title: self.title.into(), icon: self.icon, danger: false, width: DIALOG_WIDTH };
+        dialog_layer(app_dialog(header, content, vec![cancel.into_any_element(), confirm.into_any_element()], None, cx))
     }
 }
 
@@ -1421,8 +1500,190 @@ mod tests {
 #[cfg(test)]
 mod view_tests {
     use super::*;
-    use crate::shell::root::test_support::{modal_count, root_window};
+    use crate::shell::root::test_support::{modal_count, root_window, top_modal};
     use gpui::TestAppContext;
+
+    /// Opens the dialog and returns its content.
+    fn open_dialog(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> Entity<SessionsDialog> {
+        let workspace = root.read_with(cx, |r, _| r.workspace().clone());
+        let dialog = cx.update(|window, cx| SessionsDialog::open_entity(&workspace, window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal_count(root, cx), 1);
+        dialog
+    }
+
+    fn folder_dialog(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> Entity<FolderDialog> {
+        top_modal::<FolderDialog>(root, cx).expect("the folder dialog is on top")
+    }
+
+    fn type_folder_name(root: &Entity<Root>, name: &str, cx: &mut gpui::VisualTestContext) {
+        let input = folder_dialog(root, cx).read_with(cx, |d, _| d.name.clone());
+        let name = name.to_string();
+        cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(name, window, cx)));
+    }
+
+    fn press_confirm(cx: &mut gpui::VisualTestContext) {
+        let confirm = cx.debug_bounds("folder-dialog-confirm").expect("the confirm button").center();
+        cx.simulate_click(confirm, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn folder_error(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        folder_dialog(root, cx).read_with(cx, |d, _| d.error.clone())
+    }
+
+    // 'Folder Properties refuses a name already used'
+    #[gpui::test]
+    fn a_folder_name_that_exists_keeps_the_dialog_open_with_darts_message(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        lock(&sessions).create_folder(None, "one", "").unwrap();
+        let two = lock(&sessions).create_folder(None, "two", "").unwrap();
+        let dialog = open_dialog(&root, cx);
+        dialog.update(cx, |d, _| {
+            let sessions = d.sessions.clone();
+            d.list.select_row(&Row::Folder(two.id.clone()), &lock(&sessions));
+        });
+        dialog.update_in(cx, |d, window, cx| d.edit_properties(window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "Folder Properties is open");
+
+        type_folder_name(&root, "ONE", cx);
+        press_confirm(cx);
+        assert_eq!(modal_count(&root, cx), 2, "the dialog stays open");
+        assert_eq!(folder_error(&root, cx).as_deref(), Some("\"ONE\" already exists in this folder."));
+        assert!(cx.debug_bounds("folder-dialog-error").is_some(), "the error line is drawn");
+        assert_eq!(lock(&sessions).folders().iter().find(|f| f.id == two.id).unwrap().name, "two");
+
+        // Its own name in another case is not a clash; a free name is taken.
+        type_folder_name(&root, "TWO", cx);
+        press_confirm(cx);
+        assert_eq!(modal_count(&root, cx), 1);
+        assert_eq!(lock(&sessions).folders().iter().find(|f| f.id == two.id).unwrap().name, "TWO");
+    }
+
+    // 'New Folder refuses a name that cannot be a folder'
+    #[gpui::test]
+    fn a_reserved_folder_name_is_refused(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let dialog = open_dialog(&root, cx);
+        let before = lock(&sessions).folders().len();
+        dialog.update_in(cx, |d, window, cx| d.new_folder(None, window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "Create New Folder is open");
+
+        for (name, why) in [
+            ("a/b", "A name cannot contain < > : \" / \\ | ? *"),
+            ("CON", "\"CON\" is reserved by Windows."),
+            ("x.", "A name cannot end with a dot or a space."),
+        ] {
+            type_folder_name(&root, name, cx);
+            press_confirm(cx);
+            assert_eq!(modal_count(&root, cx), 2, "{name} keeps the dialog open");
+            assert_eq!(folder_error(&root, cx).as_deref(), Some(why), "{name}");
+        }
+        // An empty name does nothing at all.
+        type_folder_name(&root, "   ", cx);
+        press_confirm(cx);
+        assert_eq!(modal_count(&root, cx), 2);
+        assert_eq!(lock(&sessions).folders().len(), before, "nothing was created");
+
+        // Enter in the field confirms a usable name.
+        type_folder_name(&root, "Lab", cx);
+        let input = folder_dialog(&root, cx).read_with(cx, |d, _| d.name.clone());
+        cx.update(|window, cx| {
+            let focus = input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(lock(&sessions).folders().iter().any(|f| f.name == "Lab"));
+    }
+
+    // 'opening the window reads the folder again'
+    #[gpui::test]
+    fn opening_the_dialog_shows_a_session_file_added_outside(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        assert!(lock(&sessions).uses_folder());
+        let folder = lock(&sessions).storage_folder().to_path_buf();
+        std::fs::write(folder.join("added.nxsh"), r#"{"format":"nxsh","version":1,"host":"h"}"#).unwrap();
+        assert!(!lock(&sessions).sessions().iter().any(|s| s.name == "added"), "not read yet");
+
+        let dialog = open_dialog(&root, cx);
+        let added = lock(&sessions).sessions().iter().find(|s| s.name == "added").map(|s| s.id.clone());
+        let added = added.expect("the dialog read the folder again");
+        let rows = dialog.read_with(cx, |d, _| d.list.rows(&lock(&d.sessions)));
+        assert!(rows.contains(&Row::Session(added)), "{rows:?}");
+        assert!(cx.debug_bounds("sessions-storage-warning").is_none(), "nothing to warn about");
+    }
+
+    // 'files that cannot be read are announced'
+    #[gpui::test]
+    fn files_that_cannot_be_read_are_announced(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let folder = lock(&sessions).storage_folder().to_path_buf();
+        std::fs::write(folder.join("bad.nxsh"), "{").unwrap();
+        open_dialog(&root, cx);
+        assert_eq!(
+            lock(&sessions).storage_warning().as_deref(),
+            Some("1 file could not be read and is left as it is.")
+        );
+        assert!(cx.debug_bounds("sessions-storage-warning").is_some(), "the line is drawn");
+    }
+
+    /// Review Focus 4: a change that the folder did not take is a line above
+    /// the table, and the row shows what is on disk.
+    #[gpui::test]
+    fn an_outside_change_shows_the_warning_line_not_a_toast(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let mut web = SessionProfile::new("sess_web".into(), "web01".into(), chrono::Local::now().naive_local());
+        web.protocol = SessionProtocol::Ssh;
+        web.host = "web01.example".into();
+        lock(&sessions).create_session(web).unwrap();
+        let dialog = open_dialog(&root, cx);
+        assert!(cx.debug_bounds("sessions-storage-warning").is_none());
+
+        // Changed behind the app's back, after the dialog read the folder.
+        let file = lock(&sessions).storage_folder().join("web01.nxsh");
+        let text = std::fs::read_to_string(&file).unwrap().replacen("web01.example", "web01.outside", 1);
+        std::fs::write(&file, text).unwrap();
+
+        let properties = dialog.update_in(cx, |d, window, cx| d.open_properties("sess_web".into(), window, cx));
+        let properties = properties.expect("Properties");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
+        properties.update_in(cx, |p, window, cx| p.rename_and_save("web02", window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(modal_count(&root, cx), 1, "Properties closed; the Sessions window reports");
+        // The store names the session as the refused change had it.
+        let expected = "\"web02\" changed outside the app, so your change was not saved. Make it again.";
+        assert_eq!(lock(&sessions).storage_warning().as_deref(), Some(expected));
+        assert!(cx.debug_bounds("sessions-storage-warning").is_some(), "the line is drawn");
+        assert!(root.read_with(cx, |r, _| r.toast_text().is_none()), "not a toast");
+        let m = lock(&sessions);
+        let on_disk = m.session("sess_web").expect("still there");
+        assert_eq!((on_disk.name.as_str(), on_disk.host.as_str()), ("web01", "web01.outside"));
+        let rows = dialog.read_with(cx, |d, _| d.list.rows(&m));
+        assert!(rows.contains(&Row::Session("sess_web".into())));
+    }
+
+    #[gpui::test]
+    fn the_footer_buttons_connect_and_close(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_dialog(&root, cx);
+        let connect = cx.debug_bounds("sessions-connect").expect("Connect");
+        let close = cx.debug_bounds("sessions-close").expect("Close");
+        assert_eq!(f32::from(close.left() - connect.right()), 10.0, "10 px apart");
+        cx.simulate_click(close.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 0);
+    }
 
     fn open_sessions(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) {
         let workspace = root.read_with(cx, |r, _| r.workspace().clone());
@@ -1467,7 +1728,7 @@ mod view_tests {
         assert_eq!(modal_count(&root, cx), 2, "Folder Properties is open");
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("Bench");
-        let save = cx.debug_bounds("new-folder-create").expect("Save").center();
+        let save = cx.debug_bounds("folder-dialog-confirm").expect("Save").center();
         cx.simulate_click(save, gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(modal_count(&root, cx), 1);

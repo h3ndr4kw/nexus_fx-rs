@@ -334,3 +334,43 @@ compare side by side with the Dart app.
   a powerline prompt, its trailing coloured space (Task 11's open point).
 - A red line when the file cannot be written (for example a folder without write access).
 - Stop Logging: the Log badge leaves the status bar and the menu offers Start Logging.
+
+## Task 21: the Sessions dialog reads the folder again and reports storage problems
+
+**Built from** Dart `b9040a3`: `lib/screens/sessions_screen.dart` (`initState`, `_buildStorageWarning`,
+`_showFolderDialog`, `_createNewFolder`, `_editSelectedProperties`, `_buildDialogFooter`); tests
+`test/widgets/sessions_storage_test.dart`.
+
+- Opening the dialog reads the sessions folder again: a session file added, changed or removed
+  outside the app shows without a restart.
+- A storage warning is a line between the breadcrumb and the table header: 12 px, error colour,
+  12 px side and 6 px top/bottom padding, one line per problem. Texts as in Dart, for example
+  "1 file could not be read and is left as it is." and "\"<name>\" changed outside the app, so
+  your change was not saved. Make it again."
+- A change the folder did not take (paste, duplicate, delete, move, folder create or save,
+  session save) is reported by that line and the list shows what is on disk. It is no longer a
+  toast. Other errors are still toasts.
+- Create New Folder and Folder Properties are on the shared dialog frame, 460 px wide: header
+  icon (folder-with-plus, folder outline) and title, "Folder Name" and "Description (optional)"
+  / "Description" fields in the dialog field style, Cancel and Create / Save. A name that cannot
+  be used shows as a 12 px error line under the fields and the dialog stays open; an empty name
+  does nothing. Enter in a field confirms.
+- Footer: Connect (primary; dimmed without a selected session) and Close as shared buttons,
+  10 px apart.
+
+**Differs because**
+
+- The field labels sit above the fields. Dart draws them inside the field and floats them to
+  the border when the field has text (Material `labelText`); the Rust field has no such label.
+- Session Properties closes when the folder did not take the save, and the Sessions window
+  shows the line, as in Dart. Its name check ("already exists in this folder") is Task 24.
+
+**To check**
+
+- The warning line: drop an unreadable `.nxsh` file into the sessions folder, open the dialog.
+- Folder dialogs against Dart: sizes, the header, the two fields, the error line's place, the
+  buttons.
+- Type an existing folder's name in another case ("ONE" for "one"): the dialog stays with
+  "\"ONE\" already exists in this folder."
+- The footer buttons' look and spacing; Connect dimmed with a folder selected.
+

@@ -59,6 +59,7 @@ icons! {
     Edit => "edit.svg",
     FileCopyOutlined => "file_copy_outlined.svg",
     Folder => "folder.svg",
+    FolderOutlined => "folder_outlined.svg",
     FolderShared => "folder_shared.svg",
     FolderSpecialOutlined => "folder_special_outlined.svg",
     PasteOutlined => "paste_outlined.svg",

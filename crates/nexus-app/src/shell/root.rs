@@ -1386,6 +1386,11 @@ pub mod test_support {
         (root, cx)
     }
 
+    /// The modal on top, when it is a `V`.
+    pub fn top_modal<V: 'static>(root: &Entity<Root>, cx: &mut VisualTestContext) -> Option<Entity<V>> {
+        root.read_with(cx, |r, _| r.modals.top().and_then(|(view, _)| view.clone().downcast::<V>().ok()))
+    }
+
     pub fn modal_count(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
         root.read_with(cx, |r, _| r.modals.len())
     }

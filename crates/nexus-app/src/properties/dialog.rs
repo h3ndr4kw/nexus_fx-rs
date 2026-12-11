@@ -324,7 +324,13 @@ impl PropertiesDialog {
             Some(_) => m.update_session(profile.clone()),
         };
         drop(m);
-        if let Err(e) = written {
+        // A storage problem (the sessions folder took part of the change, or
+        // none) is `storage_warning`, which the Sessions window shows as a
+        // line: the dialog closes, as in Dart. Anything else is a toast and
+        // the dialog stays.
+        if let Err(e) = &written
+            && !matches!(e, nexus_core::sessions::SessionsError::Storage(_))
+        {
             if let Some(Some(root)) = window.root::<Root>() {
                 let text: SharedString = format!("Cannot save the session: {e}").into();
                 root.update(cx, |root, cx| root.show_toast(text, ToastKind::Error, Duration::from_secs(4), cx));
@@ -334,6 +340,15 @@ impl PropertiesDialog {
         }
         close_modal(window, cx);
         (self.on_saved)(profile, connect, window, cx);
+    }
+
+    /// For the tests of the dialogs that open this one: types a name and
+    /// presses OK.
+    #[cfg(test)]
+    pub(crate) fn rename_and_save(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.to_string();
+        self.inputs.name.update(cx, |state, cx| state.set_value(name, window, cx));
+        self.save(false, window, cx);
     }
 
     fn set_check(&mut self, apply: fn(&mut PropertiesForm, bool), value: bool, cx: &mut Context<Self>) {
@@ -858,6 +873,34 @@ mod tests {
         let stored = m.sessions().iter().find(|s| s.name == "Box").expect("saved");
         assert_eq!(stored.host, "10.0.0.9");
         assert_eq!(*saved.borrow(), vec![(stored.id.clone(), false)]);
+    }
+
+    /// Dart closes Properties and lets the Sessions window show the storage
+    /// warning; the change that was not saved is not a toast.
+    #[gpui::test]
+    fn a_storage_problem_closes_the_dialog_without_a_toast(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let mut web = nexus_core::sessions::model::SessionProfile::new(
+            "sess_web".into(),
+            "web01".into(),
+            chrono::Local::now().naive_local(),
+        );
+        web.protocol = SessionProtocol::Ssh;
+        web.host = "web01.example".into();
+        lock(&sessions).create_session(web).unwrap();
+        let file = lock(&sessions).storage_folder().join("web01.nxsh");
+        let text = std::fs::read_to_string(&file).unwrap().replacen("web01.example", "web01.outside", 1);
+        std::fs::write(&file, text).unwrap();
+
+        let (_, dialog, saved) = open(&root, Some("sess_web".into()), None, cx);
+        dialog.update_in(cx, |d, window, cx| d.rename_and_save("web02", window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(modal_count(&root, cx), 0, "the dialog closed");
+        assert_eq!(saved.borrow().len(), 1, "the Sessions window is told, so it shows the warning line");
+        assert!(root.read_with(cx, |r, _| r.toast_text().is_none()), "not a toast");
+        assert_eq!(lock(&sessions).session("sess_web").unwrap().name, "web01", "what is on disk");
     }
 
     #[gpui::test]
