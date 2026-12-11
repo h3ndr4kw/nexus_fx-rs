@@ -90,6 +90,20 @@ impl<T: Clone + 'static> FuzzyDropdown<T> {
         self.selected.and_then(|i| self.items.get(i)).map(self.label)
     }
 
+    /// Other items to pick from, and which of them is selected. A list
+    /// that is open keeps the items it was opened with.
+    pub fn set_items(&mut self, items: Vec<T>, selected: Option<usize>, cx: &mut Context<Self>) {
+        self.items = Rc::new(items);
+        self.selected = selected;
+        cx.notify();
+    }
+
+    /// The labels of the items, in order (tests).
+    #[cfg(test)]
+    pub(crate) fn labels(&self) -> Vec<String> {
+        self.items.iter().map(self.label).collect()
+    }
+
     /// The selection after the parent applied a pick (or any other change).
     pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
         self.selected = selected;

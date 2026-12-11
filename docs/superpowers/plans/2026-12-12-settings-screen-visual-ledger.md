@@ -52,3 +52,46 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   use them: the checkboxes of Properties and Change Credentials with Space, and a button that
   stays open after it is pressed with Enter.
 - A window too short for the page: the page scrolls with the wheel.
+
+## Task 4: the font size row, the stepper rows and the status bar font size
+
+**Built from** `settings_screen.dart` `_stepperRow` (lines 84–140), `build` (lines 236–385) and
+`_buildStatusBarFontSizeRow` (lines 781–827).
+
+- **Terminal Font Size**: the dropdown (9 to 32 pt, as `N pt`; a size typed into
+  `settings.yaml` that is not in the list, such as 17, is in it while it is in use), then two
+  28 px bordered buttons "−" and "+" (one point, 8 to 36), then a box with a terminal icon,
+  `nexus@terminal:~ $` in the terminal font at that size (drawn between 10 and 18 pt) and
+  `(N pt)`.
+- **Font Weight** (100 to 900 by 100, with "Bold text is 700 (nexus_terminal_font_weight_bold in
+  settings.yaml)." beside it), **Line Height** (80% to 200% by 5), **Cell Width** (80% to 150% by
+  5), **Scroll Speed** (25% to 400% by 25): a label, a round "−", the value in 52 px, a round
+  "+". A button at its bound is dimmed and does nothing.
+- **Status Bar Font Size**: "−", the value as `11.5 pt` in 56 px, "+" (half a point, 10 to 18),
+  with the same bordered buttons as the font size.
+- Every step shows at once in open terminals and in the status bar of the Nexus page.
+
+**Differs because**
+
+- No **Zoom** row between the font size and Font Weight (it follows as its own piece of work).
+- Status Bar Font Size is the last row of Theme & Font; in Dart it closes the tab beacon
+  section, which Rust does not have.
+- The round buttons are 32 px with the icon in the secondary text colour, and 38 % of the
+  primary text colour when disabled. Dart takes both from Material 3's `IconButton` at compact
+  density; the exact colours of its theme were not measured.
+- Clicks faster than the writes each count (the step is taken from the stored value when the
+  write happens). In Dart they count too, because its value changes before the write.
+- The sample's font falls back as the terminal does when the chosen font is not installed
+  (Cascadia Mono, then Consolas).
+
+**To check**
+
+- The font size row next to Dart's: the gaps (8 px, 4 px, 16 px), the two buttons, the sample
+  box and how it grows with the size up to 18 pt.
+- The four stepper rows: row height (32 px and 8 px under it), the round highlight under the
+  pointer, the dimmed button at a bound, the tooltips "Decrease" and "Increase".
+- With a terminal open on the Nexus page: weight, line height, cell width and font size change
+  in it at once; Scroll Speed inside `less`.
+- Status Bar Font Size with a tab open: the bar grows and shrinks.
+- A window narrower than the font size row (about 780 px with the sidebar shown): the sample
+  box is cut at the edge.

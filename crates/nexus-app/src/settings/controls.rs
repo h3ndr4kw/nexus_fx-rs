@@ -1,8 +1,15 @@
 //! The parts the rows of the Settings page are made of.
 
-use gpui::{Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use std::rc::Rc;
+
+use gpui::{
+    App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+};
 use nexus_core::settings::TabStyle;
 
+use crate::assets::IconName;
+use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::AppPalette;
 
 /// Width of a row's label (`SizedBox(width: 140)`).
@@ -42,6 +49,155 @@ pub fn control_row(label: &'static str, selector: &'static str, control: impl In
 /// A sentence under a section title or a control (11 px, muted).
 pub fn note(text: impl Into<SharedString>, p: &AppPalette) -> Div {
     div().flex_shrink_0().text_size(px(11.0)).text_color(p.muted().hsla()).child(text.into())
+}
+
+/// `next` of `_stepperRow`: within the range, and rounded to two decimals
+/// so that repeated steps do not drift.
+pub fn stepped(value: f64, delta: f64, min: f64, max: f64) -> f64 {
+    ((value + delta).clamp(min, max) * 100.0).round() / 100.0
+}
+
+pub fn can_step_down(value: f64, min: f64) -> bool {
+    value > min + 0.001
+}
+
+pub fn can_step_up(value: f64, max: f64) -> bool {
+    value < max - 0.001
+}
+
+/// `_percent`.
+pub fn percent(value: f64) -> String {
+    format!("{}%", (value * 100.0).round() as i64)
+}
+
+/// `availableFontSizes`.
+pub const FONT_SIZES: [f64; 14] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 24.0, 28.0, 32.0];
+
+/// The sizes the font size list offers: Dart's, and the size in use at
+/// its place when it is none of them.
+pub fn font_size_choices(current: f64) -> Vec<f64> {
+    let mut sizes = FONT_SIZES.to_vec();
+    if !sizes.contains(&current) {
+        sizes.push(current);
+        sizes.sort_by(f64::total_cmp);
+    }
+    sizes
+}
+
+/// `itemLabel` of the font size list (`toInt`).
+pub fn font_size_label(size: &f64) -> String {
+    format!("{} pt", *size as i64)
+}
+
+/// The bordered 28 px button beside a value (an `InkWell` around a
+/// `Container`). At a bound it looks the same and does nothing.
+pub fn square_button(
+    selector: &'static str,
+    icon: IconName,
+    tooltip: &'static str,
+    enabled: bool,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    div()
+        .id(selector)
+        .debug_selector(move || selector.to_string())
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .bg(p.surface.hsla())
+        .border_1()
+        .border_color(p.input_border.hsla())
+        .tooltip(dart_tooltip(tooltip))
+        .when(enabled, |d| d.cursor_pointer().on_click(move |_: &ClickEvent, window, cx| on_press(window, cx)))
+        .child(svg().path(icon.path()).size(px(14.0)).text_color(p.text.hsla()))
+}
+
+/// Material's `IconButton` at compact density with a 14 px icon: 32 px,
+/// a round highlight under the pointer; dimmed and dead when disabled.
+fn icon_button(
+    selector: String,
+    icon: IconName,
+    tooltip: &'static str,
+    enabled: bool,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    let hover = p.ink().with_alpha(0.08);
+    let colour = if enabled { p.text } else { p.primary_text().with_alpha(0.38) };
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .tooltip(dart_tooltip(tooltip))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(hover.hsla())).on_click(move |_: &ClickEvent, window, cx| on_press(window, cx))
+        })
+        .child(svg().path(icon.path()).size(px(14.0)).text_color(colour.hsla()))
+}
+
+/// What a `_stepperRow` shows.
+pub struct StepRow {
+    /// The Dart id: the buttons are `settings_<id>_minus` and `_plus`.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub value: String,
+    pub can_down: bool,
+    pub can_up: bool,
+    pub hint: Option<String>,
+}
+
+/// `_stepperRow`: the label, "−", the value in 52 px, "+" and a hint, with
+/// 8 px under the row. `on_step` hears `true` for "+".
+pub fn step_row(row: StepRow, on_step: impl Fn(bool, &mut Window, &mut App) + 'static, p: &AppPalette) -> Div {
+    let id = row.id;
+    let down = Rc::new(on_step);
+    let up = down.clone();
+    div()
+        .pb(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .child(row_label(row.label, p))
+        .child(icon_button(
+            format!("settings_{id}_minus"),
+            IconName::Remove,
+            "Decrease",
+            row.can_down,
+            move |window, cx| down(false, window, cx),
+            p,
+        ))
+        .child(
+            div()
+                .debug_selector(move || format!("settings_{id}_value"))
+                .w(px(52.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(p.primary_text().hsla())
+                .child(row.value),
+        )
+        .child(icon_button(
+            format!("settings_{id}_plus"),
+            IconName::Add,
+            "Increase",
+            row.can_up,
+            move |window, cx| up(true, window, cx),
+            p,
+        ))
+        .when_some(row.hint, |d, hint| d.child(note(hint, p).ml(px(12.0)).flex_1().min_w_0()))
 }
 
 /// `itemLabel` of the Tab Width dropdown.
@@ -91,5 +247,52 @@ mod tests {
             tab_style_note(TabStyle::Attached),
             "Tab aktif menyatu langsung dengan area di bawahnya, sedangkan tombol Close All dibuat netral agar tidak tertekan tidak sengaja."
         );
+    }
+
+    // `_stepperRow` `next`.
+    #[test]
+    fn a_step_is_clamped_and_does_not_drift() {
+        assert_eq!(stepped(1.2, 0.05, 0.8, 2.0), 1.25);
+        let mut value = 0.8;
+        for _ in 0..20 {
+            value = stepped(value, 0.05, 0.8, 2.0);
+        }
+        assert_eq!(value, 1.8);
+        assert_eq!(stepped(2.0, 0.05, 0.8, 2.0), 2.0);
+        assert_eq!(stepped(100.0, -100.0, 100.0, 900.0), 100.0);
+        assert_eq!(stepped(0.5, -0.25, 0.25, 4.0), 0.25);
+        // A value typed into the file steps from where it is.
+        assert_eq!(stepped(450.0, 100.0, 100.0, 900.0), 550.0);
+    }
+
+    #[test]
+    fn a_bound_ends_the_steps_in_its_direction() {
+        assert!(!can_step_up(2.0, 2.0));
+        assert!(can_step_up(1.95, 2.0));
+        assert!(!can_step_down(0.8, 0.8));
+        assert!(!can_step_down(0.8004, 0.8));
+        assert!(can_step_down(0.85, 0.8));
+    }
+
+    #[test]
+    fn a_factor_reads_as_a_percentage() {
+        assert_eq!(percent(1.25), "125%");
+        assert_eq!(percent(0.25), "25%");
+        assert_eq!(percent(1.0), "100%");
+        assert_eq!(percent(0.85), "85%");
+    }
+
+    #[test]
+    fn the_font_sizes_are_darts_and_hold_the_size_in_use() {
+        assert_eq!(FONT_SIZES, [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 24.0, 28.0, 32.0]);
+        assert_eq!(font_size_choices(13.0), FONT_SIZES);
+        let with_17 = font_size_choices(17.0);
+        assert_eq!(with_17.len(), 15);
+        assert_eq!(with_17[7..10], [16.0, 17.0, 18.0]);
+        assert_eq!(font_size_choices(36.0).last(), Some(&36.0));
+        assert_eq!(font_size_choices(8.0).first(), Some(&8.0));
+        // `toInt`.
+        assert_eq!(font_size_label(&14.0), "14 pt");
+        assert_eq!(font_size_label(&17.5), "17 pt");
     }
 }

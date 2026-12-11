@@ -5,16 +5,25 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, svg,
 };
-use nexus_core::settings::{AppTheme, Settings, SettingsStore, TAB_WIDTH_CHOICES, TabStyle, TerminalFontFamily, TerminalThemeMode};
+use nexus_core::settings::{
+    AppTheme, STATUS_BAR_FONT_SIZE_MAX, STATUS_BAR_FONT_SIZE_MIN, Settings, SettingsStore, TAB_WIDTH_CHOICES, TabStyle,
+    TerminalFontFamily, TerminalThemeMode,
+};
 use nexus_core::workspace::Workspace;
 
+use crate::assets::IconName;
 use crate::palette::items::theme_name;
-use crate::settings::controls::{control_row, note, section_title, space, tab_style_note, tab_width_label};
+use crate::settings::controls::{
+    StepRow, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, percent, row_label, section_title,
+    space, square_button, step_row, stepped, tab_style_note, tab_width_label,
+};
 use crate::shell::toast::ToastKind;
+use crate::terminal::view::terminal_font_family;
 use crate::theme::Theme;
+use crate::theme::palette::AppPalette;
 use crate::widgets::field::checkbox;
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
 
@@ -28,6 +37,117 @@ pub enum SettingsEvent {
 /// The Tab Width choices (`[0, ...kTabWidthChoices]`); 0 fits each label.
 fn tab_widths() -> Vec<i64> {
     std::iter::once(0).chain(TAB_WIDTH_CHOICES).collect()
+}
+
+/// The stepper rows of Theme & Font, in Dart's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stepper {
+    FontWeight,
+    LineHeight,
+    CellWidth,
+    ScrollSpeed,
+}
+
+impl Stepper {
+    pub(crate) const ALL: [Stepper; 4] = [Stepper::FontWeight, Stepper::LineHeight, Stepper::CellWidth, Stepper::ScrollSpeed];
+
+    /// The `id` of Dart's `_stepperRow`.
+    fn id(self) -> &'static str {
+        match self {
+            Stepper::FontWeight => "font_weight",
+            Stepper::LineHeight => "line_height",
+            Stepper::CellWidth => "cell_width",
+            Stepper::ScrollSpeed => "scroll_speed",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Stepper::FontWeight => "Font Weight:",
+            Stepper::LineHeight => "Line Height:",
+            Stepper::CellWidth => "Cell Width:",
+            Stepper::ScrollSpeed => "Scroll Speed:",
+        }
+    }
+
+    /// Smallest value, largest value and the size of a step.
+    fn range(self) -> (f64, f64, f64) {
+        match self {
+            Stepper::FontWeight => (100.0, 900.0, 100.0),
+            Stepper::LineHeight => (0.8, 2.0, 0.05),
+            Stepper::CellWidth => (0.8, 1.5, 0.05),
+            Stepper::ScrollSpeed => (0.25, 4.0, 0.25),
+        }
+    }
+
+    fn value(self, s: &Settings) -> f64 {
+        match self {
+            Stepper::FontWeight => s.nexus_terminal_font_weight as f64,
+            Stepper::LineHeight => s.nexus_terminal_line_height,
+            Stepper::CellWidth => s.nexus_terminal_cell_width,
+            Stepper::ScrollSpeed => s.nexus_terminal_scroll_speed,
+        }
+    }
+
+    fn set(self, s: &mut Settings, value: f64) {
+        match self {
+            Stepper::FontWeight => s.nexus_terminal_font_weight = value.round() as i64,
+            Stepper::LineHeight => s.nexus_terminal_line_height = value,
+            Stepper::CellWidth => s.nexus_terminal_cell_width = value,
+            Stepper::ScrollSpeed => s.nexus_terminal_scroll_speed = value,
+        }
+    }
+
+    /// One step up or down from what `s` holds now.
+    fn apply(self, s: &mut Settings, up: bool) {
+        let (min, max, step) = self.range();
+        let next = stepped(self.value(s), if up { step } else { -step }, min, max);
+        self.set(s, next);
+    }
+
+    /// The value as the row shows it (`format`).
+    fn text(self, s: &Settings) -> String {
+        match self {
+            Stepper::FontWeight => s.nexus_terminal_font_weight.to_string(),
+            _ => percent(self.value(s)),
+        }
+    }
+
+    fn hint(self, s: &Settings) -> Option<String> {
+        match self {
+            Stepper::FontWeight => Some(format!(
+                "Bold text is {} (nexus_terminal_font_weight_bold in settings.yaml).",
+                s.nexus_terminal_font_weight_bold
+            )),
+            _ => None,
+        }
+    }
+
+    fn can_down(self, s: &Settings) -> bool {
+        can_step_down(self.value(s), self.range().0)
+    }
+
+    fn can_up(self, s: &Settings) -> bool {
+        can_step_up(self.value(s), self.range().1)
+    }
+}
+
+/// Smallest and largest terminal font size (`setNexusTerminalFontSize`).
+const FONT_SIZE_RANGE: (f64, f64) = (8.0, 36.0);
+
+/// `(N pt)` beside the sample (`toInt`).
+fn font_size_note(s: &Settings) -> String {
+    format!("({} pt)", s.nexus_terminal_font_size as i64)
+}
+
+/// The size the sample is drawn at: the terminal's, within 10 and 18.
+fn preview_font_size(s: &Settings) -> f32 {
+    s.nexus_terminal_font_size.clamp(10.0, 18.0) as f32
+}
+
+/// `toStringAsFixed(1)` and ` pt`.
+fn status_bar_font_size_text(s: &Settings) -> String {
+    format!("{:.1} pt", s.status_bar_font_size)
 }
 
 /// A dropdown whose pick goes to `pick` on the page.
@@ -62,8 +182,11 @@ pub struct SettingsPage {
     app_theme: Entity<FuzzyDropdown<AppTheme>>,
     terminal_theme: Entity<FuzzyDropdown<TerminalThemeMode>>,
     terminal_font: Entity<FuzzyDropdown<TerminalFontFamily>>,
+    font_size: Entity<FuzzyDropdown<f64>>,
     tab_style: Entity<FuzzyDropdown<TabStyle>>,
     tab_width: Entity<FuzzyDropdown<i64>>,
+    /// The fonts of this PC, for the sample of the terminal font.
+    installed_fonts: Vec<String>,
     /// The theme can change elsewhere (the palette, a retried import).
     _theme: Subscription,
 }
@@ -71,7 +194,7 @@ pub struct SettingsPage {
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    pub fn new(workspace: Workspace, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stored = workspace.settings().lock().unwrap_or_else(|e| e.into_inner()).get().clone();
         let app = cx.global::<Theme>().app;
         let this = cx.weak_entity();
@@ -94,8 +217,17 @@ impl SettingsPage {
                 Self::pick_terminal_font,
                 cx,
             ),
+            font_size: dropdown(
+                &font_size_choices(stored.nexus_terminal_font_size),
+                font_size_label,
+                &stored.nexus_terminal_font_size,
+                &this,
+                Self::pick_font_size,
+                cx,
+            ),
             tab_style: dropdown(TabStyle::ALL, |s| s.label().to_string(), &stored.nexus_tab_style, &this, Self::pick_tab_style, cx),
             tab_width: dropdown(&tab_widths(), tab_width_label, &stored.nexus_tab_width, &this, Self::pick_tab_width, cx),
+            installed_fonts: window.text_system().all_font_names(),
             workspace,
             stored,
             _theme: theme,
@@ -146,6 +278,10 @@ impl SettingsPage {
         select(&self.app_theme, AppTheme::ALL, &app, cx);
         select(&self.terminal_theme, TerminalThemeMode::ALL, &s.nexus_terminal_theme_mode, cx);
         select(&self.terminal_font, TerminalFontFamily::ALL, &s.nexus_terminal_font_family, cx);
+        // The list holds a size typed into the file only while it is in use.
+        let sizes = font_size_choices(s.nexus_terminal_font_size);
+        let at = sizes.iter().position(|size| *size == s.nexus_terminal_font_size);
+        self.font_size.update(cx, |d, cx| d.set_items(sizes, at, cx));
         select(&self.tab_style, TabStyle::ALL, &s.nexus_tab_style, cx);
         select(&self.tab_width, &tab_widths(), &s.nexus_tab_width, cx);
         cx.notify();
@@ -184,6 +320,36 @@ impl SettingsPage {
         self.save(move |s| s.nexus_terminal_font_family = font, cx);
     }
 
+    /// `setNexusTerminalFontSize`.
+    pub(crate) fn pick_font_size(&mut self, size: f64, cx: &mut Context<Self>) {
+        self.save(move |s| s.nexus_terminal_font_size = size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1), cx);
+    }
+
+    /// The "−" and "+" beside the font size: one point. The step is taken
+    /// from the size in the file when the write happens, so that clicks
+    /// faster than the writes each count.
+    pub(crate) fn step_font_size(&mut self, up: bool, cx: &mut Context<Self>) {
+        let delta = if up { 1.0 } else { -1.0 };
+        self.save(
+            move |s| s.nexus_terminal_font_size = (s.nexus_terminal_font_size + delta).clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1),
+            cx,
+        );
+    }
+
+    /// "−" or "+" of a stepper row; see [`Self::step_font_size`].
+    pub(crate) fn step(&mut self, stepper: Stepper, up: bool, cx: &mut Context<Self>) {
+        self.save(move |s| stepper.apply(s, up), cx);
+    }
+
+    /// `setStatusBarFontSize`: half a point.
+    pub(crate) fn step_status_bar_font_size(&mut self, up: bool, cx: &mut Context<Self>) {
+        let delta = if up { 0.5 } else { -0.5 };
+        self.save(
+            move |s| s.status_bar_font_size = (s.status_bar_font_size + delta).clamp(STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX),
+            cx,
+        );
+    }
+
     pub(crate) fn pick_tab_style(&mut self, style: TabStyle, cx: &mut Context<Self>) {
         self.save(move |s| s.nexus_tab_style = style, cx);
     }
@@ -196,6 +362,128 @@ impl SettingsPage {
     /// two clicks faster than a write are two toggles.
     pub(crate) fn toggle_show_sessions_at_startup(&mut self, cx: &mut Context<Self>) {
         self.save(|s| s.show_session_dialog_at_startup = !s.show_session_dialog_at_startup, cx);
+    }
+
+    /// The Terminal Font Size row: the list, "−", "+", and a sample of the
+    /// terminal font at that size.
+    fn render_font_size_row(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.stored;
+        let size = s.nexus_terminal_font_size;
+        let family = terminal_font_family(s.nexus_terminal_font_family, &self.installed_fonts);
+        let (dec, inc) = (cx.weak_entity(), cx.weak_entity());
+        let sample = div()
+            .debug_selector(|| "settings_font_size_sample".to_string())
+            .px(px(12.0))
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .bg(p.surface.hsla())
+            .border_1()
+            .border_color(p.input_border.hsla())
+            .child(svg().path(IconName::Terminal.path()).size(px(15.0)).flex_shrink_0().text_color(p.primary.hsla()))
+            .child(
+                div()
+                    .ml(px(8.0))
+                    .font_family(family)
+                    .text_size(px(preview_font_size(s)))
+                    .text_color(p.primary_text().hsla())
+                    .child("nexus@terminal:~ $"),
+            )
+            .child(div().ml(px(8.0)).text_size(px(11.0)).text_color(p.muted().hsla()).child(font_size_note(s)));
+        control_row("Terminal Font Size:", "settings_font_size", self.font_size.clone(), p)
+            .child(div().w(px(8.0)).flex_shrink_0())
+            .child(square_button(
+                "settings_font_size_dec",
+                IconName::Remove,
+                "Decrease font size (1 pt)",
+                size > FONT_SIZE_RANGE.0,
+                move |_, cx| {
+                    let _ = dec.update(cx, |page, cx| page.step_font_size(false, cx));
+                },
+                p,
+            ))
+            .child(div().w(px(4.0)).flex_shrink_0())
+            .child(square_button(
+                "settings_font_size_inc",
+                IconName::Add,
+                "Increase font size (1 pt)",
+                size < FONT_SIZE_RANGE.1,
+                move |_, cx| {
+                    let _ = inc.update(cx, |page, cx| page.step_font_size(true, cx));
+                },
+                p,
+            ))
+            .child(div().w(px(16.0)).flex_shrink_0())
+            .child(sample)
+            .into_any_element()
+    }
+
+    /// One `_stepperRow`.
+    fn render_stepper(&self, stepper: Stepper, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.stored;
+        let this = cx.weak_entity();
+        step_row(
+            StepRow {
+                id: stepper.id(),
+                label: stepper.label(),
+                value: stepper.text(s),
+                can_down: stepper.can_down(s),
+                can_up: stepper.can_up(s),
+                hint: stepper.hint(s),
+            },
+            move |up, _, cx| {
+                let _ = this.update(cx, |page, cx| page.step(stepper, up, cx));
+            },
+            p,
+        )
+        .into_any_element()
+    }
+
+    /// `_buildStatusBarFontSizeRow`.
+    fn render_status_bar_font_size_row(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.stored.status_bar_font_size;
+        let (dec, inc) = (cx.weak_entity(), cx.weak_entity());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .child(row_label("Status Bar Font Size:", p))
+            .child(square_button(
+                "settings_status_bar_font_size_dec",
+                IconName::Remove,
+                "Decrease status bar font size (0.5 pt)",
+                size > STATUS_BAR_FONT_SIZE_MIN,
+                move |_, cx| {
+                    let _ = dec.update(cx, |page, cx| page.step_status_bar_font_size(false, cx));
+                },
+                p,
+            ))
+            .child(
+                div()
+                    .mx(px(8.0))
+                    .w(px(56.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(p.primary_text().hsla())
+                    .child(status_bar_font_size_text(&self.stored)),
+            )
+            .child(square_button(
+                "settings_status_bar_font_size_inc",
+                IconName::Add,
+                "Increase status bar font size (0.5 pt)",
+                size < STATUS_BAR_FONT_SIZE_MAX,
+                move |_, cx| {
+                    let _ = inc.update(cx, |page, cx| page.step_status_bar_font_size(true, cx));
+                },
+                p,
+            ))
+            .into_any_element()
     }
 
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
@@ -258,6 +546,13 @@ impl Render for SettingsPage {
             .child(control_row("Terminal Theme:", "settings_terminal_theme", self.terminal_theme.clone(), p))
             .child(space(12.0))
             .child(control_row("Terminal Font:", "settings_terminal_font", self.terminal_font.clone(), p))
+            .child(space(12.0))
+            .child(self.render_font_size_row(p, cx))
+            .child(space(12.0))
+            .children(Stepper::ALL.map(|stepper| self.render_stepper(stepper, p, cx)))
+            // In Dart this row closes the tab beacon section, which is not
+            // here.
+            .child(self.render_status_bar_font_size_row(p, cx))
             .child(space(24.0))
             .child(section_title("Session Tabs", p))
             .child(space(8.0))
@@ -650,5 +945,286 @@ mod tests {
         assert!(page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup));
         assert_eq!(std::fs::read(&path).unwrap(), BROKEN);
         assert_eq!(stored(&root, cx), Settings::default());
+    }
+
+    /// Puts `change` into the store and has the page read it, as when the
+    /// page comes up.
+    fn store_and_sync(
+        root: &Entity<Root>,
+        page: &Entity<SettingsPage>,
+        cx: &mut VisualTestContext,
+        change: impl Fn(&mut Settings),
+    ) {
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        SettingsStore::update_blocking(&store, change).unwrap();
+        page.update(cx, |p, cx| p.sync_from_store(cx));
+        cx.run_until_parked();
+    }
+
+    /// From now on the disk refuses every write of the settings file.
+    fn refuse_writes(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        let path = settings_file(root, cx);
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap();
+    }
+
+    fn text_of(page: &Entity<SettingsPage>, stepper: Stepper, cx: &mut VisualTestContext) -> String {
+        page.read_with(cx, |p, _| stepper.text(&p.stored))
+    }
+
+    #[gpui::test]
+    fn the_stepper_rows_are_darts(cx: &mut TestAppContext) {
+        let (_root, page, cx) = shown(cx);
+        let rows: Vec<_> = Stepper::ALL.iter().map(|s| (s.id(), s.label(), s.range(), text_of(&page, *s, cx))).collect();
+        assert_eq!(
+            rows,
+            [
+                ("font_weight", "Font Weight:", (100.0, 900.0, 100.0), "400".to_string()),
+                ("line_height", "Line Height:", (0.8, 2.0, 0.05), "125%".to_string()),
+                ("cell_width", "Cell Width:", (0.8, 1.5, 0.05), "100%".to_string()),
+                ("scroll_speed", "Scroll Speed:", (0.25, 4.0, 0.25), "100%".to_string()),
+            ]
+        );
+        // Under the Terminal Font row, in this order, each a label, "−",
+        // 52 px of value and "+".
+        let page_bounds = cx.debug_bounds("settings_page").unwrap();
+        let mut last_bottom = cx.debug_bounds("settings_font_size").unwrap().bottom();
+        for (minus, value, plus) in [
+            ("settings_font_weight_minus", "settings_font_weight_value", "settings_font_weight_plus"),
+            ("settings_line_height_minus", "settings_line_height_value", "settings_line_height_plus"),
+            ("settings_cell_width_minus", "settings_cell_width_value", "settings_cell_width_plus"),
+            ("settings_scroll_speed_minus", "settings_scroll_speed_value", "settings_scroll_speed_plus"),
+        ] {
+            let (minus, value, plus) =
+                (cx.debug_bounds(minus).unwrap(), cx.debug_bounds(value).unwrap(), cx.debug_bounds(plus).unwrap());
+            assert_eq!(minus.left() - page_bounds.left(), px(24.0 + 140.0));
+            assert_eq!((minus.size.width, minus.size.height), (px(32.0), px(32.0)));
+            assert_eq!(value.left(), minus.right());
+            assert_eq!(value.size.width, px(52.0));
+            assert_eq!(plus.left(), value.right());
+            assert!(minus.top() >= last_bottom);
+            last_bottom = minus.bottom();
+        }
+        let status = cx.debug_bounds("settings_status_bar_font_size_dec").unwrap();
+        assert!(status.top() >= last_bottom);
+        assert!(cx.debug_bounds("settings_section:Session Tabs").unwrap().top() > status.bottom());
+    }
+
+    #[gpui::test]
+    fn a_click_on_plus_steps_the_line_height_and_the_row_shows_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        click("settings_line_height_plus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_line_height, 1.3);
+        assert!(file(&root, cx).contains("nexus_terminal_line_height: 1.3\n"), "{}", file(&root, cx));
+        assert_eq!(text_of(&page, Stepper::LineHeight, cx), "130%");
+        click("settings_line_height_minus", cx);
+        click("settings_line_height_minus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_line_height, 1.2);
+        assert_eq!(text_of(&page, Stepper::LineHeight, cx), "120%");
+
+        click("settings_cell_width_plus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_cell_width, 1.05);
+        assert_eq!(text_of(&page, Stepper::CellWidth, cx), "105%");
+        click("settings_scroll_speed_minus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_scroll_speed, 0.75);
+        assert_eq!(text_of(&page, Stepper::ScrollSpeed, cx), "75%");
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_font_weight_steps_by_a_hundred_and_names_the_bold_weight(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert_eq!(
+            page.read_with(cx, |p, _| Stepper::FontWeight.hint(&p.stored)).as_deref(),
+            Some("Bold text is 700 (nexus_terminal_font_weight_bold in settings.yaml).")
+        );
+        for stepper in [Stepper::LineHeight, Stepper::CellWidth, Stepper::ScrollSpeed] {
+            assert_eq!(page.read_with(cx, |p, _| stepper.hint(&p.stored)), None);
+        }
+        click("settings_font_weight_plus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_weight, 500);
+        assert!(file(&root, cx).contains("nexus_terminal_font_weight: 500\n"));
+        assert_eq!(text_of(&page, Stepper::FontWeight, cx), "500");
+        click("settings_font_weight_minus", cx);
+        click("settings_font_weight_minus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_weight, 300);
+        // The bold weight is not the page's to change.
+        assert_eq!(stored(&root, cx).nexus_terminal_font_weight_bold, 700);
+        store_and_sync(&root, &page, cx, |s| s.nexus_terminal_font_weight_bold = 800);
+        assert_eq!(
+            page.read_with(cx, |p, _| Stepper::FontWeight.hint(&p.stored)).as_deref(),
+            Some("Bold text is 800 (nexus_terminal_font_weight_bold in settings.yaml).")
+        );
+    }
+
+    // Review Focus 2.
+    #[gpui::test]
+    fn quick_clicks_lose_no_step(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        // Five steps asked for before the first write has ended.
+        page.update(cx, |p, cx| {
+            for _ in 0..5 {
+                p.step(Stepper::ScrollSpeed, true, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).nexus_terminal_scroll_speed, 2.25);
+        assert_eq!(text_of(&page, Stepper::ScrollSpeed, cx), "225%");
+        // And by the button.
+        for _ in 0..5 {
+            click("settings_scroll_speed_plus", cx);
+        }
+        assert_eq!(stored(&root, cx).nexus_terminal_scroll_speed, 3.5);
+
+        store_and_sync(&root, &page, cx, |s| s.nexus_terminal_scroll_speed = 0.5);
+        page.update(cx, |p, cx| {
+            for _ in 0..5 {
+                p.step(Stepper::ScrollSpeed, false, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).nexus_terminal_scroll_speed, 0.25);
+        assert_eq!(text_of(&page, Stepper::ScrollSpeed, cx), "25%");
+
+        // The same for the two rows with square buttons.
+        page.update(cx, |p, cx| {
+            for _ in 0..5 {
+                p.step_font_size(true, cx);
+                p.step_status_bar_font_size(true, cx);
+            }
+        });
+        cx.run_until_parked();
+        let s = stored(&root, cx);
+        assert_eq!((s.nexus_terminal_font_size, s.status_bar_font_size), (19.0, 14.0));
+    }
+
+    #[gpui::test]
+    fn a_bound_disables_its_button(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| {
+            s.nexus_terminal_line_height = 2.0;
+            s.nexus_terminal_font_weight = 100;
+        });
+        let (line_height, font_weight) = page.read_with(cx, |p, _| {
+            (
+                (Stepper::LineHeight.can_down(&p.stored), Stepper::LineHeight.can_up(&p.stored)),
+                (Stepper::FontWeight.can_down(&p.stored), Stepper::FontWeight.can_up(&p.stored)),
+            )
+        });
+        assert_eq!((line_height, font_weight), ((true, false), (false, true)));
+
+        // With a disk that refuses, a button that still works tells so; a
+        // button at its bound does nothing at all.
+        refuse_writes(&root, cx);
+        click("settings_line_height_plus", cx);
+        click("settings_font_weight_minus", cx);
+        assert_eq!(toast(&root, cx), None);
+        click("settings_line_height_minus", cx);
+        let told = toast(&root, cx).expect("a toast");
+        assert!(told.starts_with("Settings were not saved: settings file i/o failed"), "{told}");
+        // What the store holds is what the row shows.
+        assert_eq!(stored(&root, cx).nexus_terminal_line_height, 2.0);
+        assert_eq!(text_of(&page, Stepper::LineHeight, cx), "200%");
+    }
+
+    #[gpui::test]
+    fn the_font_size_buttons_step_one_point_within_8_and_36(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("14 pt"));
+        click("settings_font_size_inc", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 15.0);
+        assert!(file(&root, cx).contains("nexus_terminal_font_size: 15.0\n"));
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("15 pt"));
+        assert_eq!(page.read_with(cx, |p, _| font_size_note(&p.stored)), "(15 pt)");
+        click("settings_font_size_dec", cx);
+        click("settings_font_size_dec", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 13.0);
+
+        // A pick in the list.
+        page.update(cx, |p, cx| p.pick_font_size(28.0, cx));
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 28.0);
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("28 pt"));
+        // The sample is drawn between 10 and 18 pt, whatever the size.
+        assert_eq!(page.read_with(cx, |p, _| preview_font_size(&p.stored)), 18.0);
+
+        // The ends: the button at the end is dead.
+        store_and_sync(&root, &page, cx, |s| s.nexus_terminal_font_size = 36.0);
+        refuse_writes(&root, cx);
+        click("settings_font_size_inc", cx);
+        assert_eq!(toast(&root, cx), None);
+        click("settings_font_size_dec", cx);
+        assert!(toast(&root, cx).is_some());
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 36.0);
+    }
+
+    #[gpui::test]
+    fn the_smallest_font_size_ends_the_steps_down(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| s.nexus_terminal_font_size = 9.0);
+        click("settings_font_size_dec", cx);
+        click("settings_font_size_dec", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 8.0);
+        assert_eq!(page.read_with(cx, |p, cx| p.font_size.read(cx).current_label()), label("8 pt"));
+        assert_eq!(page.read_with(cx, |p, _| preview_font_size(&p.stored)), 10.0);
+        refuse_writes(&root, cx);
+        click("settings_font_size_dec", cx);
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    // Review Focus 3.
+    #[gpui::test]
+    fn a_font_size_outside_the_list_is_shown_and_stepped_from(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown_with(cx, |paths| {
+            std::fs::create_dir_all(paths.settings_file().parent().unwrap()).unwrap();
+            std::fs::write(paths.settings_file(), "nexus_terminal_font_size: 17.0\n").unwrap();
+        });
+        let (shown_size, sizes) = page.read_with(cx, |p, cx| (p.font_size.read(cx).current_label(), p.font_size.read(cx).labels()));
+        assert_eq!(shown_size, label("17 pt"));
+        assert_eq!(sizes.len(), 15);
+        assert_eq!(sizes[7..10], ["16 pt", "17 pt", "18 pt"]);
+
+        click("settings_font_size_inc", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 18.0);
+        let (shown_size, sizes) = page.read_with(cx, |p, cx| (p.font_size.read(cx).current_label(), p.font_size.read(cx).labels()));
+        assert_eq!(shown_size, label("18 pt"));
+        assert_eq!(sizes.len(), 14);
+        assert!(!sizes.contains(&"17 pt".to_string()));
+
+        // The list of the box that is open is the one that is picked from.
+        click("settings_font_size", cx);
+        cx.simulate_input("22");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, 22.0);
+    }
+
+    #[gpui::test]
+    fn the_status_bar_font_size_steps_by_half_a_point(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert_eq!(page.read_with(cx, |p, _| status_bar_font_size_text(&p.stored)), "11.5 pt");
+        click("settings_status_bar_font_size_inc", cx);
+        assert_eq!(stored(&root, cx).status_bar_font_size, 12.0);
+        assert!(file(&root, cx).contains("status_bar_font_size: 12.0\n"));
+        assert_eq!(page.read_with(cx, |p, _| status_bar_font_size_text(&p.stored)), "12.0 pt");
+        click("settings_status_bar_font_size_dec", cx);
+        click("settings_status_bar_font_size_dec", cx);
+        assert_eq!(stored(&root, cx).status_bar_font_size, 11.0);
+
+        // The buttons are 28 px squares around a 56 px value.
+        let (dec, inc) =
+            (cx.debug_bounds("settings_status_bar_font_size_dec").unwrap(), cx.debug_bounds("settings_status_bar_font_size_inc").unwrap());
+        assert_eq!((dec.size.width, dec.size.height), (px(28.0), px(28.0)));
+        assert_eq!(inc.left() - dec.right(), px(8.0 + 56.0 + 8.0));
+
+        // 10 and 18 end the steps.
+        store_and_sync(&root, &page, cx, |s| s.status_bar_font_size = 18.0);
+        refuse_writes(&root, cx);
+        click("settings_status_bar_font_size_inc", cx);
+        assert_eq!(toast(&root, cx), None);
+        click("settings_status_bar_font_size_dec", cx);
+        assert!(toast(&root, cx).is_some());
+        assert_eq!(stored(&root, cx).status_bar_font_size, 18.0);
+        assert_eq!(page.read_with(cx, |p, _| status_bar_font_size_text(&p.stored)), "18.0 pt");
     }
 }

@@ -1404,6 +1404,28 @@ mod tests {
         assert!(cx.debug_bounds("nexus-status-bar").is_none());
     }
 
+    // The Settings page writes the size; nothing tells the Nexus page, which
+    // reads the settings when it draws.
+    #[gpui::test]
+    fn a_size_stepped_on_the_settings_page_reaches_the_status_bar(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(f32::from(cx.debug_bounds("nexus-status-bar").expect("the bar").size.height), 26.0);
+        let settings = root.read_with(cx, |r, _| r.settings_page().clone());
+        settings.update(cx, |page, cx| {
+            for _ in 0..11 {
+                page.step_status_bar_font_size(true, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.workspace().settings().lock().unwrap().get().status_bar_font_size), 17.0);
+        assert!(f32::from(cx.debug_bounds("nexus-status-bar").unwrap().size.height) > 26.0);
+        cleanup(&root, cx);
+        cx.run_until_parked();
+    }
+
     /// A tab's terminal view is made when the tab is first shown. A session
     /// that connected and ended before that still gets the overlay (Dart
     /// keeps every tab mounted, so it always saw the connection).
