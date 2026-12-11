@@ -402,6 +402,91 @@ fn a_failed_move_removes_only_what_it_wrote() {
     assert!(!m.uses_folder());
 }
 
+/// Final review: a move that failed and could not take back one of the files
+/// it wrote (another program had it open) must not let that file pass for
+/// the sessions folder at the next start. The marker stays, so the next
+/// start still works from the old file and offers the move again.
+#[cfg(windows)]
+#[test]
+fn a_failed_move_that_leaves_a_file_behind_is_offered_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The other program is a thread that opens a session file, without
+    // sharing it, as soon as the move has written it. Whether it gets there
+    // before the move fails is a matter of timing, so the scene is set up
+    // again until it did.
+    for _ in 0..500 {
+        let e = env();
+        e.write_safety_legacy();
+        // A directory where the last file goes makes that write fail.
+        fs::create_dir_all(e.folder.join("b.nxsh.tmp")).unwrap();
+        let mut m = e.open();
+        let candidates = [e.folder.join("LOCAL.nxsh"), e.folder.join("F5").join("a.nxsh")];
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let other_program = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                for path in &candidates {
+                    if let Ok(file) = fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+                        return Some(file);
+                    }
+                }
+                std::hint::spin_loop();
+            }
+            None
+        });
+        let moved = m.migrate_to_folder();
+        stop.store(true, Ordering::Relaxed);
+        let held = other_program.join().unwrap();
+        assert!(moved.is_err());
+        let Some(held) = held else { continue };
+
+        assert!(e.tree().iter().any(|f| f.ends_with(".nxsh")), "a session file stayed behind");
+        assert!(e.beside(".migrating").exists(), "the marker stays while a file could not be taken back");
+        assert!(!m.uses_folder());
+        // The next start: still the old file, and the move is offered again.
+        let next_start = e.open();
+        assert!(!next_start.uses_folder());
+        assert_eq!(next_start.pending_migration(), Some(3));
+        assert_eq!(names(&next_start), set(&["LOCAL", "a", "b"]));
+        drop(next_start);
+
+        // Once the other program lets go, the move finishes and takes the
+        // file it left behind for its own.
+        drop(held);
+        fs::remove_dir(e.folder.join("b.nxsh.tmp")).unwrap();
+        let mut m = e.open();
+        assert_eq!(m.migrate_to_folder(), Ok(()));
+        assert_eq!(names(&e.open()), set(&["LOCAL", "a", "b"]));
+        assert!(!e.tree().iter().any(|f| f.contains(" (2)")), "nothing was written twice: {:?}", e.tree());
+        assert!(!e.beside(".migrating").exists());
+        return;
+    }
+    panic!("the helper thread never got hold of a session file");
+}
+
+/// A folder that gained sessions after the app started (a sync from another
+/// PC, for one) is not merged into.
+#[test]
+fn a_folder_that_gained_sessions_since_the_start_refuses_the_move() {
+    let e = env();
+    e.write_safety_legacy();
+    let before = fs::read(&e.legacy).unwrap();
+    let mut m = e.open();
+    assert_eq!(m.pending_migration(), Some(3));
+    e.put("other.nxsh", r#"{"format":"nxsh","version":1,"id":"other"}"#);
+
+    let reason = m.migrate_to_folder().unwrap_err();
+
+    assert!(reason.contains("already holds sessions"), "{reason}");
+    assert_eq!(e.tree(), set(&["other.nxsh"]));
+    assert_eq!(fs::read(&e.legacy).unwrap(), before);
+    assert!(!e.beside(".migrating").exists());
+    assert!(!m.uses_folder());
+}
+
 #[test]
 fn an_interrupted_move_is_offered_again_and_finishes() {
     let e = env();

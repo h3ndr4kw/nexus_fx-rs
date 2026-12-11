@@ -400,14 +400,15 @@ impl Storage {
         // Present while a move is under way, so an interrupted one is offered again.
         let marker = marker_path(&self.file);
         let resuming = interrupted_move(&self.file);
+        // First, so a folder that cannot be read is reported as that.
+        if let Some(error) = NxshStore::new(self.folder.clone()).load().error {
+            return Err(error);
+        }
         if !resuming && NxshStore::holds_sessions(&self.folder) {
             return Err(format!(
                 "{} already holds sessions. Use Import Sessions to add the old ones.",
                 self.folder.display()
             ));
-        }
-        if let Some(error) = NxshStore::new(self.folder.clone()).load().error {
-            return Err(error);
         }
         // Not loaded, so nothing already in the folder is considered ours.
         let mut store = NxshStore::new(self.folder.clone());
@@ -416,8 +417,12 @@ impl Storage {
             .write_and_check(&mut store, &marker, &kept, resuming, folders, sessions)
             .and_then(|()| self.keep_legacy(&kept));
         if let Err(reason) = moved {
-            store.remove_created();
-            if !resuming && marker.exists() {
+            // A file that could not be taken back would pass for the
+            // sessions folder at the next start and hide the old file. The
+            // marker then stays: that start works from the old file and
+            // offers the move again, which takes the file for its own.
+            let all_gone = store.remove_created();
+            if !resuming && all_gone && marker.exists() {
                 let _ = fs::remove_file(&marker);
             }
             return Err(reason);

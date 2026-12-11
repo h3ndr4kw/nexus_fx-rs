@@ -244,9 +244,11 @@ impl NxshStore {
         self.root.join(rel.replace('/', MAIN_SEPARATOR_STR))
     }
 
-    /// Whether any `.nxsh` file exists under `root`.
+    /// Whether any `.nxsh` file exists under `root`. A directory that cannot
+    /// be listed counts as holding some: what cannot be seen is never taken
+    /// for empty.
     pub fn holds_sessions(root: &Path) -> bool {
-        root.is_dir() && holds_sessions_in(root).unwrap_or(false)
+        root.is_dir() && holds_sessions_in(root).unwrap_or(true)
     }
 
     pub fn load(&mut self) -> NxshLoad {
@@ -421,12 +423,18 @@ impl NxshStore {
         }
     }
 
-    /// Removes what this instance created, and nothing that was there before.
-    pub fn remove_created(&mut self) {
+    /// Removes what this instance created, and nothing that was there
+    /// before. `false` when a file it made is still there (another program
+    /// has it open, for one): the folder then still holds something of this
+    /// store's, and the caller must not treat it as untouched.
+    #[must_use]
+    pub fn remove_created(&mut self) -> bool {
+        let mut all_gone = true;
         for rel in std::mem::take(&mut self.created_files) {
             let path = self.full(&rel);
             if path.is_file() {
-                let _ = fs::remove_file(path);
+                let _ = fs::remove_file(&path);
+                all_gone &= !path.exists();
             }
         }
         // Newest first, so a directory goes after those made inside it;
@@ -434,6 +442,7 @@ impl NxshStore {
         for rel in std::mem::take(&mut self.created_dirs).into_iter().rev() {
             let _ = fs::remove_dir(self.full(&rel));
         }
+        all_gone
     }
 
     /// Stored values to write for a new session whose secrets could not be

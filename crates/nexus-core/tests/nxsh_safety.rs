@@ -114,12 +114,33 @@ fn a_failed_move_removes_only_what_it_wrote() {
 
     let report = store.save(&folders, &sessions);
     assert!(!report.failed.is_empty());
-    store.remove_created();
+    assert!(store.remove_created(), "everything it wrote is gone");
 
     assert!(dir.join("Synced/folder.nxfolder").is_file());
     assert!(dir.join("F5").is_dir());
     assert!(dir.join("b.nxsh.tmp").is_dir());
     assert!(!NxshStore::holds_sessions(&dir));
+}
+
+/// Final review: a file the move wrote and another program holds open cannot
+/// be taken back, and the caller has to know.
+#[cfg(windows)]
+#[test]
+fn removing_what_it_wrote_says_when_a_file_is_still_there() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_temp, dir) = setup();
+    let (folders, sessions) = legacy();
+    let mut store = NxshStore::new(dir.clone());
+    let report = store.save(&folders, &sessions);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    // Opened without sharing: Windows refuses to delete the file meanwhile.
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("F5/a.nxsh")).unwrap();
+
+    assert!(!store.remove_created());
+
+    assert!(dir.join("F5/a.nxsh").is_file());
+    assert!(!dir.join("b.nxsh").exists(), "what could be removed is gone");
+    drop(held);
 }
 
 #[test]
