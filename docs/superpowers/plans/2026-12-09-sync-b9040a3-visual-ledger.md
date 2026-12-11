@@ -374,3 +374,43 @@ compare side by side with the Dart app.
   "\"ONE\" already exists in this folder."
 - The footer buttons' look and spacing; Connect dimmed with a folder selected.
 
+## Task 22: selecting, connecting and deleting several sessions
+
+**Built from** Dart `b9040a3`: `lib/screens/sessions_screen.dart` (`_multiSelected`, `_rangeAnchorId`,
+`_selectedSessions`, `_toggleSessionSelection`, `_extendSessionSelectionTo`, `_selectAllSessions`,
+`_connectSessions`, `_deleteSessions`, `_showSessionContextMenu`, `_buildSessionRow`,
+`_buildToolbar`); test `test/widgets/sessions_multi_select_test.dart`.
+
+- Ctrl+click adds a session to the selection or takes it out; Shift+click selects from the last
+  session clicked without Shift to this one; Shift+Up/Down grow or shrink that range; Ctrl+A
+  selects every session shown (only those the search shows). A plain click or a plain cursor move
+  is one session again. Folders are never part of it.
+- Every selected session row has the selection tint (accent at 15 %), not only the cursor row.
+- Enter, the footer's Connect and the menu's Connect open the whole selection in list order.
+  More than ten ask first: "Open N sessions?" / "This starts N connections at once, each in its
+  own tab." with a play icon and Open / Cancel.
+- Delete asks once: "Delete N sessions?" / "Are you sure you want to permanently delete these N
+  sessions?", plus, when sessions outside the selection use some of them as a jump host, "Some
+  of them are used as a Jump Host by N other session(s). Those sessions will be reset to Direct
+  connection."
+- While several are selected: Cut, Copy, Duplicate and Properties are dimmed in the toolbar and
+  the menu and their shortcuts do nothing; no session row can be dragged.
+- A right-click on a selected session keeps the selection; on any other row it selects that row.
+- A press on a session row takes the keyboard from the search box (so Ctrl+A works after a
+  search).
+
+**Differs because**
+
+- "Open in File Explorer" is not in the session menu yet (a later stage), so there is nothing to
+  dim for it.
+- After a multi-delete the first row is selected (as after a single delete in this port); Dart
+  leaves nothing selected.
+
+**To check**
+
+- The tint on every selected row, with Ctrl+click, Shift+click, Shift+Arrow and Ctrl+A.
+- Ctrl+A then Enter with more than ten sessions: the question, and that Cancel opens nothing.
+- The delete question with and without the jump-host line.
+- The dimmed toolbar icons and menu rows while several are selected.
+- Dragging: a session cannot be dragged during a multi-selection, a folder still can.
+

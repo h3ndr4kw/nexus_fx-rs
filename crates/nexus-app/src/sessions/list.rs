@@ -4,6 +4,8 @@
 //! Keys are gpui key names ("escape", "down", "j", "n", ...). Ctrl and Meta
 //! both count as Ctrl, as in Dart.
 
+use std::collections::HashSet;
+
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::{JumpHostMode, SessionProtocol};
 use nexus_core::terminal::input::Mods;
@@ -27,6 +29,8 @@ pub enum ListCommand {
     /// Went up one folder (the list already navigated).
     Up,
     Connect(String),
+    /// Enter on a multi-selection: these sessions, in list order.
+    ConnectMany(Vec<String>),
     NewSession,
     NewFolder,
     Duplicate,
@@ -34,6 +38,8 @@ pub enum ListCommand {
     Cut,
     Paste,
     Delete,
+    /// Delete on a multi-selection: these sessions, in list order.
+    DeleteMany(Vec<String>),
     Properties,
     /// Focus the search box (the dialog calls `set_search_focused(true)`).
     FocusSearch,
@@ -58,6 +64,13 @@ pub struct SessionList {
     query: String,
     /// The selected row by identity, as Dart keeps ids (`_selectedFolderId`..).
     selected: Option<Row>,
+    /// `_multiSelected`: the sessions picked with Ctrl/Shift+click,
+    /// Shift+Arrow or Ctrl+A. It only counts while it holds the cursor
+    /// session, so moving the cursor anywhere else is a single selection.
+    multi: HashSet<String>,
+    /// `_rangeAnchorId`: where a Shift range starts, the last session picked
+    /// without Shift.
+    anchor: Option<String>,
     search_focused: bool,
 }
 
@@ -96,11 +109,148 @@ impl SessionList {
         self.rows(m).into_iter().find(|r| r == sel)
     }
 
+    fn shown_sessions(&self, m: &SessionManager) -> Vec<String> {
+        self.rows(m)
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Session(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn cursor_session(&self) -> Option<&str> {
+        match &self.selected {
+            Some(Row::Session(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// `_selectedSessions`: the sessions an action applies to, in list order:
+    /// the multi-selection when there is one, else the cursor session. Never
+    /// a session the list does not show.
+    pub fn selected_sessions(&self, m: &SessionManager) -> Vec<String> {
+        let Some(cursor) = self.cursor_session() else { return Vec::new() };
+        let shown = self.shown_sessions(m);
+        if self.multi.contains(cursor) {
+            let picked: Vec<String> = shown.iter().filter(|id| self.multi.contains(*id)).cloned().collect();
+            if picked.len() > 1 {
+                return picked;
+            }
+        }
+        shown.into_iter().filter(|id| id == cursor).collect()
+    }
+
+    /// `inMultiSelection`: several sessions are selected.
+    pub fn is_multi(&self) -> bool {
+        self.multi.len() > 1 && self.cursor_session().is_some_and(|id| self.multi.contains(id))
+    }
+
+    /// Whether `row` is drawn selected: every session of a multi-selection,
+    /// else the cursor row.
+    pub fn highlights(&self, row: &Row) -> bool {
+        match row {
+            Row::Session(id) if self.is_multi() => self.multi.contains(id),
+            _ => self.selected.as_ref() == Some(row),
+        }
+    }
+
+    /// One selected row and nothing else (`_selectItemAtIndex`).
+    fn select_single(&mut self, row: Option<Row>) {
+        self.multi.clear();
+        self.anchor = match &row {
+            Some(Row::Session(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.selected = row;
+    }
+
+    /// A left press on `row`. Ctrl toggles a session in the selection, Shift
+    /// selects the sessions from the anchor to it; anything else, and any
+    /// press on a folder or `..`, selects that row alone.
+    pub fn click(&mut self, row: &Row, ctrl: bool, shift: bool, m: &SessionManager) {
+        match row {
+            Row::Session(id) if ctrl => self.toggle(id, m),
+            Row::Session(id) if shift => self.extend_to(id, m),
+            _ => self.select_row(row, m),
+        }
+    }
+
+    /// `_showSessionContextMenu`: a right-click inside the selection keeps
+    /// it and moves the cursor there; anywhere else picks that row alone.
+    pub fn context_click(&mut self, row: &Row, m: &SessionManager) {
+        let keeps = matches!(row, Row::Session(id) if self.selected_sessions(m).contains(id));
+        if keeps {
+            self.selected = Some(row.clone());
+        } else {
+            self.select_row(row, m);
+        }
+    }
+
+    /// `_toggleSessionSelection`.
+    fn toggle(&mut self, id: &str, m: &SessionManager) {
+        let mut current = self.selected_sessions(m);
+        match current.iter().position(|picked| picked == id) {
+            Some(i) => {
+                current.remove(i);
+            }
+            None => current.push(id.to_string()),
+        }
+        self.anchor = Some(id.to_string());
+        let cursor = if current.iter().any(|picked| picked == id) { Some(id.to_string()) } else { current.first().cloned() };
+        self.selected = cursor.map(Row::Session);
+        self.multi = current.into_iter().collect();
+    }
+
+    /// `_extendSessionSelectionTo`: every session between the anchor and `id`.
+    fn extend_to(&mut self, id: &str, m: &SessionManager) {
+        let ids = self.shown_sessions(m);
+        let Some(to) = ids.iter().position(|shown| shown == id) else { return };
+        let start = self.anchor.as_deref().or(self.cursor_session()).unwrap_or(id);
+        let from = ids.iter().position(|shown| shown == start).unwrap_or(to);
+        self.anchor = Some(ids[from].clone());
+        self.multi = ids[from.min(to)..=from.max(to)].iter().cloned().collect();
+        self.selected = Some(Row::Session(id.to_string()));
+    }
+
+    /// `_extendSessionSelectionBy`: Shift+Arrow grows or shrinks the range by
+    /// one session; it stops at a row that is not a session.
+    fn extend_by(&mut self, delta: i64, m: &SessionManager) -> ListCommand {
+        let rows = self.rows(m);
+        let Some(current) = self.selected(m) else { return ListCommand::None };
+        if !matches!(rows[current], Row::Session(_)) {
+            return ListCommand::None;
+        }
+        let next = current as i64 + delta;
+        if next < 0 || next >= rows.len() as i64 {
+            return ListCommand::None;
+        }
+        let Row::Session(id) = &rows[next as usize] else { return ListCommand::None };
+        self.extend_to(id, m);
+        ListCommand::Select(next as usize)
+    }
+
+    /// `_selectAllSessions`: every session in the list, as the search
+    /// filters it.
+    fn select_all(&mut self, m: &SessionManager) -> ListCommand {
+        let ids = self.shown_sessions(m);
+        if ids.is_empty() {
+            return ListCommand::None;
+        }
+        if !self.cursor_session().is_some_and(|cursor| ids.iter().any(|id| id == cursor)) {
+            self.selected = Some(Row::Session(ids[0].clone()));
+        }
+        self.anchor = self.cursor_session().map(str::to_string);
+        self.multi = ids.into_iter().collect();
+        self.selected(m).map_or(ListCommand::None, ListCommand::Select)
+    }
+
     /// The search text changed (`onChanged`): select row 0, or nothing when
     /// there are no results.
     pub fn set_search(&mut self, text: &str, m: &SessionManager) {
         self.query = text.trim().to_lowercase();
-        self.selected = self.rows(m).into_iter().next();
+        let first = self.rows(m).into_iter().next();
+        self.select_single(first);
     }
 
     /// The search box's clear button (and Escape): empty the query, select
@@ -108,7 +258,7 @@ impl SessionList {
     pub fn clear_search(&mut self, m: &SessionManager) {
         self.query.clear();
         if let Some(first) = self.rows(m).into_iter().next() {
-            self.selected = Some(first);
+            self.select_single(Some(first));
         }
     }
 
@@ -154,14 +304,23 @@ impl SessionList {
     /// select the first row (`_onManagerChanged`).
     pub fn refresh(&mut self, m: &SessionManager) {
         if self.selected_row(m).is_none() {
-            self.selected = self.rows(m).into_iter().next();
+            let first = self.rows(m).into_iter().next();
+            self.select_single(first);
+            return;
+        }
+        // What is gone from the list is gone from the selection.
+        let shown: HashSet<String> = self.shown_sessions(m).into_iter().collect();
+        self.multi.retain(|id| shown.contains(id));
+        if self.anchor.as_ref().is_some_and(|id| !shown.contains(id)) {
+            self.anchor = None;
         }
     }
 
-    /// Select a row by identity (after create or paste), if it is visible.
+    /// Select a row by identity (a plain click, or after create or paste),
+    /// if it is visible. It is the only selected row then.
     pub fn select_row(&mut self, row: &Row, m: &SessionManager) {
         if self.rows(m).contains(row) {
-            self.selected = Some(row.clone());
+            self.select_single(Some(row.clone()));
         }
     }
 
@@ -179,11 +338,11 @@ impl SessionList {
     fn select_index(&mut self, index: usize, m: &SessionManager) -> ListCommand {
         let rows = self.rows(m);
         if rows.is_empty() {
-            self.selected = None;
+            self.select_single(None);
             return ListCommand::None;
         }
         let i = index.min(rows.len() - 1);
-        self.selected = Some(rows[i].clone());
+        self.select_single(Some(rows[i].clone()));
         ListCommand::Select(i)
     }
 
@@ -217,7 +376,7 @@ impl SessionList {
                 })
             }
         };
-        self.selected = target.map(|i| rows[i].clone());
+        self.select_single(target.map(|i| rows[i].clone()));
     }
 
     fn navigate_up(&mut self, m: &SessionManager) -> ListCommand {
@@ -248,7 +407,11 @@ impl SessionList {
                 self.navigate_to(Some(id.clone()), None, m);
                 ListCommand::Open(Row::Folder(id))
             }
-            Row::Session(id) => ListCommand::Connect(id),
+            // `_connectSessions(_selectedSessions())`.
+            Row::Session(id) => {
+                let ids = self.selected_sessions(m);
+                if ids.len() > 1 { ListCommand::ConnectMany(ids) } else { ListCommand::Connect(id) }
+            }
         }
     }
 
@@ -289,11 +452,17 @@ impl SessionList {
                     ListCommand::NewSession
                 }
             }
+            "a" if ctrl && !shift && !alt => self.select_all(m),
+            "down" if shift && !ctrl && !alt => self.extend_by(1, m),
+            "up" if shift && !ctrl && !alt => self.extend_by(-1, m),
             "d" if ctrl && !shift && !alt => ListCommand::Duplicate,
             "c" if ctrl && !shift && !alt => ListCommand::Copy,
             "x" if ctrl && !shift && !alt => ListCommand::Cut,
             "v" if ctrl && !shift && !alt => ListCommand::Paste,
-            "delete" if plain => ListCommand::Delete,
+            "delete" if plain => {
+                let ids = self.selected_sessions(m);
+                if ids.len() > 1 { ListCommand::DeleteMany(ids) } else { ListCommand::Delete }
+            }
             "enter" if alt && !ctrl && !shift => ListCommand::Properties,
             "/" | "slash" if plain => ListCommand::FocusSearch,
             "f" if ctrl && !shift && !alt => ListCommand::FocusSearch,
@@ -430,6 +599,203 @@ mod tests {
     }
     fn ctrl() -> Mods {
         Mods { ctrl: true, ..Mods::default() }
+    }
+
+    fn shift() -> Mods {
+        Mods { shift: true, ..Mods::default() }
+    }
+
+    /// Folder F { s01 .. s05 } on screen; a session's id is its name.
+    fn five() -> (tempfile::TempDir, SessionManager, SessionList) {
+        let (d, mut m) = setup();
+        let f = m.create_folder(None, "F", "").unwrap();
+        for i in 1..=5 {
+            let name = format!("s{i:02}");
+            m.create_session(ssh(&name, Some(&f.id), &name, "10.0.0.1")).unwrap();
+        }
+        let mut l = SessionList::new(&m);
+        l.open_folder(Some(f.id.clone()), &m);
+        (d, m, l)
+    }
+
+    fn s(id: &str) -> Row {
+        Row::Session(id.into())
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|id| id.to_string()).collect()
+    }
+
+    // sessions_multi_select_test.dart: the Ctrl+click, Shift+click and plain
+    // click cases.
+    #[test]
+    fn ctrl_click_toggles_and_shift_click_selects_the_range() {
+        let (_d, m, mut l) = five();
+        // 'Ctrl+click adds sessions and Enter opens them all in list order'
+        l.click(&s("s03"), false, false, &m);
+        l.click(&s("s01"), true, false, &m);
+        l.click(&s("s05"), true, false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s03", "s05"]));
+        assert!(l.is_multi());
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::ConnectMany(ids(&["s01", "s03", "s05"])));
+        // 'Ctrl+click on a selected session takes it out again'
+        l.click(&s("s03"), true, false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s05"]));
+        l.click(&s("s05"), true, false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01"]));
+        assert!(!l.is_multi());
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Connect("s01".into()));
+        l.click(&s("s01"), true, false, &m);
+        assert_eq!(l.selected_sessions(&m), Vec::<String>::new());
+        assert_eq!(l.selected_row(&m), None);
+
+        // 'Shift+click selects the range from the last plain click'
+        l.click(&s("s02"), false, false, &m);
+        l.click(&s("s05"), false, true, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s02", "s03", "s04", "s05"]));
+        // The anchor stays: the next Shift+click ranges from it again.
+        l.click(&s("s01"), false, true, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        // 'a plain click goes back to one session'
+        l.click(&s("s04"), false, false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s04"]));
+        assert!(!l.is_multi());
+    }
+
+    // 'Shift+Arrow extends the selection and shrinks it on the way back'
+    #[test]
+    fn shift_arrows_extend_and_shrink_and_a_plain_move_is_single_again() {
+        let (_d, m, mut l) = five();
+        l.click(&s("s02"), false, false, &m);
+        // Rows: `..`, s01, s02, s03, ...
+        assert_eq!(l.key("down", shift(), false, &m), ListCommand::Select(3));
+        l.key("down", shift(), true, &m);
+        l.key("up", shift(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s02", "s03"]));
+        // Past the anchor the range flips.
+        l.key("up", shift(), false, &m);
+        l.key("up", shift(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        // The `..` row is not a session: the range stops there.
+        assert_eq!(l.key("up", shift(), false, &m), ListCommand::None);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        // Any plain move is a single selection again.
+        l.key("down", none(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s02"]));
+        assert!(!l.is_multi());
+    }
+
+    // 'Ctrl+A selects every session ...' and 'Delete removes every selected
+    // session ...' (the key's half).
+    #[test]
+    fn ctrl_a_selects_every_session_shown() {
+        let (_d, m, mut l) = five();
+        assert_ne!(l.key("a", ctrl(), false, &m), ListCommand::None, "the key is used");
+        let all = ids(&["s01", "s02", "s03", "s04", "s05"]);
+        assert_eq!(l.selected_sessions(&m), all);
+        assert_eq!(l.key("delete", none(), false, &m), ListCommand::DeleteMany(all.clone()));
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::ConnectMany(all));
+        // One session is the ordinary Delete and Connect.
+        l.click(&s("s02"), false, false, &m);
+        assert_eq!(l.key("delete", none(), false, &m), ListCommand::Delete);
+        // In the search box Ctrl+A belongs to the text.
+        l.set_search_focused(true);
+        assert_eq!(l.key("a", ctrl(), false, &m), ListCommand::None);
+        assert!(!l.is_multi());
+    }
+
+    /// Review Focus 5.
+    #[test]
+    fn a_multi_selection_never_reaches_rows_the_list_no_longer_shows() {
+        let (_d, mut m) = setup();
+        let f = m.create_folder(None, "F", "").unwrap();
+        for name in ["a", "b", "c"] {
+            m.create_session(ssh(name, Some(&f.id), name, "10.0.0.1")).unwrap();
+        }
+        let mut list = SessionList::new(&m);
+        list.open_folder(Some(f.id.clone()), &m);
+        list.key("a", ctrl(), false, &m); // Ctrl+A
+        assert_eq!(list.selected_sessions(&m).len(), 3);
+        list.set_search("b", &m);
+        let shown = list.rows(&m);
+        assert!(list.selected_sessions(&m).iter().all(|id| shown.contains(&Row::Session(id.clone()))));
+        assert!(list.selected_sessions(&m).len() <= 1);
+
+        // 'Ctrl+A selects only the sessions the search shows'
+        list.key("a", ctrl(), false, &m);
+        assert_eq!(list.selected_sessions(&m), ids(&["b"]));
+        // Leaving the search, or the folder, does not bring the old one back.
+        list.clear_search(&m);
+        assert!(!list.is_multi());
+        list.key("a", ctrl(), false, &m);
+        assert_eq!(list.selected_sessions(&m).len(), 3);
+        list.go_up(&m);
+        assert!(!list.is_multi());
+        list.open_folder(Some(f.id.clone()), &m);
+        assert_eq!(list.selected_sessions(&m), ids(&["a"]));
+    }
+
+    #[test]
+    fn a_session_deleted_outside_drops_out_of_the_selection_on_refresh() {
+        let (_d, mut m, mut l) = five();
+        l.key("a", ctrl(), false, &m);
+        // A member that is not the cursor goes: the rest stays selected.
+        m.delete_session("s04").unwrap();
+        l.refresh(&m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02", "s03", "s05"]));
+        // The cursor's own session goes: nothing of the old selection is left.
+        let cursor = match l.selected_row(&m) {
+            Some(Row::Session(id)) => id,
+            other => panic!("the cursor is a session, got {other:?}"),
+        };
+        m.delete_session(&cursor).unwrap();
+        l.refresh(&m);
+        let shown = l.rows(&m);
+        assert!(l.selected_sessions(&m).iter().all(|id| shown.contains(&Row::Session(id.clone()))));
+        assert!(!l.is_multi());
+        assert!(l.selected_sessions(&m).len() <= 1);
+    }
+
+    #[test]
+    fn folders_are_never_part_of_a_multi_selection() {
+        let (_d, mut m, _) = five();
+        m.create_session(ssh("x1", None, "x1", "10.0.0.2")).unwrap();
+        m.create_session(ssh("x2", None, "x2", "10.0.0.3")).unwrap();
+        // The root: folder F (the cursor), then LOCAL, x1, x2.
+        let mut l = SessionList::new(&m);
+        let folder = l.rows(&m)[0].clone();
+        assert!(matches!(folder, Row::Folder(_)));
+        l.key("a", ctrl(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["sess_local_default", "x1", "x2"]));
+        assert!(!l.highlights(&folder));
+        // Ctrl or Shift on a folder is a plain click on it.
+        l.click(&folder, true, false, &m);
+        assert_eq!(l.selected_row(&m), Some(folder.clone()));
+        assert_eq!(l.selected_sessions(&m), Vec::<String>::new());
+        assert!(!l.is_multi());
+        l.click(&s("x1"), false, false, &m);
+        l.click(&folder, false, true, &m);
+        assert_eq!(l.selected_row(&m), Some(folder.clone()));
+        assert!(!l.is_multi());
+        // Shift+Arrow from a folder does nothing.
+        assert_eq!(l.key("down", shift(), false, &m), ListCommand::None);
+        assert_eq!(l.selected_row(&m), Some(folder));
+    }
+
+    // 'right-clicking outside the selection acts on that one session', and
+    // which rows are drawn selected.
+    #[test]
+    fn a_right_click_inside_the_selection_keeps_it() {
+        let (_d, m, mut l) = five();
+        l.click(&s("s01"), false, false, &m);
+        l.click(&s("s03"), true, false, &m);
+        assert!(l.highlights(&s("s01")) && l.highlights(&s("s03")) && !l.highlights(&s("s02")));
+        l.context_click(&s("s01"), &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s03"]));
+        assert_eq!(l.selected_row(&m), Some(s("s01")), "the cursor moves to the clicked row");
+        l.context_click(&s("s04"), &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s04"]));
+        assert!(l.highlights(&s("s04")) && !l.highlights(&s("s01")));
     }
 
     #[test]

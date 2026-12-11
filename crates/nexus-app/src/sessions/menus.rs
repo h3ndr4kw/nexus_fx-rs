@@ -78,6 +78,19 @@ impl MenuEntryKind {
         })
     }
 
+    /// Works on one item only: disabled while several sessions are selected
+    /// (`enabled: single`).
+    pub fn single_only(self) -> bool {
+        matches!(
+            self,
+            MenuEntryKind::OpenInFileExplorer
+                | MenuEntryKind::Duplicate
+                | MenuEntryKind::Cut
+                | MenuEntryKind::Copy
+                | MenuEntryKind::Properties
+        )
+    }
+
     /// Destructive: drawn in the error colour (`labelColor: statusError`).
     pub fn is_danger(self) -> bool {
         self == MenuEntryKind::Delete
@@ -184,6 +197,19 @@ pub fn wired_only(entries: Vec<MenuEntryKind>) -> Vec<MenuEntryKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 'the menu of a multi-selection offers Connect and Delete for all, and
+    // nothing single'
+    #[test]
+    fn only_connect_and_delete_work_on_several_sessions() {
+        use MenuEntryKind::*;
+        for kind in [OpenInFileExplorer, Duplicate, Cut, Copy, Properties] {
+            assert!(kind.single_only(), "{kind:?}");
+        }
+        for kind in [Connect, Delete, Paste, NewSession, NewFolder] {
+            assert!(!kind.single_only(), "{kind:?}");
+        }
+    }
 
     fn labels(items: &[MenuEntryKind]) -> Vec<&'static str> {
         items.iter().map(|k| k.label()).collect()

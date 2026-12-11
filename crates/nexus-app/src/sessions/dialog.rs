@@ -93,6 +93,52 @@ pub fn delete_prompt(row: &Row, m: &SessionManager) -> Option<DeletePrompt> {
     }
 }
 
+/// Opening more sessions than this at once asks first (`_confirmOpenAbove`).
+const CONFIRM_OPEN_ABOVE: usize = 10;
+
+/// The title and message of the question before `count` sessions open at
+/// once; `None` when they just open (`_connectSessions`).
+pub fn open_many_prompt(count: usize) -> Option<(String, String)> {
+    (count > CONFIRM_OPEN_ABOVE).then(|| {
+        (
+            format!("Open {count} sessions?"),
+            format!("This starts {count} connections at once, each in its own tab."),
+        )
+    })
+}
+
+/// What deleting a multi-selection asks (`_deleteSessions`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteManyPrompt {
+    pub title: String,
+    pub body: String,
+    /// Set when sessions outside the selection use some of them as a jump
+    /// host.
+    pub detail: Option<String>,
+}
+
+pub fn delete_many_prompt(ids: &[String], m: &SessionManager) -> DeleteManyPrompt {
+    let count = ids.len();
+    let mut dependents: Vec<&str> = ids
+        .iter()
+        .flat_map(|id| m.dependent_sessions(id))
+        .map(|s| s.id.as_str())
+        .filter(|dependent| !ids.iter().any(|id| id == dependent))
+        .collect();
+    dependents.sort_unstable();
+    dependents.dedup();
+    DeleteManyPrompt {
+        title: format!("Delete {count} sessions?"),
+        body: format!("Are you sure you want to permanently delete these {count} sessions?"),
+        detail: (!dependents.is_empty()).then(|| {
+            format!(
+                "Some of them are used as a Jump Host by {} other session(s). Those sessions will be reset to Direct connection.",
+                dependents.len()
+            )
+        }),
+    }
+}
+
 /// Deletes after the confirmation. `delete_session` resets the sessions
 /// that used it as a jump host to Direct.
 pub fn apply_delete(item: &ItemRef, m: &mut SessionManager) -> Result<(), SessionsError> {
@@ -248,6 +294,12 @@ impl SessionsDialog {
             });
         })
         .detach();
+        Self::show(&content, window, cx);
+        content
+    }
+
+    /// Puts the content in its draggable frame and opens that.
+    fn show(content: &Entity<SessionsDialog>, window: &mut Window, cx: &mut App) {
         let focus = content.read(cx).focus.clone();
         let dialog = cx.new(|cx| {
             DraggableDialog::new("Sessions", content.clone(), window, cx)
@@ -256,7 +308,6 @@ impl SessionsDialog {
                 .max_size(1020.0, 660.0)
         });
         open_modal(window, cx, dialog, focus);
-        content
     }
 
     fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -336,6 +387,8 @@ impl SessionsDialog {
             ListCommand::Select(i) => self.scroll.scroll_to_item(i),
             ListCommand::Open(_) | ListCommand::Up => self.scroll_to_selected(),
             ListCommand::Connect(id) => self.connect(id, window, cx),
+            ListCommand::ConnectMany(ids) => self.connect_many(ids, window, cx),
+            ListCommand::DeleteMany(ids) => self.delete_many(ids, window, cx),
             ListCommand::NewSession => self.new_session(None, window, cx),
             ListCommand::Properties => self.edit_properties(window, cx),
             ListCommand::NewFolder => self.new_folder(None, window, cx),
@@ -365,6 +418,10 @@ impl SessionsDialog {
 
     /// `_copySelected` / `_cutSelected`.
     fn copy(&mut self, cut: bool) {
+        // Cut, Copy, Duplicate and Properties work on one item only.
+        if self.list.is_multi() {
+            return;
+        }
         let Some(item) = self.selected_item() else { return };
         let mut m = lock(&self.sessions);
         if cut { m.cut_item(item) } else { m.copy_item(item) }
@@ -383,6 +440,9 @@ impl SessionsDialog {
 
     /// `_duplicateSelected`: sessions only; the copy is selected.
     fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list.is_multi() {
+            return;
+        }
         let Some(ItemRef::Session(id)) = self.selected_item() else { return };
         let sessions = self.sessions.clone();
         let result = lock(&sessions).duplicate_session(&id);
@@ -394,8 +454,12 @@ impl SessionsDialog {
         cx.notify();
     }
 
-    /// `_deleteSelected`: always asks first.
+    /// `_deleteSelected`: always asks first. A multi-selection goes at once.
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let many = self.list.selected_sessions(&lock(&self.sessions));
+        if many.len() > 1 {
+            return self.delete_many(many, window, cx);
+        }
         let prompt = {
             let m = lock(&self.sessions);
             self.list.selected_row(&m).and_then(|row| delete_prompt(&row, &m))
@@ -424,10 +488,62 @@ impl SessionsDialog {
         cx.notify();
     }
 
-    /// Connect (footer button, Enter, double-click, menu): hand the session
-    /// to the app and close the dialog (`onConnectSessions`, `onCloseDialog`).
+    /// `_deleteSessions`: every session of a multi-selection after one
+    /// confirmation.
+    fn delete_many(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = delete_many_prompt(&ids, &lock(&self.sessions));
+        let this = cx.entity().downgrade();
+        let mut spec =
+            ConfirmSpec::new(prompt.title, prompt.body).confirm_label("Delete").danger().icon(IconName::DeleteOutline);
+        if let Some(detail) = prompt.detail {
+            spec = spec.detail(detail);
+        }
+        app_confirm(window, cx, spec, move |delete, window, cx| {
+            if delete {
+                let _ = this.update(cx, |d, cx| d.finish_delete_many(&ids, window, cx));
+            }
+        });
+    }
+
+    fn finish_delete_many(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self.sessions.clone();
+        let result = lock(&sessions).delete_sessions(ids);
+        if let Err(e) = result {
+            report_error("Cannot delete", &e, 4, window, cx);
+        }
+        self.list.refresh(&lock(&sessions));
+        cx.notify();
+    }
+
+    /// Connect (Enter, double-click, menu): hand the session to the app and
+    /// close the dialog (`onConnectSessions`, `onCloseDialog`).
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(SessionsEvent::Connect(id));
+        self.finish_connect(vec![id], window, cx);
+    }
+
+    /// `_connectSessions`: the sessions open in list order. More than ten
+    /// ask first, since one stray Ctrl+A then Enter would otherwise start
+    /// dozens of connections.
+    fn connect_many(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some((title, message)) = open_many_prompt(ids.len()) else {
+            return self.finish_connect(ids, window, cx);
+        };
+        let this = cx.entity().downgrade();
+        let spec = ConfirmSpec::new(title, message).confirm_label("Open").icon(IconName::PlayArrow);
+        app_confirm(window, cx, spec, move |open, window, cx| {
+            if open {
+                let _ = this.update(cx, |d, cx| d.finish_connect(ids.clone(), window, cx));
+            }
+        });
+    }
+
+    fn finish_connect(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        for id in ids {
+            cx.emit(SessionsEvent::Connect(id));
+        }
         close_modal(window, cx);
     }
 
@@ -473,6 +589,9 @@ impl SessionsDialog {
     /// `_editSelectedProperties`: the Properties dialog for a session, the
     /// Folder Properties dialog for a folder.
     fn edit_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list.is_multi() {
+            return;
+        }
         match self.selected_item() {
             Some(ItemRef::Session(id)) => {
                 self.open_properties(id, window, cx);
@@ -585,12 +704,18 @@ impl SessionsDialog {
         // Not `stop_propagation`: the row's own drag detection must still
         // see the press. The list's handler skips this one instead.
         self.row_pressed = true;
-        if !self.search_focused(window, cx) {
+        // A press on a session gives the keys back to the list, e.g. for
+        // Ctrl+A after a search.
+        if !self.search_focused(window, cx) || matches!(row, Row::Session(_)) {
             window.focus(&self.focus, cx);
         }
+        let (ctrl, shift) = (e.modifiers.control || e.modifiers.platform, e.modifiers.shift);
+        // `_modifiedClick`: Ctrl or Shift on a session only selects, also on
+        // the second press of a double click.
+        let modified = (ctrl || shift) && matches!(row, Row::Session(_));
         let sessions = self.sessions.clone();
         let m = lock(&sessions);
-        if e.click_count >= 2 {
+        if e.click_count >= 2 && !modified {
             match row {
                 Row::Parent => self.list.go_up(&m),
                 Row::Folder(id) => self.list.open_folder(Some(id.clone()), &m),
@@ -602,7 +727,7 @@ impl SessionsDialog {
                 }
             }
         } else {
-            self.list.select_row(row, &m);
+            self.list.click(row, ctrl, shift, &m);
         }
         cx.notify();
     }
@@ -612,6 +737,7 @@ impl SessionsDialog {
     /// shortcut column.
     fn menu_items(&self, kinds: Vec<MenuEntryKind>, row: Option<Row>, toolbar: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let this = cx.entity().downgrade();
+        let multi = self.list.is_multi();
         kinds
             .into_iter()
             .map(|kind| match kind {
@@ -623,7 +749,7 @@ impl SessionsDialog {
                         label: if toolbar { kind.toolbar_label() } else { kind.label() }.into(),
                         icon: kind.toolbar_icon().filter(|_| toolbar).map(IconName::file_path),
                         shortcut: kind.shortcut().filter(|_| !toolbar),
-                        enabled: true,
+                        enabled: !(multi && kind.single_only()),
                         danger: kind.is_danger(),
                         on_click: Rc::new(move |window, cx| {
                             let _ = this.update(cx, |d, cx| d.run_menu(kind, row.as_ref(), window, cx));
@@ -648,7 +774,13 @@ impl SessionsDialog {
             }
             MenuEntryKind::Connect => {
                 if let Some(Row::Session(id)) = row {
-                    self.connect(id.clone(), window, cx);
+                    // `single ? [session] : targets`.
+                    let ids = self.list.selected_sessions(&lock(&self.sessions));
+                    if ids.len() > 1 {
+                        self.connect_many(ids, window, cx);
+                    } else {
+                        self.connect(id.clone(), window, cx);
+                    }
                     return;
                 }
             }
@@ -683,7 +815,7 @@ impl SessionsDialog {
         };
         cx.stop_propagation();
         let sessions = self.sessions.clone();
-        self.list.select_row(row, &lock(&sessions));
+        self.list.context_click(row, &lock(&sessions));
         self.show_menu(target, Some(row.clone()), e.position, window, cx);
         cx.notify();
     }
@@ -774,7 +906,9 @@ impl Render for DragPreview {
 impl SessionsDialog {
     fn render_toolbar(&self, selected: Option<&Row>, has_clipboard: bool, p: &AppPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let any = matches!(selected, Some(Row::Folder(_) | Row::Session(_)));
-        let session = matches!(selected, Some(Row::Session(_)));
+        // Cut, Copy, Duplicate and Properties work on one item only.
+        let single = !self.list.is_multi();
+        let (one, session) = (any && single, single && matches!(selected, Some(Row::Session(_))));
         let primary = p.primary;
         let new_button = div()
             .id("sessions-new")
@@ -852,10 +986,10 @@ impl SessionsDialog {
             .border_color(p.input_border.hsla())
             .child(new_button)
             .child(div().w(px(8.0)))
-            .child(tool_icon("sessions-cut", IconName::ContentCut, "Cut (Ctrl+X)", any, p).when(any, |d| {
+            .child(tool_icon("sessions-cut", IconName::ContentCut, "Cut (Ctrl+X)", one, p).when(one, |d| {
                 d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Cut, window, cx)))
             }))
-            .child(tool_icon("sessions-copy", IconName::CopyOutlined, "Copy (Ctrl+C)", any, p).when(any, |d| {
+            .child(tool_icon("sessions-copy", IconName::CopyOutlined, "Copy (Ctrl+C)", one, p).when(one, |d| {
                 d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Copy, window, cx)))
             }))
             .child(tool_icon("sessions-duplicate", IconName::FileCopyOutlined, "Duplicate (Ctrl+D)", session, p).when(session, |d| {
@@ -870,7 +1004,7 @@ impl SessionsDialog {
             .child(div().w(px(8.0)))
             .child(div().w(px(1.0)).h(px(20.0)).bg(p.input_border.hsla()))
             .child(div().w(px(8.0)))
-            .child(tool_icon("sessions-properties", IconName::Tune, "Properties (Alt+Enter)", any, p).when(any, |d| {
+            .child(tool_icon("sessions-properties", IconName::Tune, "Properties (Alt+Enter)", one, p).when(one, |d| {
                 d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, ListCommand::Properties, window, cx)))
             }))
             .child(div().flex_1())
@@ -1086,7 +1220,14 @@ impl SessionsDialog {
             .child(svg().path(icon.path()).size(px(16.0)).flex_shrink_0().text_color(icon_color.hsla()))
             .child(div().w(px(8.0)).flex_shrink_0())
             .child(div().flex_1().min_w_0().flex().flex_row().items_center().children(cells));
-        if !matches!(row, Row::Parent) {
+        // A multi-selection is not moved by dragging one of its rows: no
+        // session can be dragged while there is one.
+        let draggable = match row {
+            Row::Parent => false,
+            Row::Session(_) => !self.list.is_multi(),
+            Row::Folder(_) => true,
+        };
+        if draggable {
             let payload = DragPayload {
                 row: row.clone(),
                 name: match row {
@@ -1108,7 +1249,7 @@ impl SessionsDialog {
         }
     }
 
-    fn render_footer(&self, selected_session: Option<String>, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_footer(&self, selected: Vec<String>, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let checked = self.show_at_startup;
         let check = div()
             .size(px(16.0))
@@ -1146,14 +1287,14 @@ impl SessionsDialog {
                     .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
             )
             .child(div().flex_1())
-            // `AppDialogButton`s, 10 px apart; Connect needs a selected session.
+            // `AppDialogButton`s, 10 px apart; Connect opens the whole selection
+            // and needs at least one session.
             .child({
                 let this = cx.entity().downgrade();
-                let enabled = selected_session.is_some();
+                let enabled = !selected.is_empty();
                 app_button("sessions-connect", "Connect", move |window, cx| {
-                    if let Some(id) = selected_session.clone() {
-                        let _ = this.update(cx, |d, cx| d.connect(id, window, cx));
-                    }
+                    let ids = selected.clone();
+                    let _ = this.update(cx, |d, cx| d.connect_many(ids, window, cx));
                 })
                 .primary()
                 .enabled(enabled)
@@ -1197,13 +1338,10 @@ impl Render for SessionsDialog {
         let toolbar = self.render_toolbar(selected_row.as_ref(), m.has_clipboard(), p, window, cx);
         let breadcrumb = self.render_breadcrumb(&m, p, cx);
         let row_elements: Vec<AnyElement> =
-            rows.iter().enumerate().map(|(i, row)| self.render_row(i, row, selected == Some(i), &m, p, cx)).collect();
+            rows.iter().enumerate().map(|(i, row)| self.render_row(i, row, self.list.highlights(row), &m, p, cx)).collect();
+        let selected_sessions = self.list.selected_sessions(&m);
         drop(m);
-        let selected_session = match &selected_row {
-            Some(Row::Session(id)) => Some(id.clone()),
-            _ => None,
-        };
-        let footer = self.render_footer(selected_session, p, cx);
+        let footer = self.render_footer(selected_sessions, p, cx);
 
         div()
             .id("sessions-dialog")
@@ -1471,6 +1609,52 @@ mod tests {
         assert_eq!(delete_prompt(&Row::Parent, &m), None);
     }
 
+    // 'Ctrl+A selects every session, and more than 10 asks before opening'
+    // and '10 sessions or fewer open without asking' (the texts).
+    #[test]
+    fn the_question_before_opening_many_uses_darts_words() {
+        assert_eq!(open_many_prompt(1), None);
+        assert_eq!(open_many_prompt(10), None);
+        assert_eq!(
+            open_many_prompt(11),
+            Some((
+                "Open 11 sessions?".to_string(),
+                "This starts 11 connections at once, each in its own tab.".to_string()
+            ))
+        );
+    }
+
+    // 'the delete confirmation says when a selected session is a jump host'
+    #[test]
+    fn multi_delete_names_how_many_others_use_them_as_jump_host() {
+        let (_dir, mut m) = manager();
+        let via = |id: &str, name: &str, jump: &str| {
+            let mut p = ssh(id, name);
+            p.jump_host_mode = JumpHostMode::ExistingSession;
+            p.jump_session_id = Some(jump.into());
+            p
+        };
+        m.create_session(ssh("a", "A")).unwrap();
+        m.create_session(via("b", "B", "a")).unwrap();
+        m.create_session(via("c", "C", "a")).unwrap();
+        m.create_session(via("d", "D", "b")).unwrap();
+        m.create_session(ssh("e", "E")).unwrap();
+
+        // b uses a, but goes too: only c and d are "others".
+        let prompt = delete_many_prompt(&["a".to_string(), "b".to_string()], &m);
+        assert_eq!(prompt.title, "Delete 2 sessions?");
+        assert_eq!(prompt.body, "Are you sure you want to permanently delete these 2 sessions?");
+        assert_eq!(
+            prompt.detail.as_deref(),
+            Some(
+                "Some of them are used as a Jump Host by 2 other session(s). Those sessions will be reset to Direct connection."
+            )
+        );
+        let plain = delete_many_prompt(&["c".to_string(), "e".to_string(), "d".to_string()], &m);
+        assert_eq!(plain.title, "Delete 3 sessions?");
+        assert_eq!(plain.detail, None);
+    }
+
     #[test]
     fn drop_targets_accept_as_in_dart() {
         let (_dir, mut m) = manager();
@@ -1510,6 +1694,164 @@ mod view_tests {
         cx.run_until_parked();
         assert_eq!(modal_count(root, cx), 1);
         dialog
+    }
+
+    type Asked = Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// The dialog without `open_for`'s subscription: what it asks to connect
+    /// is recorded instead of opened.
+    fn recording_dialog(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> (Entity<SessionsDialog>, Asked) {
+        let workspace = root.read_with(cx, |r, _| r.workspace().clone());
+        let asked: Asked = Rc::default();
+        let log = asked.clone();
+        let dialog = cx.update(|window, cx| {
+            let dialog = cx.new(|cx| SessionsDialog::new(&workspace, window, cx));
+            cx.subscribe(&dialog, move |_, event: &SessionsEvent, _| {
+                let SessionsEvent::Connect(id) = event.clone();
+                log.borrow_mut().push(id);
+            })
+            .detach();
+            SessionsDialog::show(&dialog, window, cx);
+            dialog
+        });
+        cx.run_until_parked();
+        assert_eq!(modal_count(root, cx), 1);
+        (dialog, asked)
+    }
+
+    /// SSH sessions at the root; the id is `id_<name>`.
+    fn add_sessions(root: &Entity<Root>, names: &[&str], cx: &mut gpui::VisualTestContext) {
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        for name in names {
+            let mut p = SessionProfile::new(format!("id_{name}"), name.to_string(), chrono::Local::now().naive_local());
+            p.protocol = SessionProtocol::Ssh;
+            p.host = format!("{name}.example");
+            lock(&sessions).create_session(p).unwrap();
+        }
+    }
+
+    fn pick(dialog: &Entity<SessionsDialog>, names: &[&str], cx: &mut gpui::VisualTestContext) {
+        dialog.update(cx, |d, cx| {
+            let sessions = d.sessions.clone();
+            let m = lock(&sessions);
+            for (i, name) in names.iter().enumerate() {
+                d.list.click(&Row::Session(format!("id_{name}")), i > 0, false, &m);
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        let button = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    // 'Ctrl+A selects every session, and more than 10 asks before opening'
+    #[gpui::test]
+    fn more_than_ten_asks_before_connecting(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let names: Vec<String> = (1..=10).map(|i| format!("s{i:02}")).collect();
+        add_sessions(&root, &names.iter().map(String::as_str).collect::<Vec<_>>(), cx);
+        let (_dialog, asked) = recording_dialog(&root, cx);
+        // LOCAL and the ten: eleven sessions.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "the question is open");
+        assert!(asked.borrow().is_empty(), "nothing opens before the answer");
+        press("confirm-cancel", cx);
+        assert_eq!(modal_count(&root, cx), 1, "Cancel keeps the Sessions dialog");
+        assert!(asked.borrow().is_empty());
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2);
+        press("confirm-ok", cx);
+        let mut expected = vec!["sess_local_default".to_string()];
+        expected.extend(names.iter().map(|n| format!("id_{n}")));
+        assert_eq!(*asked.borrow(), expected, "all of them, in list order");
+        assert_eq!(modal_count(&root, cx), 0, "the Sessions dialog closed");
+    }
+
+    // '10 sessions or fewer open without asking' and 'Ctrl+click adds
+    // sessions and Enter opens them all in list order'
+    #[gpui::test]
+    fn ten_or_fewer_connect_without_asking_in_list_order(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["a", "b", "c"], cx);
+        let (dialog, asked) = recording_dialog(&root, cx);
+        pick(&dialog, &["c", "a"], cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), vec!["id_a".to_string(), "id_c".to_string()]);
+        assert_eq!(modal_count(&root, cx), 0);
+    }
+
+    // 'the dialog Connect button opens the whole selection, with no count on it'
+    #[gpui::test]
+    fn the_connect_button_opens_the_whole_selection(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["a", "b", "c"], cx);
+        let (dialog, asked) = recording_dialog(&root, cx);
+        pick(&dialog, &["b", "c"], cx);
+        press("sessions-connect", cx);
+        assert_eq!(*asked.borrow(), vec!["id_b".to_string(), "id_c".to_string()]);
+    }
+
+    // 'Delete removes every selected session after one confirmation'
+    #[gpui::test]
+    fn delete_removes_every_selected_session_after_one_confirmation(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        add_sessions(&root, &["a", "b", "c"], cx);
+        let (dialog, _) = recording_dialog(&root, cx);
+        pick(&dialog, &["a", "c"], cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 2, "one question");
+        assert_eq!(lock(&sessions).sessions().len(), 4, "nothing is deleted before the answer");
+        press("confirm-ok", cx);
+        assert_eq!(modal_count(&root, cx), 1);
+        let left: Vec<String> = lock(&sessions).sessions().iter().map(|s| s.id.clone()).collect();
+        assert!(left.contains(&"id_b".to_string()) && left.len() == 2, "{left:?}");
+        assert!(!dialog.read_with(cx, |d, _| d.list.is_multi()));
+    }
+
+    // 'single-item shortcuts do nothing on a multi-selection' and 'the menu
+    // of a multi-selection offers Connect and Delete for all, and nothing
+    // single'
+    #[gpui::test]
+    fn single_item_actions_do_nothing_on_a_multi_selection(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        add_sessions(&root, &["a", "b"], cx);
+        let (dialog, _) = recording_dialog(&root, cx);
+        pick(&dialog, &["a", "b"], cx);
+        let before = lock(&sessions).sessions().len();
+        for keys in ["ctrl-d", "ctrl-c", "ctrl-x", "alt-enter"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(lock(&sessions).sessions().len(), before, "no duplicate");
+        assert!(!lock(&sessions).has_clipboard(), "nothing cut or copied");
+        assert_eq!(modal_count(&root, cx), 1, "no Properties dialog");
+
+        let items = dialog.update(cx, |d, cx| {
+            let kinds = wired_only(menu_for(MenuTarget::Session, false));
+            d.menu_items(kinds, Some(Row::Session("id_a".into())), false, cx)
+                .into_iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action { label, enabled, .. } => Some((label.to_string(), enabled)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(items.iter().any(|(label, _)| label == "Duplicate"), "{items:?}");
+        for (label, enabled) in items {
+            assert_eq!(enabled, matches!(label.as_str(), "Connect" | "Delete"), "{label}");
+        }
     }
 
     fn folder_dialog(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> Entity<FolderDialog> {
