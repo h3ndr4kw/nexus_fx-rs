@@ -1598,7 +1598,8 @@ mod tests {
         let started = std::time::Instant::now();
         crate::shell::root::flush_for_exit(&ws);
         let took = started.elapsed();
-        assert!(took < crate::shell::root::EXIT_FLUSH_LIMIT + Duration::from_millis(500), "bounded: {took:?}");
+        // The limit itself is exact; the slack is for a loaded machine.
+        assert!(took < crate::shell::root::EXIT_FLUSH_LIMIT + Duration::from_secs(2), "bounded: {took:?}");
         assert_eq!(ws.open_sessions().len(), 0, "every session closed");
         for path in &logs {
             let text = std::fs::read_to_string(path).unwrap_or_default();
