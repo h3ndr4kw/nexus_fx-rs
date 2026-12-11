@@ -138,8 +138,9 @@ fn main() {
             });
             let focus = root.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
-            if sessions_at_startup && !smoke {
-                root.update(cx, |root, cx| root.on_startup_sessions_dialog(window, cx));
+            // `--smoke` asks nothing and opens no dialog.
+            if !smoke {
+                root.update(cx, |root, cx| root.on_startup(sessions_at_startup, window, cx));
             }
             if smoke {
                 // A real tab on the Nexus page, as Connect opens one.
@@ -158,6 +159,8 @@ fn main() {
         }
     });
 
-    workspace.runtime().block_on(workspace.close_all_and_flush());
+    // The window is gone: the session logs get a moment, then the process
+    // leaves (`_quitNow`).
+    shell::root::flush_for_exit(&workspace);
     std::process::exit(EXIT_CODE.load(Ordering::SeqCst));
 }

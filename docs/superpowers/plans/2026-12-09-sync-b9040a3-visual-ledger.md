@@ -491,3 +491,46 @@ test `test/widgets/session_properties_web_links_test.dart`.
 - The 10 px corners of the card, also where the title bar meets them.
 - Long hints are cut off inside the URL field, not wrapped.
 
+## Task 25: the question about moving sessions to files, and leaving at once
+
+**Built from** Dart `b9040a3`: `lib/screens/main_screen.dart` (`_offerSessionMigration`, the
+post-frame callback of `initState`, `_quitNow`, `_confirmAndExit`, `onWindowClose`); test
+`test/screens/session_migration_prompt_test.dart`.
+
+- When the sessions are still in the old single `sessions.json`, the app asks once after the
+  window opens, before the Sessions dialog: title "Move sessions to files?", message "Move N
+  session(s) to one file each in <folder>?" ("session" for one, "sessions" otherwise), a second,
+  quieter paragraph "The old sessions.json is kept as sessions.json.migrated. If this folder is
+  synced from another PC, wait for the sync to finish first.", buttons "Not now" and "Move"
+  (Move has the accent colour and the first focus).
+- Move: the sessions are written into the folder and the old file is renamed. Not now, Escape
+  and a click outside the card: nothing is moved, and the question comes again at the next start.
+- A move that failed is explained in a second dialog: title "Sessions were not moved", the
+  reason as message, "The old sessions.json is still in use." below it, buttons "Cancel" and
+  "OK". Both buttons only close it.
+- After the answer (and after the notice, when there is one) the Sessions dialog opens, when
+  "show the Sessions dialog at startup" is on. With that setting off the question is still asked.
+- Ctrl+Q, then Exit: the window disappears at once. The process stays for at most one more
+  second to finish the session logs, then ends. The title bar's close button and Alt+F4 end the
+  same way.
+
+**Differs because**
+
+- The move runs on the UI thread, so the window does not repaint while the files are written
+  (Dart writes them with asynchronous I/O). It is a fraction of a second for ordinary numbers of
+  sessions, and the question dialog is already closed by then.
+- Dart hides the window and then exits the process itself; here the window is removed and the
+  app ends because its last window is gone. What the user sees is the same.
+- Dart's `ClipboardTempStore.cleanup()` at exit has no counterpart: Rust has no such store yet.
+- Dart asks about running file transfers before it leaves; there are none yet (Stage 4).
+
+**To check**
+
+- The question against Dart: card width, the two paragraphs, the order and looks of "Not now"
+  and "Move".
+- That the question is above an empty Nexus page (no Sessions dialog behind it) and that the
+  Sessions dialog opens right after the answer.
+- The notice after a failed move (make the sessions folder path a file to see it): the reason
+  text wraps inside the card.
+- Exit with several tabs open, one of them busy printing: the window goes at once, and each log
+  file ends with the last output.

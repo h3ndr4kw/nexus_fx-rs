@@ -1561,11 +1561,11 @@ mod tests {
         assert_eq!(open_count(&root, cx), 0);
     }
 
-    /// Ctrl+Q, Exit: every session is closed and its log flushed before
-    /// the quit runs (the quit reads the logs from disk).
+    /// Ctrl+Q, Exit (`_quitNow`): the window goes at once, without waiting
+    /// for the sessions. The exit flush then closes them and completes
+    /// their logs within its limit.
     #[gpui::test]
-    fn ctrl_q_exit_flushes_every_log_before_quitting(cx: &mut TestAppContext) {
-        use std::cell::RefCell;
+    fn ctrl_q_exit_closes_the_window_at_once_and_the_logs_are_flushed_in_time(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
         let ws = root.read_with(cx, |r, _| r.workspace().clone());
         let view = nexus(&root, cx);
@@ -1584,26 +1584,25 @@ mod tests {
                 text.is_some_and(|t| t.matches("NEXUS_EXIT_MARK_22").count() >= 2)
             })
         });
-        type SeenExit = Rc<RefCell<Option<(usize, Vec<String>)>>>;
-        let seen: SeenExit = Rc::default();
-        let (seen_in, logs_in, ws_in) = (seen.clone(), logs.clone(), ws.clone());
-        root.update(cx, |r, _| {
-            r.set_quit(move |_| {
-                let texts = logs_in.iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect();
-                *seen_in.borrow_mut() = Some((ws_in.open_sessions().len(), texts));
-            })
-        });
         root.update_in(cx, |r, window, cx| window.focus(r.focus_handle(), cx));
         cx.simulate_keystrokes("ctrl-q");
         cx.run_until_parked();
         assert_eq!(modals(&root, cx), 1);
         let ok = cx.debug_bounds("confirm-ok").expect("Exit button").center();
         cx.simulate_click(ok, gpui::Modifiers::default());
-        wait_until(cx, "the quit", |_| seen.borrow().is_some());
-        let (open, texts) = seen.borrow_mut().take().unwrap();
-        assert_eq!(open, 0, "every session closed before the quit");
-        for text in texts {
-            assert!(text.contains("NEXUS_EXIT_MARK_22"), "log flushed before the quit: {text:?}");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "the window is gone at once");
+        assert_eq!(ws.open_sessions().len(), 2, "closing the sessions is left to the exit flush");
+
+        // What `main` does once the last window is gone.
+        let started = std::time::Instant::now();
+        crate::shell::root::flush_for_exit(&ws);
+        let took = started.elapsed();
+        assert!(took < crate::shell::root::EXIT_FLUSH_LIMIT + Duration::from_millis(500), "bounded: {took:?}");
+        assert_eq!(ws.open_sessions().len(), 0, "every session closed");
+        for path in &logs {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            assert!(text.contains("NEXUS_EXIT_MARK_22"), "the log is complete before the process ends: {text:?}");
         }
     }
 

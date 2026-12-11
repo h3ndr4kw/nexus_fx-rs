@@ -370,11 +370,19 @@ impl ConfirmSpec {
 
 type Answer = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-struct ConfirmDialog {
+pub(crate) struct ConfirmDialog {
     spec: ConfirmSpec,
     cancel: FocusHandle,
     confirm: FocusHandle,
     answer: Answer,
+}
+
+#[cfg(test)]
+impl ConfirmDialog {
+    /// What is being asked (for the tests of what opens it).
+    pub(crate) fn spec(&self) -> &ConfirmSpec {
+        &self.spec
+    }
 }
 
 impl Render for ConfirmDialog {

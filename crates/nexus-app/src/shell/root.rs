@@ -98,10 +98,35 @@ pub fn startup_banners(import: &FirstRunImport, load_errors: &[(PathBuf, Option<
     banners
 }
 
+/// How long the exit waits for the session logs (Dart `_quitNow`).
+pub const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(1);
+
+/// What the process does once its window is gone: every session is closed
+/// and its log flushed, for at most [`EXIT_FLUSH_LIMIT`]. What still runs
+/// after that ends with the process, as the OS reclaims it anyway.
+pub fn flush_for_exit(workspace: &Workspace) {
+    workspace.runtime().block_on(workspace.close_all_and_flush_within(EXIT_FLUSH_LIMIT));
+}
+
+/// `_offerSessionMigration`: the question before the sessions of the old
+/// single file are moved into one `.nxsh` file each in `folder`.
+pub fn migration_question(count: usize, folder: &str) -> ConfirmSpec {
+    let sessions = if count == 1 { "session" } else { "sessions" };
+    ConfirmSpec::new("Move sessions to files?", format!("Move {count} {sessions} to one file each in {folder}?"))
+        .detail(
+            "The old sessions.json is kept as sessions.json.migrated. If this folder is synced from another PC, wait for the sync to finish first.",
+        )
+        .confirm_label("Move")
+        .cancel_label("Not now")
+}
+
+/// The notice after a move that failed, with `showAppConfirm`'s own buttons.
+pub fn migration_failed(reason: String) -> ConfirmSpec {
+    ConfirmSpec::new("Sessions were not moved", reason).detail("The old sessions.json is still in use.")
+}
+
 pub struct Root {
     workspace: Workspace,
-    /// Ends the app once the exit flush is done (`cx.quit`; tests record it).
-    quit: std::rc::Rc<dyn Fn(&mut gpui::App)>,
     title: SharedString,
     nav: Nav,
     sidebar_visible: bool,
@@ -154,7 +179,6 @@ impl Root {
             NexusEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
         });
         Root {
-            quit: std::rc::Rc::new(|cx: &mut gpui::App| cx.quit()),
             title,
             nav: Nav::default(),
             // `MainScreen.initialSidebarVisible` defaults to false.
@@ -205,10 +229,56 @@ impl Root {
         startup_banners(&workspace.first_run_import(), &errors)
     }
 
-    /// Called once after the window opens when `show_session_dialog_at_startup`
-    /// is on (`main_screen.dart` post-frame callback).
-    pub fn on_startup_sessions_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_sessions_dialog(window, cx);
+    /// Called once after the window opens (`main_screen.dart`'s post-frame
+    /// callback): asks to move the sessions of the old single file into
+    /// files when there are any, then opens the Sessions dialog when
+    /// `show_session_dialog_at_startup` is on.
+    pub fn on_startup(&mut self, show_sessions_dialog: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let question = {
+            let sessions = self.workspace.sessions();
+            let m = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            m.pending_migration().map(|count| migration_question(count, &m.storage_folder().display().to_string()))
+        };
+        let Some(question) = question else {
+            if show_sessions_dialog {
+                self.open_sessions_dialog(window, cx);
+            }
+            return;
+        };
+        let this = cx.entity().downgrade();
+        // Dialogs open through the root, which is being updated right now.
+        window.defer(cx, move |window, cx| {
+            app_confirm(window, cx, question, move |do_move, window, cx| {
+                let _ = this.update(cx, |root, cx| root.answer_migration(do_move, show_sessions_dialog, window, cx));
+            });
+        });
+    }
+
+    /// The answer to the move question. A move that failed is explained
+    /// first; the Sessions dialog follows either way when it is wanted.
+    fn answer_migration(&mut self, do_move: bool, show_sessions_dialog: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let problem = if do_move {
+            let sessions = self.workspace.sessions();
+            let moved = sessions.lock().unwrap_or_else(|e| e.into_inner()).migrate_to_folder();
+            moved.err()
+        } else {
+            None
+        };
+        cx.notify();
+        let Some(reason) = problem else {
+            if show_sessions_dialog {
+                self.open_sessions_dialog(window, cx);
+            }
+            return;
+        };
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            app_confirm(window, cx, migration_failed(reason), move |_, window, cx| {
+                if show_sessions_dialog {
+                    let _ = this.update(cx, |root, cx| root.open_sessions_dialog(window, cx));
+                }
+            });
+        });
     }
 
     /// `_openStartupSessionsDialog`: the title-bar button, Alt+1, the
@@ -403,12 +473,6 @@ impl Root {
         }
     }
 
-    /// Replaces what runs at the end of the exit (tests).
-    #[cfg(test)]
-    pub fn set_quit(&mut self, quit: impl Fn(&mut gpui::App) + 'static) {
-        self.quit = std::rc::Rc::new(quit);
-    }
-
     /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Exit {}?", self.title);
@@ -418,27 +482,17 @@ impl Root {
             self.title
         );
         let spec = ConfirmSpec::new(title, body).confirm_label("Exit").danger().icon(IconName::Logout);
-        let workspace = self.workspace.clone();
-        let quit = self.quit.clone();
         // Dialogs open through the root, which is being updated right now.
         window.defer(cx, move |window, cx| {
-            app_confirm(window, cx, spec, move |exit, _, cx| {
-                if !exit {
-                    return;
+            app_confirm(window, cx, spec, |exit, window, _| {
+                // `_quitNow`: the window goes at once, as with the title
+                // bar's close button. The app ends with its last window and
+                // `flush_for_exit` then gives the session logs a moment.
+                // Dart's `ClipboardTempStore.cleanup()` has no Rust store to
+                // clean.
+                if exit {
+                    window.remove_window();
                 }
-                // `exit(0)` after the confirm; the logs are flushed first (bounded
-                // per session by the core). The window close button and Alt+F4
-                // quit through `on_window_closed`, and main flushes after `run`.
-                // Dart's `ClipboardTempStore.cleanup()` has no Rust store to clean.
-                let (workspace, quit) = (workspace.clone(), quit.clone());
-                cx.spawn(async move |cx| {
-                    let flushed = workspace.clone();
-                    cx.background_executor()
-                        .spawn(async move { workspace.runtime().block_on(flushed.close_all_and_flush()) })
-                        .await;
-                    cx.update(|cx| quit(cx));
-                })
-                .detach();
             });
         });
     }
@@ -1342,7 +1396,7 @@ mod shortcut_tests {
     #[gpui::test]
     fn the_startup_hook_and_the_palette_open_the_sessions_dialog(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
-        root.update_in(cx, |r, window, cx| r.on_startup_sessions_dialog(window, cx));
+        root.update_in(cx, |r, window, cx| r.on_startup(true, window, cx));
         cx.run_until_parked();
         assert_eq!(modal_count(&root, cx), 1);
         cx.simulate_keystrokes("escape");
@@ -1367,12 +1421,23 @@ pub mod test_support {
     use nexus_core::workspace::WorkspaceConfig;
 
     pub fn root_window(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        root_window_with(cx, |_| {})
+    }
+
+    /// As [`root_window`], after `prepare` has put what the test needs into
+    /// the fresh home: the workspace reads it when it starts.
+    pub fn root_window_with(
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&AppPaths),
+    ) -> (Entity<Root>, &mut VisualTestContext) {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("nexus-support-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
+        let paths = AppPaths::with_roots(&home, &home.join("Documents"));
+        prepare(&paths);
         let workspace = Workspace::start(WorkspaceConfig {
-            paths: AppPaths::with_roots(&home, &home.join("Documents")),
+            paths,
             prompter: Arc::new(nexus_core::known_hosts::RejectAll),
             runtime: None,
         });
@@ -1393,5 +1458,170 @@ pub mod test_support {
 
     pub fn modal_count(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
         root.read_with(cx, |r, _| r.modals.len())
+    }
+}
+
+/// The startup question about moving the sessions of the old single file
+/// into files (`session_migration_prompt_test.dart`).
+#[cfg(test)]
+mod startup_tests {
+    use super::test_support::{modal_count, root_window, root_window_with, top_modal};
+    use super::*;
+    use crate::widgets::app_dialog::ConfirmDialog;
+    use crate::widgets::dialog::DraggableDialog;
+    use gpui::{TestAppContext, VisualTestContext};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::sessions::manager::SessionManager;
+    use nexus_core::sessions::model::{SessionProfile, SessionProtocol};
+
+    /// A home whose sessions are still in the old `sessions.json`: the
+    /// seeded LOCAL and one more.
+    fn legacy_home(paths: &AppPaths) {
+        let mut m = SessionManager::load(paths.legacy_sessions_file());
+        let mut p = SessionProfile::new("web".into(), "web01".into(), chrono::Local::now().naive_local());
+        p.protocol = SessionProtocol::Ssh;
+        p.host = "web01.example".into();
+        m.create_session(p).unwrap();
+    }
+
+    /// The window on such a home, the old file and the sessions folder.
+    fn legacy_window(cx: &mut TestAppContext) -> (Entity<Root>, PathBuf, PathBuf, &mut VisualTestContext) {
+        let mut legacy = PathBuf::new();
+        let (root, cx) = root_window_with(cx, |paths| {
+            legacy_home(paths);
+            legacy = paths.legacy_sessions_file();
+        });
+        let folder = with_sessions(&root, cx, |m| m.storage_folder().to_path_buf());
+        assert!(legacy.is_file());
+        (root, legacy, folder, cx)
+    }
+
+    fn with_sessions<R>(root: &Entity<Root>, cx: &mut VisualTestContext, f: impl FnOnce(&SessionManager) -> R) -> R {
+        let sessions = root.read_with(cx, |r, _| r.workspace.sessions());
+        let m = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        f(&m)
+    }
+
+    fn start(root: &Entity<Root>, show_sessions_dialog: bool, cx: &mut VisualTestContext) {
+        root.update_in(cx, |r, window, cx| r.on_startup(show_sessions_dialog, window, cx));
+        cx.run_until_parked();
+    }
+
+    /// The question on top, when the top dialog is one.
+    fn asked(root: &Entity<Root>, cx: &mut VisualTestContext) -> Option<ConfirmSpec> {
+        top_modal::<ConfirmDialog>(root, cx).map(|d| d.read_with(cx, |d, _| d.spec().clone()))
+    }
+
+    fn sessions_dialog_is_on_top(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
+        top_modal::<DraggableDialog>(root, cx).is_some()
+    }
+
+    fn press(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn the_question_and_the_notice_use_darts_words() {
+        let one = migration_question(1, "D:\\Sessions");
+        assert_eq!(one.title, "Move sessions to files?");
+        assert_eq!(one.message, "Move 1 session to one file each in D:\\Sessions?");
+        assert_eq!(
+            one.detail.as_deref(),
+            Some(
+                "The old sessions.json is kept as sessions.json.migrated. If this folder is synced from another PC, wait for the sync to finish first."
+            )
+        );
+        assert_eq!((one.confirm_label.as_ref(), one.cancel_label.as_ref()), ("Move", "Not now"));
+        assert!(!one.danger);
+        assert_eq!(migration_question(12, "/s").message, "Move 12 sessions to one file each in /s?");
+
+        let failed = migration_failed("It is a file.".into());
+        assert_eq!(failed.title, "Sessions were not moved");
+        assert_eq!(failed.message, "It is a file.");
+        assert_eq!(failed.detail.as_deref(), Some("The old sessions.json is still in use."));
+        // `showAppConfirm`'s default labels.
+        assert_eq!((failed.confirm_label.as_ref(), failed.cancel_label.as_ref()), ("OK", "Cancel"));
+    }
+
+    #[gpui::test]
+    fn no_question_without_a_pending_move(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        assert_eq!(with_sessions(&root, cx, |m| m.pending_migration()), None);
+        start(&root, false, cx);
+        assert_eq!(modal_count(&root, cx), 0, "nothing to ask, and no dialog wanted");
+        start(&root, true, cx);
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(sessions_dialog_is_on_top(&root, cx));
+    }
+
+    // 'asks before moving, naming the count and the folder, and moves on yes'
+    #[gpui::test]
+    fn move_writes_the_files_and_opens_the_dialog(cx: &mut TestAppContext) {
+        let (root, legacy, folder, cx) = legacy_window(cx);
+        start(&root, true, cx);
+        assert_eq!(modal_count(&root, cx), 1, "the question comes before the Sessions dialog");
+        let question = asked(&root, cx).expect("the question");
+        assert_eq!(question.title, "Move sessions to files?");
+        assert_eq!(question.message, format!("Move 2 sessions to one file each in {}?", folder.display()));
+        assert!(!folder.exists(), "nothing is moved before the answer");
+
+        press("confirm-ok", cx);
+        assert!(with_sessions(&root, cx, |m| m.uses_folder()));
+        assert!(folder.join("LOCAL.nxsh").is_file() && folder.join("web01.nxsh").is_file());
+        assert!(!legacy.exists(), "the old file is kept under another name");
+        assert!(legacy.with_file_name("sessions.json.migrated").is_file());
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(sessions_dialog_is_on_top(&root, cx), "then the Sessions dialog");
+    }
+
+    // 'Not now leaves sessions.json in use'
+    #[gpui::test]
+    fn not_now_keeps_the_legacy_file_and_opens_the_dialog(cx: &mut TestAppContext) {
+        let (root, legacy, folder, cx) = legacy_window(cx);
+        start(&root, true, cx);
+        assert!(asked(&root, cx).is_some());
+        press("confirm-cancel", cx);
+        assert!(!with_sessions(&root, cx, |m| m.uses_folder()));
+        assert!(legacy.is_file());
+        assert!(!folder.exists());
+        assert_eq!(with_sessions(&root, cx, |m| m.pending_migration()), Some(2), "asked again next time");
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(sessions_dialog_is_on_top(&root, cx));
+    }
+
+    #[gpui::test]
+    fn escape_is_not_now_and_no_dialog_opens_when_none_is_wanted(cx: &mut TestAppContext) {
+        let (root, legacy, _, cx) = legacy_window(cx);
+        start(&root, false, cx);
+        assert!(asked(&root, cx).is_some(), "asked even when the Sessions dialog is off");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 0);
+        assert!(legacy.is_file());
+        assert!(!with_sessions(&root, cx, |m| m.uses_folder()));
+    }
+
+    #[gpui::test]
+    fn a_failed_move_is_explained_and_the_legacy_file_stays(cx: &mut TestAppContext) {
+        let (root, legacy, folder, cx) = legacy_window(cx);
+        // Something took the folder's place after the app started.
+        std::fs::write(&folder, b"not a folder").unwrap();
+        start(&root, true, cx);
+        press("confirm-ok", cx);
+
+        let notice = asked(&root, cx).expect("the notice");
+        assert_eq!(notice.title, "Sessions were not moved");
+        assert!(!notice.message.is_empty(), "the reason");
+        assert_eq!(notice.detail.as_deref(), Some("The old sessions.json is still in use."));
+        assert_eq!(modal_count(&root, cx), 1, "the Sessions dialog waits for the notice");
+        assert!(legacy.is_file());
+        assert!(!with_sessions(&root, cx, |m| m.uses_folder()));
+        assert_eq!(with_sessions(&root, cx, |m| m.sessions().len()), 2, "the sessions are still there");
+
+        press("confirm-ok", cx);
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(sessions_dialog_is_on_top(&root, cx));
     }
 }
