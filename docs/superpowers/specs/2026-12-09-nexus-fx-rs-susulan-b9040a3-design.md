@@ -371,6 +371,13 @@ pengguna, atau karena fitur pasangannya belum ada. Daftar per layar ada di buku 
     belum ada; penanda yang basi dihapus saat membuka.
   - Setelah berkas lama berganti nama menjadi `.migrated`, gagal menghapus penanda diabaikan
     (Dart membatalkan pemindahan).
+  - Pemindahan yang gagal dan tidak bisa menghapus kembali salah satu berkas yang ditulisnya
+    (misalnya sedang dibuka program lain) membiarkan penanda `.migrating` di tempatnya. Start
+    berikutnya tetap memakai `sessions.json` dan menawarkan pemindahan lagi, yang mengambil
+    berkas tertinggal itu sebagai miliknya. Dart menghapus penandanya, sehingga folder yang
+    terisi sebagian itu dipakai diam-diam dan sesi lainnya tidak terlihat lagi.
+  - Folder sesi yang tidak bisa didaftar dianggap "sudah berisi sesi" saat hendak memindah
+    (Dart menganggapnya kosong), dan galat baca folder dilaporkan lebih dulu.
   - Hapus banyak sesi yang mendapati foldernya hilang tidak mengubah sesi lain ke Direct.
 - **Impor pertama.**
   - Penanda `.migrating` Dart hanya dihitung bersama `sessions.json` Dart.
@@ -388,7 +395,8 @@ pengguna, atau karena fitur pasangannya belum ada. Daftar per layar ada di buku 
   - Label kolom isian dialog ada di atas kolomnya (Dart: label mengambang di dalam kolom).
   - Setelah hapus banyak sesi, baris pertama terpilih (Dart: tidak ada yang terpilih).
   - Ganti kredensial: bila folder menolak sebagian berkas, toast hanya menghitung sesi yang
-    benar-benar berubah (Dart menghitung semua yang direncanakan).
+    benar-benar berubah (Dart menghitung semua yang direncanakan). Bila folder tidak bisa dibaca
+    lagi setelah simpan gagal, tidak ada yang dihitung berubah.
   - Pesan galat di overlay akhir sesi tidak bisa diseleksi dan tidak bisa digulir.
   - Pemindahan sesi ke berkas berjalan di thread UI (Dart: I/O asinkron).
   - Keluar: jendela dihapus dan aplikasi berakhir karena jendela terakhirnya hilang, lalu `main`

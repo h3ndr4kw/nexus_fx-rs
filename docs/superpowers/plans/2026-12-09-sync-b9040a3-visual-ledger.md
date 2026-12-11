@@ -561,6 +561,14 @@ with the points no agent could settle.
 - The powerline prompt: after a green or red notice line (Task 20), is the prompt's trailing
   coloured space still there?
 
+**Keyboard after a chain of dialogs (fixed after the final review; please confirm by hand)**
+
+- Sessions dialog, right-click a session, Properties, Cancel: the arrow keys, Enter and Escape
+  must work in the list straight away, without a click.
+- A start with the move question, answer it, close the Sessions dialog: Ctrl+B, Alt+1 and
+  Ctrl+Q must work straight away.
+- Ctrl+Shift+P, "Open Sessions Manager", close it: the same.
+
 **Known limit**
 
 - The sessions folder is read synchronously (spec 5.1). On a slow or cloud-synced drive the
