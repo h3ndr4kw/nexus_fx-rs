@@ -305,7 +305,8 @@ impl PropertiesDialog {
     }
 
     /// `_validateAndSave`, then the caller's `createSession` /
-    /// `updateSession`. A failed write keeps the dialog open with a toast.
+    /// `updateSession`. A failed write keeps the dialog open with a toast,
+    /// except a storage problem, which the Sessions window reports.
     fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.inputs.read_into(&mut self.form, cx);
@@ -339,7 +340,10 @@ impl PropertiesDialog {
             return;
         }
         close_modal(window, cx);
-        (self.on_saved)(profile, connect, window, cx);
+        // Nothing is connected after a refused save: it would be the
+        // session as it is on disk (or none, for a new one), and the
+        // Sessions window has to stay open to show why.
+        (self.on_saved)(profile, connect && written.is_ok(), window, cx);
     }
 
     /// For the tests of the dialogs that open this one: types a name and
@@ -901,6 +905,33 @@ mod tests {
         assert_eq!(saved.borrow().len(), 1, "the Sessions window is told, so it shows the warning line");
         assert!(root.read_with(cx, |r, _| r.toast_text().is_none()), "not a toast");
         assert_eq!(lock(&sessions).session("sess_web").unwrap().name, "web01", "what is on disk");
+    }
+
+    /// Connect after a save the folder refused would open what is on disk,
+    /// or nothing at all for a new session, and hide the warning line.
+    #[gpui::test]
+    fn a_refused_save_does_not_connect(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let mut web = nexus_core::sessions::model::SessionProfile::new(
+            "sess_web".into(),
+            "web01".into(),
+            chrono::Local::now().naive_local(),
+        );
+        web.protocol = SessionProtocol::Ssh;
+        web.host = "web01.example".into();
+        lock(&sessions).create_session(web).unwrap();
+        let file = lock(&sessions).storage_folder().join("web01.nxsh");
+        let text = std::fs::read_to_string(&file).unwrap().replacen("web01.example", "web01.outside", 1);
+        std::fs::write(&file, text).unwrap();
+
+        let (_, dialog, saved) = open(&root, Some("sess_web".into()), None, cx);
+        let name = dialog.read_with(cx, |d, _| d.inputs.name.clone());
+        set(&name, "web02", cx);
+        dialog.update_in(cx, |d, window, cx| d.save(true, window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(*saved.borrow(), vec![("sess_web".to_string(), false)], "told, but not to connect");
     }
 
     #[gpui::test]
