@@ -1,17 +1,46 @@
 //! The Nexus tab strip in the three Tab Styles (`styled_tabs.dart` `StyledTab`,
 //! `StyledTabBarFrame`, `StyledCloseAllButton`; `nexus_screen_tab_strip.dart`),
-//! commit 313ba7f.
+//! commit b9040a3.
 
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::settings::TabStyle;
 
-use crate::theme::palette::{AppPalette, Rgba8};
+use crate::theme::palette::{AppPalette, Cf, Rgba8};
 
 /// `StyledTabBarFrame.height`, the "+" button and the toolbar buttons.
 pub const STRIP_HEIGHT: f32 = 36.0;
 /// The status dot (`width: 8, height: 8, margin: right 8`).
 pub const DOT_SIZE: f32 = 8.0;
 pub const DOT_GAP: f32 = 8.0;
+/// Width of the "+" button: the 16 px icon and its 10 px padding.
+pub const NEW_TAB_WIDTH: f32 = 36.0;
+/// Narrowest a tab gets before the strip scrolls instead.
+pub const MIN_TAB_WIDTH: f32 = 110.0;
+/// What the strip keeps free per tab when it shares its width out.
+pub const TAB_GAP: f32 = 4.0;
+
+/// The width of every tab in a strip `strip_width` wide (`_buildTabListContent`).
+/// Like Windows Terminal: tabs share the strip, shrinking from the Tab Width
+/// `setting` down to [`MIN_TAB_WIDTH`] before the list scrolls. `None`: a
+/// tab is as wide as its content (setting 0, "Auto").
+pub fn tab_width(setting: i64, strip_width: f32, tabs: usize, left_pad: f32) -> Option<f32> {
+    if setting <= 0 || tabs == 0 {
+        return None;
+    }
+    let setting = setting as f32;
+    // Not laid out yet: nothing to share.
+    if strip_width <= 0.0 {
+        return Some(setting);
+    }
+    let room = strip_width - NEW_TAB_WIDTH - left_pad - tabs as f32 * TAB_GAP;
+    Some((room / tabs as f32).max(MIN_TAB_WIDTH).min(setting))
+}
+
+/// The width to give a tab's element so that it takes `width` with its
+/// margins, as Dart's `SizedBox` around the tab does.
+pub fn box_width(width: f32, look: &TabLook) -> f32 {
+    width - look.margin[1] - look.margin[3]
+}
 
 /// One side of a tab's border: colour and width.
 pub type Side = Option<(Rgba8, f32)>;
@@ -48,8 +77,10 @@ pub struct TabLook {
 /// `StyledTab._buildTab` for `style`. `attached_background` is the colour
 /// the active attached tab joins (the terminal background).
 pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette, attached_background: Rgba8) -> TabLook {
-    let hover_fill = p.text.with_alpha(0.04);
-    let idle = if hovered { Some(hover_fill) } else { None };
+    let hovered = hovered && !active;
+    // A hovered inactive pill, also what a hovered attached tab becomes.
+    let hover_fill = Some(p.text.with_alpha(0.06));
+    let hover_edge = Some((p.text.with_alpha(0.08), 1.0));
     let classic = style == TabStyle::Classic;
     let mut look = TabLook {
         margin: [0.0; 4],
@@ -81,7 +112,15 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
         TabStyle::Classic => {
             look.pad_left = 12.0;
             look.pad_right = 12.0;
-            look.background = active.then_some(p.background);
+            // Hovering previews the active look, a shade lighter: the
+            // active colour mixed a little with the strip behind it.
+            look.background = if active {
+                Some(p.background)
+            } else if hovered {
+                Some(Cf::lerp(p.surface, p.background, 0.7).to_rgba8())
+            } else {
+                None
+            };
             look.border[1] = Some((p.input_border, 1.0));
             look.border[2] = active.then_some((p.primary, 2.0));
         }
@@ -89,9 +128,15 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
             look.margin = [5.0, 2.0, 5.0, 2.0];
             look.pad_left = 10.0;
             look.pad_right = 5.0;
-            look.background = if active { Some(p.text.with_alpha(0.08)) } else { idle };
+            look.background = if active {
+                Some(p.text.with_alpha(0.08))
+            } else if hovered {
+                hover_fill
+            } else {
+                None
+            };
             // Flutter draws the transparent border too; only its colour changes.
-            look.border = [active.then_some((p.text.with_alpha(0.12), 1.0)); 4];
+            look.border = [if active { Some((p.text.with_alpha(0.12), 1.0)) } else if hovered { hover_edge } else { None }; 4];
             look.radius_top = 6.0;
             look.radius_bottom = 6.0;
         }
@@ -99,10 +144,23 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
             look.margin = [6.0, 0.0, 0.0, 2.0];
             look.pad_left = 12.0;
             look.pad_right = 8.0;
-            look.background = if active { Some(attached_background) } else { idle };
-            let edge = active.then_some((p.input_border, 1.0));
-            look.border = [edge, edge, None, edge];
             look.radius_top = 6.0;
+            if hovered {
+                // A hovered inactive tab is a pill, not a half-attached tab.
+                // Its box is centred on the same line as the attached tab's
+                // label and has the same horizontal padding less the 1 px
+                // border, so nothing moves when the pointer arrives.
+                look.margin = [8.0, 0.0, 2.0, 2.0];
+                look.pad_left = 11.0;
+                look.pad_right = 7.0;
+                look.background = hover_fill;
+                look.border = [hover_edge; 4];
+                look.radius_bottom = 6.0;
+            } else {
+                look.background = active.then_some(attached_background);
+                let edge = active.then_some((p.input_border, 1.0));
+                look.border = [edge, edge, None, edge];
+            }
         }
     }
     look
@@ -151,7 +209,7 @@ pub fn list_pad_left(style: TabStyle) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::palette::palette;
+    use crate::theme::palette::{Cf, palette};
     use nexus_core::settings::AppTheme;
 
     fn p() -> &'static AppPalette {
@@ -212,12 +270,80 @@ mod tests {
         assert_eq!(pill.background, Some(p().text.with_alpha(0.08)));
         let edge = Some((p().text.with_alpha(0.12), 1.0));
         assert_eq!(pill.border, [edge; 4]);
-        assert_eq!(look(TabStyle::Pill, false, true).background, Some(p().text.with_alpha(0.04)));
         assert_eq!(look(TabStyle::Pill, false, false).background, None);
         assert_eq!((pill.close_icon_size, pill.close_pad, pill.close_gap), (13.0, 2.0, 6.0));
         assert_eq!(pill.close_color, p().dim_text(0.8));
         let classic = look(TabStyle::Classic, true, false);
         assert_eq!((classic.radius_top, classic.radius_bottom), (0.0, 0.0));
+    }
+
+    #[test]
+    fn hover_looks_follow_dart() {
+        // Classic: the active colour mixed a little with the strip behind it.
+        let classic = look(TabStyle::Classic, false, true);
+        assert_eq!(classic.background, Some(Cf::lerp(p().surface, p().background, 0.7).to_rgba8()));
+        assert_eq!(look(TabStyle::Classic, false, false).background, None);
+        assert_eq!(look(TabStyle::Classic, true, true).background, Some(p().background));
+        assert_eq!(classic.border[2], None, "no underline on hover");
+
+        // Pill: a fainter pill with a border.
+        let pill = look(TabStyle::Pill, false, true);
+        assert_eq!(pill.background, Some(p().text.with_alpha(0.06)));
+        assert_eq!(pill.border, [Some((p().text.with_alpha(0.08), 1.0)); 4]);
+        assert_eq!(look(TabStyle::Pill, false, false).border, [None; 4]);
+        assert_eq!(look(TabStyle::Pill, true, true), look(TabStyle::Pill, true, false));
+
+        // 'hovering an inactive attached tab shows a pill'
+        let attached = look(TabStyle::Attached, false, true);
+        assert_eq!(attached.background, Some(p().text.with_alpha(0.06)));
+        assert_eq!(attached.border, [Some((p().text.with_alpha(0.08), 1.0)); 4]);
+        assert_eq!((attached.radius_top, attached.radius_bottom), (6.0, 6.0));
+        assert_eq!(attached.margin, [8.0, 0.0, 2.0, 2.0]);
+        // 'hovering an attached tab does not move its label or close button':
+        // border + padding stay 12 and 8, and the box stays centred on the
+        // same line (6..36 and 8..34 of the 36 px strip).
+        let idle = look(TabStyle::Attached, false, false);
+        assert_eq!((attached.pad_left + 1.0, attached.pad_right + 1.0), (idle.pad_left, idle.pad_right));
+        assert_eq!(idle.margin, [6.0, 0.0, 0.0, 2.0]);
+        // 'the active attached tab stays attached while another is hovered'
+        assert_eq!(look(TabStyle::Attached, true, true), look(TabStyle::Attached, true, false));
+    }
+
+    #[test]
+    fn tab_width_is_the_setting_while_there_is_room() {
+        assert_eq!(tab_width(200, 1200.0, 3, 0.0), Some(200.0));
+        assert_eq!((NEW_TAB_WIDTH, MIN_TAB_WIDTH, TAB_GAP), (36.0, 110.0, 4.0));
+    }
+
+    #[test]
+    fn tab_width_shrinks_to_share_the_strip() {
+        assert_eq!(tab_width(200, 700.0, 4, 0.0), Some(162.0));
+        // Pill pads the list by 4.
+        assert_eq!(tab_width(200, 700.0, 4, 4.0), Some(161.0));
+    }
+
+    #[test]
+    fn tab_width_never_goes_below_110() {
+        assert_eq!(tab_width(200, 400.0, 6, 0.0), Some(110.0));
+        // A setting under the minimum is the width; so is the setting while
+        // the strip has not been measured yet.
+        assert_eq!(tab_width(80, 400.0, 6, 0.0), Some(80.0));
+        assert_eq!(tab_width(200, 0.0, 6, 0.0), Some(200.0));
+    }
+
+    #[test]
+    fn auto_width_is_none() {
+        assert_eq!(tab_width(0, 1200.0, 3, 0.0), None);
+        assert_eq!(tab_width(-5, 1200.0, 3, 0.0), None);
+        assert_eq!(tab_width(200, 1200.0, 0, 0.0), None);
+    }
+
+    #[test]
+    fn a_fixed_tab_box_leaves_out_its_margins() {
+        // Dart's SizedBox is around the margin; a gpui width is inside it.
+        assert_eq!(box_width(200.0, &look(TabStyle::Pill, false, false)), 196.0);
+        assert_eq!(box_width(200.0, &look(TabStyle::Attached, false, true)), 198.0);
+        assert_eq!(box_width(200.0, &look(TabStyle::Classic, true, false)), 200.0);
     }
 
     #[test]

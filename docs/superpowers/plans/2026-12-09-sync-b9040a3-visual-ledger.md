@@ -191,3 +191,34 @@ compare side by side with the Dart app.
 - Drag the handle, double-click it (compact / default width).
 - The dots: move the mouse, wait 3 s, click into a terminal, move over the sidebar.
 - The page frame on a dark and a light theme: no accent outline after clicking into the page.
+
+## Task 17: fixed tab width, new hover looks, "+" outside the tab list
+
+**Built from** Dart `b9040a3`: `lib/screens/nexus_screen_tab_strip.dart` (`_buildTabListContent`,
+`_buildNewTabButton`), `lib/widgets/styled_tabs.dart` (`StyledTab`).
+
+- Tab width: every tab is as wide as the Tab Width setting (200 by default). When they no longer
+  fit, they share the strip and shrink down to 110; below that the tab list scrolls. Setting 0
+  ("Auto") keeps a tab as wide as its label.
+- The "+" button (36 px) sits right after the last tab, outside the scrolling list, so it stays
+  on screen.
+- Labels are one line and end in an ellipsis when the tab is narrower; the close button sits at
+  the right edge of a fixed-width tab.
+- Hover on an inactive tab: classic gets a fill between the strip colour and the active tab's
+  colour (70 % towards the active one); pill gets a 6 % fill with an 8 % border; attached turns
+  into a pill of that same look (2 px lower at the top, 2 px above the strip's edge) without
+  moving its label or close button.
+
+**Differs because**
+
+- The strip's width is known only after a first paint, so a new strip is drawn once at the set
+  width and laid out again right after (no visible step expected).
+- No drag and drop of tabs: not in the Rust port yet (out of this plan).
+
+**To check**
+
+- Open tabs until they shrink, then until the list scrolls; "+" must stay visible.
+- A long session name in a narrow tab: ellipsis, close button at the right edge.
+- Hover an inactive tab in each of the three Tab Styles, dark and light theme; in attached the
+  label must not move.
+- Split view: each pane's tabs share that pane's strip.

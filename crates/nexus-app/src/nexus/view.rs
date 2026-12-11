@@ -1,25 +1,27 @@
 //! The Nexus page: the tab strip over one or two panes of session tabs
 //! (`nexus_screen.dart`, `nexus_screen_view.dart`, `nexus_screen_tabs.dart`,
-//! `nexus_screen_tab_strip.dart`, commit 313ba7f).
+//! `nexus_screen_tab_strip.dart`, commit b9040a3).
 //!
 //! Every tab owns a workspace session: closing a tab closes its session.
 //! A tab's body is its `TerminalView`.
 
 use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    WeakEntity, div, prelude::FluentBuilder, px, svg,
+    WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::settings::TabStyle;
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::assets::IconName;
 use crate::nexus::tab_strip::{
-    DOT_GAP, DOT_SIZE, STRIP_HEIGHT, close_all_look, list_pad_left, status_dot_color, tab_metrics,
+    DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, box_width, close_all_look, list_pad_left, status_dot_color, tab_metrics,
+    tab_width,
 };
 use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
 use crate::palette::items::{PaletteEntry, palette_entries};
@@ -52,6 +54,9 @@ pub struct NexusView {
     focus_pending: bool,
     /// The tab under the pointer (pill shows its close button).
     hovered: Option<SessionId>,
+    /// Width of each pane's tab strip at the last paint (left, right); the
+    /// tabs share it out (`tab_width`).
+    strip_widths: [Rc<Cell<f32>>; 2],
     _events: Task<()>,
 }
 
@@ -75,6 +80,7 @@ impl NexusView {
             terminals: HashMap::new(),
             focus_pending: false,
             hovered: None,
+            strip_widths: Default::default(),
             _events: task,
         }
     }
@@ -420,7 +426,18 @@ pub(crate) fn copy_and_reveal_log(path: &str, cx: &mut App) -> SharedString {
 
 // Rendering.
 impl NexusView {
-    fn render_tab(&self, tab: &Tab, active: bool, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_tab(
+        &self,
+        tab: &Tab,
+        selector: String,
+        active: bool,
+        width: Option<f32>,
+        style: TabStyle,
+        p: &AppPalette,
+        body: Rgba8,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let session = tab.session;
         let look = tab_metrics(style, active, self.hovered == Some(session), p, body);
         let status = self.workspace.status(session);
@@ -429,8 +446,11 @@ impl NexusView {
             600 => FontWeight::SEMIBOLD,
             _ => FontWeight::NORMAL,
         };
+        let close_selector = selector.replacen("nexus-tab", "nexus-tab-close", 1);
         let close = div()
+            .debug_selector(move || close_selector)
             .id(("nexus-tab-close", session.0))
+            .flex_shrink_0()
             .ml(px(look.close_gap))
             .p(px(look.close_pad))
             .rounded(px(4.0))
@@ -442,8 +462,10 @@ impl NexusView {
             .child(svg().path(IconName::Close.path()).size(px(look.close_icon_size)).text_color(look.close_color.hsla()));
         let [mt, mr, mb, ml] = look.margin;
         let mut el = div()
+            .debug_selector(move || selector)
             .id(("nexus-tab", session.0))
             .flex_shrink_0()
+            .when_some(width, |d, w| d.w(px(box_width(w, &look))))
             .mt(px(mt))
             .mr(px(mr))
             .mb(px(mb))
@@ -490,7 +512,11 @@ impl NexusView {
                 .text_size(px(look.label_size))
                 .font_weight(weight)
                 .text_color(look.label_color.hsla())
-                .whitespace_nowrap()
+                // One line, with an ellipsis when the tab is narrower than
+                // the label; a fixed-width tab keeps the close button at its
+                // right edge.
+                .when(width.is_some(), |d| d.flex_1().min_w_0().truncate())
+                .when(width.is_none(), |d| d.whitespace_nowrap())
                 .child(tab.title.clone()),
         )
         .child(close)
@@ -500,12 +526,14 @@ impl NexusView {
     fn new_tab_button(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = if pane == Pane::Right { "nexus-new-tab-right" } else { "nexus-new-tab" };
         div()
+            .debug_selector(move || id.to_string())
             .id(id)
             .flex_shrink_0()
             .h(px(STRIP_HEIGHT))
-            .px(px(10.0))
+            .w(px(NEW_TAB_WIDTH))
             .flex()
             .items_center()
+            .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
             .tooltip(dart_tooltip("New SSH session"))
@@ -513,18 +541,38 @@ impl NexusView {
             .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(p.text.with_alpha(0.8).hsla()))
     }
 
-    /// `_buildTabListContent`: the tabs then "+", or the empty-pane label.
+    /// `_buildTabListContent`: the scrolling tabs and, outside them, "+"; or
+    /// the empty-pane label.
     fn tab_list(&self, pane: Pane, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tabs = self.tabs.tabs(pane);
+        let right = pane == Pane::Right;
+        // The strip's width is known at paint; a change lays the tabs out again.
+        let measured = self.strip_widths[usize::from(right)].clone();
+        let strip_width = measured.get();
+        let view = cx.entity_id();
+        let sizer = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                if width != measured.get() {
+                    measured.set(width);
+                    cx.defer(move |cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let selector = if right { "nexus-tab-list-right" } else { "nexus-tab-list" };
         let row = div()
-            .id(if pane == Pane::Right { "nexus-tab-list-right" } else { "nexus-tab-list" })
+            .debug_selector(move || selector.to_string())
             .flex_1()
             .min_w_0()
             .h_full()
+            .relative()
             .flex()
             .flex_row()
             .items_stretch()
-            .overflow_x_scroll();
+            .child(sizer);
         if tabs.is_empty() {
             let label = if pane == Pane::Right { "Split Pane (Empty)" } else { "Left Pane (Empty)" };
             return row
@@ -541,9 +589,34 @@ impl NexusView {
                 .child(self.new_tab_button(pane, p, cx));
         }
         let active = self.tabs.active(pane);
-        let items: Vec<AnyElement> =
-            tabs.iter().enumerate().map(|(i, t)| self.render_tab(t, active == Some(i), style, p, body, cx)).collect();
-        row.pl(px(list_pad_left(style))).children(items).child(self.new_tab_button(pane, p, cx))
+        let pad = list_pad_left(style);
+        let tab_width = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            tab_width(settings.get().nexus_tab_width, strip_width, tabs.len(), pad)
+        };
+        let prefix = if right { "nexus-tab-right" } else { "nexus-tab" };
+        let items: Vec<AnyElement> = tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| self.render_tab(t, format!("{prefix}-{i}"), active == Some(i), tab_width, style, p, body, cx))
+            .collect();
+        // The list takes what its tabs need and no more than the strip has
+        // left; "+" sits after the last tab and never scrolls out of sight.
+        row.child(
+            div()
+                .id(if right { "nexus-tab-scroll-right" } else { "nexus-tab-scroll" })
+                .flex_initial()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .overflow_x_scroll()
+                .pl(px(pad))
+                .children(items),
+        )
+        .child(self.new_tab_button(pane, p, cx))
     }
 
     fn split_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -687,7 +760,8 @@ impl NexusView {
 
 fn apply_border(mut el: gpui::Stateful<Div>, style: TabStyle, border: &[crate::nexus::tab_strip::Side; 4]) -> gpui::Stateful<Div> {
     let [top, right, bottom, left] = *border;
-    if style == TabStyle::Pill {
+    if style == TabStyle::Pill || (top.is_some() && [right, bottom, left] == [top; 3]) {
+        // A pill, or an attached tab hovered into one: a border all round.
         // Flutter keeps a transparent 1 px border on inactive pills.
         let color = top.map_or(gpui::transparent_black(), |(c, _)| c.hsla());
         return el.border_1().border_color(color);
@@ -846,6 +920,61 @@ mod tests {
         view.update(cx, |v, cx| v.close_tab(id, cx));
         assert!(titles(&view, Pane::Left, cx).is_empty());
         assert_eq!(open_count(&root, cx), 0);
+    }
+
+    fn tab_bounds(i: usize, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(Box::leak(format!("nexus-tab-{i}").into_boxed_str())).expect("the tab")
+    }
+
+    // 'few tabs keep the set width, + right after the last one'
+    #[gpui::test]
+    fn few_tabs_keep_the_set_width_and_plus_follows_the_last_one(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        for _ in 0..3 {
+            view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        }
+        cx.run_until_parked();
+        // The default style is pill: a 2 px margin on each side inside the 200.
+        let (first, last) = (tab_bounds(0, cx), tab_bounds(2, cx));
+        assert_eq!(f32::from(first.size.width), 196.0);
+        assert_eq!(f32::from(last.left() - first.left()), 400.0);
+        let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
+        assert_eq!(plus.left(), last.right() + px(2.0));
+        assert_eq!(f32::from(plus.size.width), 36.0);
+        // The close button sits at the right edge of a fixed-width tab.
+        let close = cx.debug_bounds("nexus-tab-close-2").expect("the close button");
+        assert!(close.right() > last.right() - px(16.0));
+        cleanup(&root, cx);
+    }
+
+    // 'many tabs shrink to fit and + stays on screen', with a wide setting
+    // in place of many sessions.
+    #[gpui::test]
+    fn tabs_share_the_strip_once_the_set_width_does_not_fit(cx: &mut TestAppContext) {
+        use crate::nexus::tab_strip::tab_width;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_tab_width = 1500).ok();
+        for _ in 0..3 {
+            view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        }
+        cx.run_until_parked();
+        let strip = cx.debug_bounds("nexus-tab-list").expect("the strip");
+        let expected = tab_width(1500, f32::from(strip.size.width), 3, 4.0).unwrap();
+        assert!(expected < 1500.0 && expected > 110.0, "{expected}");
+        let (first, last) = (tab_bounds(0, cx), tab_bounds(2, cx));
+        assert!((f32::from(first.size.width) - (expected - 4.0)).abs() < 0.01, "{:?} vs {expected}", first.size.width);
+        let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
+        assert!((f32::from(plus.left() - last.right()) - 2.0).abs() < 0.01);
+        assert!(plus.right() <= strip.right(), "+ stays inside the strip");
+        // Auto: a tab is as wide as its label.
+        nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.nexus_tab_width = 0).ok();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(f32::from(tab_bounds(0, cx).size.width) < 110.0);
+        cleanup(&root, cx);
     }
 
     #[gpui::test]
