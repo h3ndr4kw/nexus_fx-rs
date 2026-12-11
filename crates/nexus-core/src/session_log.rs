@@ -92,6 +92,12 @@ pub fn saved_output_path(logs_dir: &Path, label: &str, now: chrono::NaiveDateTim
     day_dir(logs_dir, now).join(format!("terminal_{}_{}.log", safe_file_name(label), date_time(now)))
 }
 
+/// The file name offered when saving a terminal's output:
+/// `terminal_<label>_<date>_<time>.log`.
+pub fn suggested_output_name(label: &str, now: chrono::NaiveDateTime) -> String {
+    format!("terminal_{}_{}.log", safe_file_name(label), date_time(now))
+}
+
 fn csi() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").expect("valid regex"))
@@ -388,6 +394,15 @@ mod tests {
             saved_output_path(Path::new(r"D:\L"), "host:22", now),
             PathBuf::from(r"D:\L\nexus\2026-11-28\terminal_host_22_2026-11-28_23-59-01.log")
         );
+    }
+
+    #[test]
+    fn the_suggested_name_replaces_characters_windows_forbids() {
+        assert_eq!(
+            suggested_output_name(r#"a/b\c:d*e?f"g<h>i|j"#, at(9, 5, 7)),
+            "terminal_a_b_c_d_e_f_g_h_i_j_2026-11-28_09-05-07.log"
+        );
+        assert_eq!(suggested_output_name("web-01", at(9, 5, 7)), "terminal_web-01_2026-11-28_09-05-07.log");
     }
 
     #[test]

@@ -42,9 +42,24 @@ type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TapId(u64);
 
+/// What waits to be written to the terminal, in the order it arrived.
+enum Chunk {
+    /// Bytes for the engine; `true` when output taps see them.
+    Bytes(Vec<u8>, bool),
+    Notice(String),
+}
+
+impl Chunk {
+    fn len(&self) -> usize {
+        match self {
+            Chunk::Bytes(bytes, _) => bytes.len(),
+            Chunk::Notice(text) => text.len(),
+        }
+    }
+}
+
 enum Msg {
-    /// Bytes for the engine; the flag says whether the output tap sees them.
-    Output(Vec<u8>, bool),
+    Output(Chunk),
     Key(KeyInput),
     Paste(String),
     Mouse(MouseInput),
@@ -148,11 +163,22 @@ impl TerminalHandle {
     }
 
     fn enqueue_output(&self, bytes: Vec<u8>, tapped: bool) {
-        let len = bytes.len();
+        self.enqueue(Chunk::Bytes(bytes, tapped));
+    }
+
+    fn enqueue(&self, chunk: Chunk) {
+        let len = chunk.len();
         self.shared.pending.fetch_add(len, Ordering::AcqRel);
-        if !self.send(Msg::Output(bytes, tapped)) {
+        if !self.send(Msg::Output(chunk)) {
             self.shared.pending.fetch_sub(len, Ordering::AcqRel);
         }
+    }
+
+    /// Shows a one-line notice above the prompt (`TerminalEngine::write_notice`),
+    /// in order with output that is still queued. It is a local write: not
+    /// sent to the connection and not seen by output taps.
+    pub fn notice(&self, notice: String) {
+        self.enqueue(Chunk::Notice(notice));
     }
 
     /// Queues output from the connection, waiting first while more than
@@ -325,7 +351,7 @@ enum Query {
 
 impl Worker {
     fn run(mut self) {
-        let mut output: VecDeque<(Vec<u8>, bool)> = VecDeque::new();
+        let mut output: VecDeque<Chunk> = VecDeque::new();
         // Bytes in `output` not yet written to the engine.
         let mut queued: usize = 0;
         // Each query waits for the output that was queued ahead of it.
@@ -343,9 +369,9 @@ impl Worker {
             let mut controls: Vec<Msg> = Vec::new();
             for msg in first.into_iter().chain(std::iter::from_fn(|| self.rx.try_recv().ok())) {
                 match msg {
-                    Msg::Output(bytes, tapped) => {
-                        queued += bytes.len();
-                        output.push_back((bytes, tapped));
+                    Msg::Output(chunk) => {
+                        queued += chunk.len();
+                        output.push_back(chunk);
                     }
                     Msg::SelectionText(tx) => queries.push((Query::SelectionText(tx), queued)),
                     Msg::Text(scope, tx) => queries.push((Query::Text(scope, tx), queued)),
@@ -368,14 +394,26 @@ impl Worker {
                 .collect();
             let mut processed = 0usize;
             while processed < BATCH_BYTES {
-                let Some((bytes, tapped)) = output.pop_front() else { break };
-                self.engine.write(&bytes);
-                if tapped {
-                    for tap in &taps {
-                        tap(&bytes);
+                let Some(chunk) = output.pop_front() else { break };
+                processed += chunk.len();
+                match chunk {
+                    Chunk::Bytes(bytes, tapped) => {
+                        self.engine.write(&bytes);
+                        if tapped {
+                            for tap in &taps {
+                                tap(&bytes);
+                            }
+                        }
+                    }
+                    Chunk::Notice(text) => {
+                        // A notice is local: what it makes the terminal
+                        // answer is not for the program. Replies to the
+                        // output before it still are.
+                        self.forward_replies();
+                        self.engine.write_notice(&text);
+                        let _ = self.engine.take_replies();
                     }
                 }
-                processed += bytes.len();
                 self.dirty = true;
             }
             queued -= processed;
@@ -559,6 +597,31 @@ mod tests {
         settle(&h).await;
         assert!(h.text(TextScope::Screen).await.contains("hello"));
         assert_eq!(h.frame().lines[0].runs[0].text.trim_end(), "hello");
+    }
+
+    #[tokio::test]
+    async fn output_still_queued_is_written_before_the_notice() {
+        let (h, _rx) = spawn_terminal(cfg(80, 24));
+        h.feed_local(b"queued line\r\n$ ".to_vec());
+        h.notice("note".to_string());
+        h.feed_local(b"typed".to_vec());
+        settle(&h).await;
+        assert_eq!(h.text(TextScope::Screen).await.trim_end(), "queued line\nnote\n$ typed");
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_not_logged_and_not_sent() {
+        let (h, mut rx) = spawn_terminal(cfg(80, 24));
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        h.add_output_tap(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+        h.feed(b"$ ".to_vec()).await;
+        h.notice("\x1b[32mnote\x1b[0m".to_string());
+        settle(&h).await;
+        assert!(h.text(TextScope::Screen).await.contains("note"));
+        assert_eq!(seen.lock().unwrap().as_slice(), b"$ ");
+        assert!(rx.try_recv().is_err(), "nothing goes to the connection");
+        assert_eq!(h.pending_bytes(), 0);
     }
 
     #[tokio::test]

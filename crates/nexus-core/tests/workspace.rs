@@ -282,7 +282,8 @@ fn async_methods_work_from_a_non_tokio_executor() {
         ws.save_output(id).await.unwrap();
         ws.change_log_file(id, env.dir.path().join("foreign.log")).await.unwrap();
         ws.stop_logging(id).await.unwrap();
-        ws.close_session_and_flush(id).await;
+        ws.save_text(env.dir.path().join("foreign-out"), "x".into()).await.unwrap();
+        ws.close_all_and_flush_within(Duration::from_secs(1)).await;
     });
     assert!(ws.open_sessions().is_empty());
 }
@@ -1067,6 +1068,7 @@ async fn stop_then_restart_stays_unlogged() {
     ws.stop_logging(id).await.unwrap();
 
     drop_and_restart(&ws, &mut rx, &srv, id).await;
+    assert!(ws.log_path(id).is_none());
     output(&ws, id, "after restart\r\n").await;
     wait_text(&ws, id, "after restart").await;
     ws.close_session_and_flush(id).await;
@@ -1116,4 +1118,105 @@ async fn a_log_that_cannot_be_opened_at_start_is_reported_and_has_no_path() {
     let seen = until(&mut rx, is_connected).await;
     assert!(seen.iter().any(|e| matches!(e, WorkspaceEvent::LogFailed { .. })), "{seen:?}");
     assert!(ws.log_path(id).is_none());
+}
+
+// Notices, saving text to a chosen file, and the bounded exit flush.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_notice_is_on_screen_but_not_in_the_log_or_on_the_wire() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    wait_text(&ws, id, "READY").await;
+    let path = ws.log_path(id).unwrap();
+    let sent_before = srv.received();
+
+    ws.write_notice(id, "\x1b[32m\u{2714} saved-somewhere\x1b[0m");
+    ws.write_notice(SessionId(9999), "ignored");
+    wait_text(&ws, id, "saved-somewhere").await;
+    // Checked before closing: closing sends Ctrl+C and `exit`.
+    assert_eq!(srv.received(), sent_before);
+    ws.close_session_and_flush(id).await;
+    assert!(!read(&path).contains("saved-somewhere"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_without_an_extension_gets_log() {
+    let env = Env::new();
+    let ws = env.start();
+    let dir = env.dir.path().join("out").join("deeper");
+
+    let written = ws.save_text(dir.join("capture"), "line one\r\nline two".into()).await.unwrap();
+    assert_eq!(written, dir.join("capture.log"));
+    assert_eq!(read(&written), "line one\r\nline two");
+    // A dot in a folder name is not an extension.
+    let dotted = env.dir.path().join("v1.2").join("capture");
+    assert_eq!(ws.save_text(dotted.clone(), "x".into()).await.unwrap(), dotted.with_file_name("capture.log"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_with_an_extension_is_kept() {
+    let env = Env::new();
+    let ws = env.start();
+    let path = env.dir.path().join("capture.txt");
+    std::fs::write(&path, "old content that is longer").unwrap();
+
+    assert_eq!(ws.save_text(path.clone(), "new".into()).await.unwrap(), path);
+    assert_eq!(read(&path), "new");
+    assert!(ws.save_text(env.dir.path().to_path_buf(), "x".into()).await.is_err(), "a folder is not a file");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_output_dialog_starts_in_todays_log_folder_when_there_is_one() {
+    let env = Env::new();
+    let ws = env.start();
+    local_logged(&env, &ws);
+    assert_eq!(ws.output_dialog_dir(), env.logs());
+    let day = env.logs().join("nexus").join(today());
+    std::fs::create_dir_all(&day).unwrap();
+    assert_eq!(ws.output_dialog_dir(), day);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn send_command_returns_a_scrolled_back_terminal_to_the_bottom() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let term = ws.terminal(id).unwrap();
+    for i in 0..80 {
+        output(&ws, id, &format!("row{i}\r\n")).await;
+    }
+    wait_text(&ws, id, "row79").await;
+    term.scroll(nexus_core::terminal::Scroll::Top);
+    eventually("scrolled back", || !term.frame().at_bottom).await;
+
+    ws.send_command(&[id], "uptime");
+    eventually("back at the bottom", || term.frame().at_bottom).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_exit_flush_gives_up_after_its_limit() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    // A terminal that is stuck keeps its log from being finished.
+    ws.terminal(id).unwrap().add_output_tap(|_| std::thread::sleep(Duration::from_secs(4)));
+    ws.terminal(id).unwrap().feed(b"stuck".to_vec()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let started = std::time::Instant::now();
+    ws.close_all_and_flush_within(Duration::from_millis(300)).await;
+    assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+    assert!(ws.open_sessions().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bounded_exit_flush_writes_the_logs_when_there_is_time() {
+    let env = Env::new();
+    let srv = server().await;
+    let (ws, _rx, id) = logged_workspace(&env, &srv).await;
+    let path = ws.log_path(id).unwrap();
+    output(&ws, id, "last-words").await;
+    ws.close_all_and_flush_within(Duration::from_secs(5)).await;
+    assert!(read(&path).contains("last-words"));
 }

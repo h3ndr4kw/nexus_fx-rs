@@ -49,6 +49,13 @@ pub trait TerminalEngine {
     fn text(&mut self, scope: TextScope) -> String;
     /// Clears the screen and the scrollback, keeping the cursor line.
     fn clear(&mut self);
+    /// Shows a one-line notice (SGR colours allowed) without losing the
+    /// prompt: the notice takes the place of the prompt's first row, and the
+    /// prompt (the soft-wrapped line that holds the cursor, with whatever was
+    /// typed) is drawn again below it with its colours, the cursor back in
+    /// its column. Nothing is written while the alternate screen is up, as it
+    /// would garble a full-screen program.
+    fn write_notice(&mut self, notice: &str);
     fn set_colors(&mut self, colors: &TerminalColors);
     /// Whether the program asked for mouse reports (cheaper than `frame`).
     fn mouse_reporting(&self) -> bool;
@@ -286,6 +293,96 @@ mod tests {
         e.write(b"\x1b[6n");
         assert_eq!(e.take_replies(), b"\x1b[1;1R");
         assert!(e.take_replies().is_empty());
+    }
+
+    fn cursor(e: &mut Box<dyn TerminalEngine>) -> (u16, u16) {
+        let c = e.frame().cursor.unwrap();
+        (c.col, c.row)
+    }
+
+    #[test]
+    fn a_notice_goes_above_the_prompt_which_keeps_its_input_and_colours() {
+        let mut e = engine(80, 24);
+        e.write(b"output line\r\n");
+        e.write(b"\x1b[32muser@host\x1b[0m:~$ ls -l");
+        // The cursor moved back into the typed text.
+        e.write(b"\x1b[2D");
+        let (col, row) = cursor(&mut e);
+        let green = e.frame().lines[row as usize].runs[0].fg;
+
+        e.write_notice("\x1b[32m\u{2714} Session log now goes to a.log\x1b[0m");
+
+        let f = e.frame();
+        assert_eq!(line(&f, 0), "output line");
+        assert_eq!(line(&f, 1), "\u{2714} Session log now goes to a.log");
+        assert_eq!(line(&f, 2), "user@host:~$ ls -l");
+        assert_eq!(cursor(&mut e), (col, row + 1));
+        let prompt = &f.lines[2].runs;
+        assert_eq!((prompt[0].text.as_str(), prompt[0].fg), ("user@host", green));
+        assert_ne!(prompt[1].fg, green, "the rest of the prompt is not green");
+        assert!(e.take_replies().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_that_wraps_over_several_rows_moves_down_whole() {
+        let mut e = engine(20, 10);
+        let prompt = "[user@very-long-hostname ~]$ ";
+        e.write(prompt.as_bytes());
+        let (col, row) = cursor(&mut e);
+        assert_eq!(row, 1);
+
+        e.write_notice("done");
+
+        let f = e.frame();
+        assert_eq!(line(&f, 0), "done");
+        assert_eq!(format!("{}{}", line(&f, 1), line(&f, 2)), prompt.trim_end());
+        assert_eq!(cursor(&mut e), (col, 2));
+        // Still one soft-wrapped line.
+        assert_eq!(e.text(TextScope::ScreenAndScrollback).trim_end(), format!("done\n{}", prompt.trim_end()));
+    }
+
+    #[test]
+    fn a_notice_on_the_last_row_scrolls_the_prompt_down_with_it() {
+        let mut e = engine(20, 3);
+        e.write(b"a\r\nb\r\n$ ");
+        assert_eq!(cursor(&mut e), (2, 2));
+
+        e.write_notice("note");
+
+        let f = e.frame();
+        assert_eq!((line(&f, 0), line(&f, 1), line(&f, 2)), ("b".into(), "note".into(), "$".into()));
+        assert_eq!(cursor(&mut e), (2, 2));
+    }
+
+    #[test]
+    fn a_wrapped_prompt_on_the_last_rows_keeps_its_cursor() {
+        let mut e = engine(10, 4);
+        e.write(b"x\r\ny\r\n0123456789abc");
+        e.write(b"\x1b[1D");
+        assert_eq!(cursor(&mut e), (2, 3));
+
+        e.write_notice("note");
+
+        let f = e.frame();
+        assert_eq!(
+            (line(&f, 0), line(&f, 1), line(&f, 2), line(&f, 3)),
+            ("y".into(), "note".into(), "0123456789".into(), "abc".into())
+        );
+        assert_eq!(cursor(&mut e), (2, 3));
+    }
+
+    #[test]
+    fn a_notice_writes_nothing_over_a_full_screen_program() {
+        let mut e = engine(40, 5);
+        e.write(b"\x1b[?1049h");
+        e.write(b"top screen");
+        let before = cursor(&mut e);
+
+        e.write_notice("note");
+
+        let text = e.text(TextScope::Screen);
+        assert!(!text.contains("note") && text.contains("top screen"), "{text}");
+        assert_eq!(cursor(&mut e), before);
     }
 
     #[test]

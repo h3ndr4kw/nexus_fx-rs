@@ -20,7 +20,7 @@ use crate::sessions::manager::{ResolvedRoute, SessionManager};
 use crate::sessions::model::{MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES};
 use crate::settings::{Settings, SettingsStore, TerminalThemeMode};
 use crate::terminal::actor::{TapId, TerminalConfig, TerminalHandle, spawn_terminal};
-use crate::terminal::{TerminalColors, TextScope, builtin_colors};
+use crate::terminal::{Scroll, TerminalColors, TextScope, builtin_colors};
 
 /// What the Dart app writes into a tab whose session ended
 /// (`ssh_tab_view.dart`, `_showSessionStoppedPrompt`).
@@ -474,6 +474,14 @@ impl Workspace {
         }
     }
 
+    /// Shows a one-line notice above the session's prompt
+    /// (`TerminalEngine::write_notice`). Unknown ids are skipped.
+    pub fn write_notice(&self, id: SessionId, notice: &str) {
+        if let Some(session) = self.inner.session(id) {
+            session.terminal.notice(notice.to_string());
+        }
+    }
+
     /// Closes every open session and waits (bounded, as
     /// `close_session_and_flush`) until all their logs are flushed.
     pub async fn close_all_and_flush(&self) {
@@ -486,6 +494,31 @@ impl Workspace {
         for task in tasks {
             let _ = task.await;
         }
+    }
+
+    /// Closes every open session and waits for their logs at most `limit` in
+    /// all (Dart `_quitNow`): what is not flushed by then is left to the
+    /// tasks still running, which the caller may cut short by exiting.
+    pub async fn close_all_and_flush_within(&self, limit: std::time::Duration) {
+        let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
+        let tasks: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| self.inner.detach(id))
+            .map(|session| self.inner.runtime.spawn(finish(session)))
+            .collect();
+        // The timer needs the workspace's runtime; the caller may be on any executor.
+        let _ = self
+            .inner
+            .runtime
+            .spawn(async move {
+                let _ = tokio::time::timeout(limit, async {
+                    for task in tasks {
+                        let _ = task.await;
+                    }
+                })
+                .await;
+            })
+            .await;
     }
 
     /// Closes the session and returns at once; the log is flushed in the
@@ -550,6 +583,9 @@ impl Workspace {
             if let Some(logger) = &lock(&session.log).current {
                 logger.write_command(command);
             }
+            // Dart `requestRevealPrompt`: a scrolled-back terminal shows the
+            // prompt the command runs at.
+            session.terminal.scroll(Scroll::Bottom);
         }
     }
 
@@ -709,12 +745,50 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Where a save dialog for terminal output or a log starts: today's log
+    /// folder when it exists, else the logs folder.
+    pub fn output_dialog_dir(&self) -> PathBuf {
+        let logs = self.inner.logs_dir();
+        let today = logs.join("nexus").join(chrono::Local::now().format("%Y-%m-%d").to_string());
+        if today.is_dir() { today } else { logs }
+    }
+
+    /// Writes `text` to the file the user picked, replacing what is there
+    /// and creating its folder. A name without an extension gets `.log`.
+    /// Returns the path written.
+    pub async fn save_text(&self, path: PathBuf, text: String) -> Result<PathBuf, WorkspaceError> {
+        let path = with_log_extension(path);
+        let target = path.clone();
+        self.inner
+            .runtime
+            .spawn_blocking(move || -> std::io::Result<()> {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&target, text)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok(path)
+    }
+
     /// The terminal palette sessions open with for the settings' theme mode.
     /// While the mode follows the app theme this is the Antigravity Dark
     /// palette, until the UI layer supplies an app palette.
     pub fn terminal_colors(&self) -> TerminalColors {
         colors_for(lock(&self.inner.settings).get().nexus_terminal_theme_mode)
     }
+}
+
+/// Dart `_askForLogPath`: a file name without a dot gets `.log`.
+fn with_log_extension(path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name() else { return path };
+    if name.to_string_lossy().contains('.') {
+        return path;
+    }
+    let mut name = name.to_os_string();
+    name.push(".log");
+    path.with_file_name(name)
 }
 
 /// The one palette rule shared by `open_session` and `terminal_colors`.

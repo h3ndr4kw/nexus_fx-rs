@@ -90,6 +90,37 @@ impl GhosttyEngine {
             .ok()
     }
 
+    /// Whether row `y` of the active screen continues the row above it.
+    fn continues_the_row_above(&self, y: u16) -> bool {
+        self.term
+            .grid_ref(Point::Active(PointCoordinate { x: 0, y: u32::from(y) }))
+            .and_then(|r| r.row())
+            .and_then(|row| row.is_wrap_continuation())
+            .unwrap_or(false)
+    }
+
+    /// Rows `top..=bottom` of the active screen as one line of text with its
+    /// colours and styles as escape sequences.
+    fn styled_line(&self, top: u16, bottom: u16) -> Vec<u8> {
+        let (cols, _) = (self.term.cols().unwrap_or(1), ());
+        let at = |x: u16, y: u16| self.term.grid_ref(Point::Active(PointCoordinate { x, y: u32::from(y) }));
+        let (Ok(start), Ok(end)) = (at(0, top), at(cols.saturating_sub(1), bottom)) else {
+            return Vec::new();
+        };
+        let selection = Selection::new(start, end, false);
+        let options = FormatOptions::new()
+            .with_emit_format(Format::Vt)
+            .with_unwrap(true)
+            .with_trim(true)
+            .with_selection(&selection);
+        self.term
+            .format_selection_alloc(options)
+            .ok()
+            .flatten()
+            .map(|bytes| bytes.to_vec())
+            .unwrap_or_default()
+    }
+
     fn mods(m: Mods) -> key::Mods {
         let mut out = key::Mods::empty();
         if m.shift {
@@ -465,6 +496,54 @@ impl TerminalEngine for GhosttyEngine {
         // Erase the scrollback (ED 3) and the screen (ED 2), cursor home. This
         // only changes local state: nothing is sent to the program.
         self.term.vt_write(b"\x1b[3J\x1b[2J\x1b[H");
+        self.drain_events();
+    }
+
+    fn write_notice(&mut self, notice: &str) {
+        if self.alt_screen() {
+            return;
+        }
+        let (Ok(column), Ok(bottom)) = (self.term.cursor_x(), self.term.cursor_y()) else {
+            return;
+        };
+        let mut top = bottom;
+        while top > 0 && self.continues_the_row_above(top) {
+            top -= 1;
+        }
+        // Rows of the prompt above the cursor's row.
+        let above = bottom - top;
+        let prompt = self.styled_line(top, bottom);
+
+        // Back to the prompt's first row, clear it and everything below,
+        // write the notice there and start a fresh line for the prompt.
+        let mut head = String::from("\r");
+        if above > 0 {
+            head.push_str(&format!("\x1b[{above}A"));
+        }
+        head.push_str("\x1b[J");
+        head.push_str(notice);
+        head.push_str("\x1b[0m\r\n");
+        // Make room for every row of the prompt first, so that writing it
+        // cannot scroll and its first row stays where the cursor is now.
+        if above > 0 {
+            head.push_str(&"\n".repeat(usize::from(above)));
+            head.push_str(&format!("\x1b[{above}A"));
+        }
+        self.term.vt_write(head.as_bytes());
+        let first = self.term.cursor_y().unwrap_or(0);
+        self.term.vt_write(&prompt);
+
+        // The cursor goes back to its row of the prompt and its column.
+        let wanted = first.saturating_add(above);
+        let now = self.term.cursor_y().unwrap_or(wanted);
+        let mut tail = String::from("\x1b[0m");
+        if now < wanted {
+            tail.push_str(&format!("\x1b[{}B", wanted - now));
+        } else if now > wanted {
+            tail.push_str(&format!("\x1b[{}A", now - wanted));
+        }
+        tail.push_str(&format!("\x1b[{}G", column + 1));
+        self.term.vt_write(tail.as_bytes());
         self.drain_events();
     }
 
