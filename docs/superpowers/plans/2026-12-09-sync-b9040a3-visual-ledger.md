@@ -132,3 +132,32 @@ compare side by side with the Dart app.
 - A first connection to a new host and a host whose key changed (edit `known_hosts` in a test
   profile): header icon and tint, button colours, which button has the focus border.
 - The fingerprint box: struck-through old key, red border around the new one on a changed key.
+
+## Task 15: the brand opens the Session Manager; Settings moves to the sidebar
+
+**Built from** Dart `b9040a3`: `lib/screens/main_screen.dart` (`_buildTitleBar`, `_TitleBarBrand`,
+`_buildSidebar`, `_buildSidebarItemTile`).
+
+- Title bar: the bolt icon and the app name are a button now (6 px from the left, 28 px high,
+  hover fill, tooltip "Session Manager" after 500 ms) that opens the Sessions dialog. The
+  Session Manager button, the Settings button and the divider before the sidebar toggle are gone.
+  The drag area is the empty space between the brand and the buttons.
+- Sidebar: "Settings" (gear icon) sits at the bottom, 8 px above the edge, and toggles the
+  Settings page; it is accent-coloured while that page shows. Up/Down in the sidebar never reach
+  it; Alt+4 still toggles Settings.
+- Sidebar items: 6 px corners, a 1 px border in every state (so the label does not shift), hover
+  is a faint text-coloured pill (6 % fill, 8 % border), keyboard focus keeps the surface fill with
+  a faint accent border.
+
+**Differs because**
+
+- No 100 ms / 120 ms colour transitions on the brand and the items (no animations, spec 7.1).
+- No custom tools in the sidebar (and so no divider above them): tools are a later stage.
+- No right-sidebar toggle in the title bar: the right sidebar is a later stage.
+
+**To check**
+
+- Hover and click the brand; the tooltip text; that dragging the window still works from the
+  empty part of the title bar and a double click there maximizes.
+- The Settings item at the bottom in both the wide and the icon-only sidebar; its tooltip in both.
+- Item hover against Dart, on a dark and a light theme.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyView, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px, svg,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -17,7 +17,6 @@ use crate::theme::palette::{AppPalette, Rgba8};
 pub const HEIGHT: f32 = 38.0;
 pub const MINIMIZE_TOOLTIP: &str = "Minimize";
 pub const CLOSE_TOOLTIP: &str = "Close";
-pub const SETTINGS_TOOLTIP: &str = "Settings";
 pub const SESSION_MANAGER_TOOLTIP: &str = "Session Manager";
 /// Dart's `Color(0xFFC42B1C)`, the close button hover fill.
 const CLOSE_HOVER: Rgba8 = Rgba8::hex(0xC42B1C);
@@ -73,7 +72,6 @@ pub fn dart_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut 
 /// What the title bar shows; read from the root and the window each frame.
 pub struct TitleBarState {
     pub title: SharedString,
-    pub settings_selected: bool,
     pub sidebar_visible: bool,
     pub maximized: bool,
     pub fullscreen: bool,
@@ -92,6 +90,7 @@ fn hover_button(
 ) -> gpui::Stateful<gpui::Div> {
     let ink = p.ink();
     div()
+        .debug_selector(move || id.to_string())
         .id(id)
         .group(id)
         .w(px(width))
@@ -112,6 +111,44 @@ fn hover_button(
         )
 }
 
+/// `_TitleBarBrand`: the bolt icon and the app name. Clicking them opens the
+/// Session Manager from any page. It sits outside the drag area, whose
+/// double-click (maximize) would otherwise delay every click here.
+fn brand(title: SharedString, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let ink = p.ink();
+    div()
+        .debug_selector(|| "title-brand".to_string())
+        .id("title-brand")
+        .h(px(28.0))
+        .ml(px(6.0))
+        .px(px(6.0))
+        // Capped, not flexible: the drag area keeps the rest of the bar.
+        .max_w(px(260.0 - 6.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(ink.with_alpha(0.1).hsla()))
+        .tooltip(dart_tooltip(SESSION_MANAGER_TOOLTIP))
+        .tooltip_show_delay(TOOLTIP_WAIT)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_sessions_dialog(window, cx)))
+        .child(svg().path(IconName::Bolt.path()).size(px(18.0)).flex_shrink_0().text_color(p.primary.hsla()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(p.primary_text().hsla())
+                .child(title),
+        )
+}
+
 fn divider(color: Rgba8) -> gpui::Div {
     div().w(px(1.0)).h(px(16.0)).bg(color.hsla())
 }
@@ -121,13 +158,6 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
     let (fs_icon, fs_tip) = fullscreen_button(state.fullscreen);
     let (max_icon, max_tip) = maximize_button(state.maximized);
     let sidebar_icon = if state.sidebar_visible { IconName::SidebarLeftOn } else { IconName::SidebarLeftOff };
-
-    let settings_icon_color = if state.settings_selected { p.primary } else { text };
-    let settings = hover_button("title-settings", p, 30.0, IconName::SettingsOutlined, 16.0, settings_icon_color, SETTINGS_TOOLTIP)
-        .when(state.settings_selected, |b| {
-            b.bg(p.primary.with_alpha(0.15).hsla()).border_1().border_color(p.primary.with_alpha(0.4).hsla())
-        })
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx)));
 
     let close_id = "title-close";
     let close = div()
@@ -160,40 +190,11 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
         .flex_shrink_0()
         .bg(p.background.hsla())
         .pr(px(12.0))
-        .child(
-            // Drag area: icon, title and the space up to the buttons. The
-            // platform moves the window and toggles maximize on double-click.
-            div()
-                .id("title-drag")
-                .flex_1()
-                .h_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .px(px(12.0))
-                .gap(px(6.0))
-                .window_control_area(WindowControlArea::Drag)
-                .child(svg().path(IconName::Bolt.path()).size(px(18.0)).flex_shrink_0().text_color(p.primary.hsla()))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(p.primary_text().hsla())
-                        .child(state.title),
-                ),
-        )
-        // `_SessionManagerTopBarButton`: 30 x 28, dns_outlined 16, then 4 px.
-        .child(
-            hover_button("title-sessions", p, 30.0, IconName::DnsOutlined, 16.0, text, SESSION_MANAGER_TOOLTIP)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_sessions_dialog(window, cx))),
-        )
-        .child(div().w(px(4.0)))
-        .child(settings)
-        .child(divider(p.input_border).mx(px(4.0)))
+        .child(brand(state.title, p, cx))
+        // Drag area: the empty space up to the buttons, like a native
+        // caption bar. The platform moves the window and toggles maximize
+        // on double-click.
+        .child(div().id("title-drag").flex_1().h_full().min_w_0().window_control_area(WindowControlArea::Drag))
         .child(
             hover_button("title-sidebar", p, 32.0, sidebar_icon, 16.0, text, sidebar_toggle_tooltip(state.sidebar_visible))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
@@ -277,7 +278,7 @@ mod tests {
     fn caption_tooltips_match_dart() {
         assert_eq!(MINIMIZE_TOOLTIP, "Minimize");
         assert_eq!(CLOSE_TOOLTIP, "Close");
-        assert_eq!(SETTINGS_TOOLTIP, "Settings");
+        // The brand's tooltip (`_TitleBarBrand`).
         assert_eq!(SESSION_MANAGER_TOOLTIP, "Session Manager");
     }
 }

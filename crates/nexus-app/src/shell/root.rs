@@ -718,7 +718,6 @@ impl Render for Root {
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
-                settings_selected: self.nav.page == Page::Settings,
                 sidebar_visible: self.sidebar_visible,
                 maximized: window.is_maximized(),
                 fullscreen: window.is_fullscreen(),
@@ -1023,6 +1022,60 @@ mod shortcut_tests {
         assert_eq!(page(&root, cx), Page::FileExplorer);
         cx.simulate_keystrokes("ctrl-shift-x");
         assert_eq!(page(&root, cx), Page::Nexus);
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn clicking_the_brand_opens_the_sessions_dialog(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.run_until_parked();
+        assert!(!modal_open(&root, cx));
+        click("title-brand", cx);
+        assert!(modal_open(&root, cx));
+        // `_TitleBarBrand`: 6 px from the left edge, 28 px high, centred in the 38 px bar.
+        let brand = cx.debug_bounds("title-brand").unwrap();
+        assert_eq!((f32::from(brand.left()), f32::from(brand.top()), f32::from(brand.size.height)), (6.0, 5.0, 28.0));
+        assert!(f32::from(brand.size.width) <= 260.0);
+    }
+
+    #[gpui::test]
+    fn the_title_bar_has_no_session_manager_or_settings_button(cx: &mut TestAppContext) {
+        let (_root, cx) = root_window(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("title-sidebar").is_some(), "the layout buttons are still there");
+        assert!(cx.debug_bounds("title-sessions").is_none());
+        assert!(cx.debug_bounds("title-settings").is_none());
+    }
+
+    #[gpui::test]
+    fn the_sidebar_settings_item_toggles_the_settings_page(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("alt-3 ctrl-b");
+        cx.run_until_parked();
+        click("sidebar-settings", cx);
+        assert_eq!(page(&root, cx), Page::Settings);
+        click("sidebar-settings", cx);
+        assert_eq!(page(&root, cx), Page::FileExplorer, "back to the page it was opened from");
+        // At the bottom of the sidebar, 8 px above its edge (and the 1 px border).
+        let sidebar = cx.debug_bounds("sidebar").expect("the sidebar");
+        let item = cx.debug_bounds("sidebar-settings").unwrap();
+        assert_eq!(f32::from(sidebar.bottom() - item.bottom()), 8.0 + 2.0 + 1.0);
+        assert_eq!(f32::from(item.size.height), 36.0);
+    }
+
+    #[gpui::test]
+    fn arrow_keys_never_land_on_settings(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("alt-s");
+        for key in ["down", "down", "down", "j", "up", "k", "up"] {
+            cx.simulate_keystrokes(key);
+            assert_ne!(page(&root, cx), Page::Settings, "after {key}");
+        }
     }
 
     #[gpui::test]

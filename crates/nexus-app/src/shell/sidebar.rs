@@ -1,5 +1,5 @@
-//! Left sidebar: Nexus and File Explorer items, resizable by its sash
-//! (`main_screen.dart`).
+//! Left sidebar: Nexus and File Explorer items, Settings at the bottom,
+//! resizable by its sash (`main_screen.dart`).
 
 use std::time::Duration;
 
@@ -44,6 +44,35 @@ pub fn double_click_width(w: f32) -> f32 {
     if w <= MIN_COMPACT_WIDTH + 10.0 { DEFAULT_WIDTH } else { MIN_COMPACT_WIDTH }
 }
 
+/// Fill and border of a sidebar item (`_buildSidebarItemTile`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavItemLook {
+    pub fill: Option<Rgba8>,
+    /// Every state has a 1 px border, drawn or transparent, so the label
+    /// never shifts between states.
+    pub border: Rgba8,
+}
+
+/// Selected wins over hovered, hovered over keyboard focus.
+pub fn nav_item_look(selected: bool, hovered: bool, focused: bool, p: &AppPalette) -> NavItemLook {
+    if selected {
+        NavItemLook { fill: Some(p.primary.with_alpha(0.15)), border: p.primary.with_alpha(0.4) }
+    } else if hovered {
+        // The pill a hovered tab shows.
+        NavItemLook { fill: Some(p.text.with_alpha(0.06)), border: p.text.with_alpha(0.08) }
+    } else if focused {
+        NavItemLook { fill: Some(p.surface.with_alpha(0.4)), border: p.primary.with_alpha(0.2) }
+    } else {
+        NavItemLook { fill: None, border: Rgba8 { a: 0, ..p.primary } }
+    }
+}
+
+/// How long the pointer rests on the Settings item before its tooltip
+/// shows: sooner while the sidebar shows icons only.
+pub fn settings_tooltip_delay(compact: bool) -> Duration {
+    Duration::from_millis(if compact { 300 } else { 500 })
+}
+
 /// Width of the sash between the sidebar and the body.
 pub const SASH_WIDTH: f32 = 5.0;
 
@@ -59,6 +88,7 @@ pub fn render_sidebar(
 ) -> impl IntoElement + use<> {
     let compact = is_compact(width);
     div()
+        .debug_selector(|| "sidebar".to_string())
         .id("sidebar")
         .track_focus(focus)
         .w(px(width))
@@ -75,13 +105,29 @@ pub fn render_sidebar(
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Page::Nexus, "Nexus", IconName::Terminal, compact, current, focused == Some(0), p, cx))
-        .child(nav_item(Page::FileExplorer, "File Explorer", IconName::FolderOpen, compact, current, focused == Some(1), p, cx))
+        .child(nav_item(Some(Page::Nexus), "Nexus", IconName::Terminal, compact, current, focused == Some(0), p, cx))
+        .child(nav_item(
+            Some(Page::FileExplorer),
+            "File Explorer",
+            IconName::FolderOpen,
+            compact,
+            current,
+            focused == Some(1),
+            p,
+            cx,
+        ))
+        .child(div().flex_1())
+        // Settings lives at the bottom. It is not part of the Up/Down item
+        // list; Alt+4 opens it too.
+        .child(nav_item(None, "Settings", IconName::SettingsOutlined, compact, current, false, p, cx))
+        .child(div().h(px(8.0)).flex_none())
 }
 
+/// One sidebar item. `page` is the page it selects; `None` is the Settings
+/// item, which toggles the Settings page and always has a tooltip.
 #[allow(clippy::too_many_arguments)]
 fn nav_item(
-    page: Page,
+    page: Option<Page>,
     label: &'static str,
     icon: IconName,
     compact: bool,
@@ -90,33 +136,45 @@ fn nav_item(
     p: &AppPalette,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
-    let selected = current == page;
+    let selected = current == page.unwrap_or(Page::Settings);
     let fg = if selected { p.primary } else { p.text };
-    let hover_bg = p.surface.with_alpha(0.4).hsla();
+    let look = nav_item_look(selected, false, focused, p);
+    let hovered = nav_item_look(selected, true, focused, p);
+    let selector = if page.is_none() { "sidebar-settings" } else { label };
     let item = div()
+        .debug_selector(move || selector.to_string())
         .id(label)
         .h(px(36.0))
+        .flex_none()
         .mx(px(if compact { 6.0 } else { 8.0 }))
         .my(px(2.0))
-        .px(px(if compact { 0.0 } else { 12.0 }))
-        .py(px(8.0))
+        .px(px(if compact { 0.0 } else { 11.0 }))
+        .py(px(7.0))
         .flex()
         .flex_row()
         .items_center()
-        .rounded(px(4.0))
-        .when(selected, |d| {
-            d.bg(p.primary.with_alpha(0.15).hsla()).border_1().border_color(p.primary.with_alpha(0.4).hsla())
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(look.border.hsla())
+        .when_some(look.fill, |d, fill| d.bg(fill.hsla()))
+        .hover(move |s| {
+            let s = s.border_color(hovered.border.hsla());
+            match hovered.fill {
+                Some(fill) => s.bg(fill.hsla()),
+                None => s,
+            }
         })
-        // Keyboard focus: `surface` at 0.4 and a faint accent border.
-        .when(!selected && focused, |d| d.bg(hover_bg).border_1().border_color(p.primary.with_alpha(0.2).hsla()))
-        .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
         // Activates on pointer-down, as Dart's `onTapDown`.
-        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.select_page(page, cx)));
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| match page {
+                Some(page) => this.select_page(page, cx),
+                None => this.toggle_settings(cx),
+            }),
+        )
+        .when(compact || page.is_none(), |d| d.tooltip(dart_tooltip(label)).tooltip_show_delay(settings_tooltip_delay(compact)));
     if compact {
-        item.justify_center()
-            .tooltip(dart_tooltip(label))
-            .tooltip_show_delay(Duration::from_millis(300))
-            .child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
+        item.justify_center().child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
     } else {
         let label_color = if selected { p.primary } else { p.primary_text() };
         item.gap(px(10.0))
@@ -216,6 +274,36 @@ mod tests {
         assert_eq!(initial_width(350.0), 350.0);
         assert_eq!(initial_width(49.0), DEFAULT_WIDTH);
         assert_eq!(initial_width(351.0), DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn nav_item_looks_follow_dart() {
+        use crate::theme::palette::palette;
+        use nexus_core::settings::AppTheme;
+        let p = palette(AppTheme::Dracula);
+        let clear = Rgba8 { a: 0, ..p.primary };
+        // `_buildSidebarItemTile`: selected, then hovered, then focused.
+        let idle = nav_item_look(false, false, false, p);
+        assert_eq!(idle.fill, None);
+        assert_eq!(idle.border.a, 0, "a border in every state, drawn or not");
+        let _ = clear;
+        let hovered = nav_item_look(false, true, false, p);
+        assert_eq!((hovered.fill, hovered.border), (Some(p.text.with_alpha(0.06)), p.text.with_alpha(0.08)));
+        let focused = nav_item_look(false, false, true, p);
+        assert_eq!((focused.fill, focused.border), (Some(p.surface.with_alpha(0.4)), p.primary.with_alpha(0.2)));
+        let selected = (Some(p.primary.with_alpha(0.15)), p.primary.with_alpha(0.4));
+        for (hovered, focused) in [(false, false), (true, false), (false, true), (true, true)] {
+            let look = nav_item_look(true, hovered, focused, p);
+            assert_eq!((look.fill, look.border), selected);
+        }
+        // Hover wins over keyboard focus.
+        assert_eq!(nav_item_look(false, true, true, p), hovered);
+    }
+
+    #[test]
+    fn the_settings_tooltip_waits_longer_when_the_label_is_visible() {
+        assert_eq!(settings_tooltip_delay(true), Duration::from_millis(300));
+        assert_eq!(settings_tooltip_delay(false), Duration::from_millis(500));
     }
 
     #[test]
