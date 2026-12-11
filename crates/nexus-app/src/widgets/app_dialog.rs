@@ -43,6 +43,29 @@ pub fn app_dialog(
     cx: &App,
 ) -> Stateful<Div> {
     let p = cx.global::<Theme>().palette();
+    // `AppDialog`'s own padding and text style around `content`.
+    let body = div()
+        .pt(px(16.0))
+        .px(px(20.0))
+        .pb(px(18.0))
+        .text_size(px(13.0))
+        .line_height(relative(1.4))
+        .text_color(p.primary_text().hsla())
+        .child(content);
+    dialog_shell(spec, body, actions, footer_leading, cx)
+}
+
+/// Dart's `_DialogShell` (`FileExplorerDialogFrame`): the card of
+/// [`app_dialog`] with `body` placed as it is, for a dialog that pads and
+/// styles its own content.
+pub fn dialog_shell(
+    spec: AppDialogSpec,
+    body: impl IntoElement,
+    actions: Vec<AnyElement>,
+    footer_leading: Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = cx.global::<Theme>().palette();
     let accent = if spec.danger { p.error } else { p.primary };
     let divider = p.border_subtle().hsla();
     let line = move || div().h(px(1.0)).w_full().flex_none().bg(divider);
@@ -116,16 +139,7 @@ pub fn app_dialog(
             }])
             .child(header)
             .child(line())
-            .child(
-                div()
-                    .pt(px(16.0))
-                    .px(px(20.0))
-                    .pb(px(18.0))
-                    .text_size(px(13.0))
-                    .line_height(relative(1.4))
-                    .text_color(p.primary_text().hsla())
-                    .child(content),
-            )
+            .child(body)
             .child(line())
             .child(footer),
     )

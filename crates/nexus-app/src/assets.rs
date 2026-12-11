@@ -66,6 +66,7 @@ icons! {
     PlayArrow => "play_arrow.svg",
     Refresh => "refresh.svg",
     Tune => "tune.svg",
+    Key => "key.svg",
     KeyboardArrowDown => "keyboard_arrow_down.svg",
     Check => "check.svg",
     CloudQueue => "cloud_queue.svg",

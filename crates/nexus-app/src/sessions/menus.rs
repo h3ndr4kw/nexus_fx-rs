@@ -172,8 +172,6 @@ pub fn is_wired(kind: MenuEntryKind) -> bool {
         OpenInFileExplorer => false,
         // Session import (OpenSSH config, PuTTY) is outside Stage 1B.
         ImportOpenSsh | ImportPutty => false,
-        // The Change Credentials dialog comes with Task 23.
-        ChangeCredentials => false,
         _ => true,
     }
 }
@@ -230,10 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn change_credentials_is_hidden_until_it_is_wired() {
-        assert!(menu_for(MenuTarget::Folder, false).contains(&MenuEntryKind::ChangeCredentials));
-        assert!(!is_wired(MenuEntryKind::ChangeCredentials));
-        assert!(!wired_only(menu_for(MenuTarget::Folder, false)).contains(&MenuEntryKind::ChangeCredentials));
+    fn change_credentials_is_offered_on_a_folder() {
+        assert!(is_wired(MenuEntryKind::ChangeCredentials));
+        assert!(wired_only(menu_for(MenuTarget::Folder, false)).contains(&MenuEntryKind::ChangeCredentials));
+        assert!(!MenuEntryKind::ChangeCredentials.single_only());
     }
 
     #[test]
@@ -298,7 +296,19 @@ mod tests {
         use MenuEntryKind::*;
         assert_eq!(
             wired_only(menu_for(MenuTarget::Folder, false)),
-            [OpenFolder, NewSessionHere, NewSubfolder, Divider, Cut, Copy, Divider, RenameProperties, Divider, Delete]
+            [
+                OpenFolder,
+                NewSessionHere,
+                NewSubfolder,
+                Divider,
+                Cut,
+                Copy,
+                Divider,
+                ChangeCredentials,
+                RenameProperties,
+                Divider,
+                Delete
+            ]
         );
         assert_eq!(
             wired_only(menu_for(MenuTarget::Session, false)),

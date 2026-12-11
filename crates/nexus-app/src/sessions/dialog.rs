@@ -23,6 +23,7 @@ use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::properties::dialog::PropertiesDialog;
+use crate::sessions::credentials::ChangeCredentialsDialog;
 use crate::sessions::list::{COLUMNS, ListCommand, Row, SessionList, column_values};
 use crate::sessions::menus::{FOLDER_YELLOW, MenuEntryKind, MenuTarget, menu_for, new_menu, wired_only};
 use crate::shell::root::Root;
@@ -229,7 +230,7 @@ pub fn drop_destination(
     }
 }
 
-fn lock(sessions: &Arc<Mutex<SessionManager>>) -> MutexGuard<'_, SessionManager> {
+pub(super) fn lock(sessions: &Arc<Mutex<SessionManager>>) -> MutexGuard<'_, SessionManager> {
     sessions.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -242,7 +243,7 @@ fn toast(text: String, kind: ToastKind, secs: u64, window: &mut Window, cx: &mut
 
 /// An action's error. A storage problem is `storage_warning` by then, which
 /// the dialog shows as a line above the table; anything else is a toast.
-fn report_error(what: &str, e: &SessionsError, secs: u64, window: &mut Window, cx: &mut App) {
+pub(super) fn report_error(what: &str, e: &SessionsError, secs: u64, window: &mut Window, cx: &mut App) {
     if !matches!(e, SessionsError::Storage(_)) {
         toast(format!("{what}: {e}"), ToastKind::Error, secs, window, cx);
     }
@@ -620,6 +621,27 @@ impl SessionsDialog {
         }
     }
 
+    /// `_changeFolderCredentials`: one username and/or password for the
+    /// sessions inside the folder, then a toast with how many changed.
+    fn change_credentials(&mut self, folder_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = lock(&self.sessions).folders().iter().find(|f| f.id == folder_id).map(|f| f.name.clone()) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        ChangeCredentialsDialog::open(self.sessions.clone(), folder_id, window, cx, move |changed, window, cx| {
+            // None when the folder refused every file: the warning line
+            // above the table says so.
+            if changed > 0 {
+                toast(format!("Updated {changed} session(s) in \"{name}\""), ToastKind::Success, 4, window, cx);
+            }
+            let _ = this.update(cx, |d, cx| {
+                let sessions = d.sessions.clone();
+                d.list.refresh(&lock(&sessions));
+                cx.notify();
+            });
+        });
+    }
+
     /// `_createNewFolder`: in `parent`, else the selected folder, else the
     /// folder on screen.
     fn new_folder(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -794,6 +816,11 @@ impl SessionsDialog {
             MenuEntryKind::Paste => self.paste(window, cx),
             MenuEntryKind::Duplicate => self.duplicate(window, cx),
             MenuEntryKind::Delete => self.delete(window, cx),
+            MenuEntryKind::ChangeCredentials => {
+                if let Some(id) = folder {
+                    self.change_credentials(id, window, cx);
+                }
+            }
             // Not offered until their tasks (see `menus::is_wired`).
             _ => {}
         }
@@ -1852,6 +1879,37 @@ mod view_tests {
         for (label, enabled) in items {
             assert_eq!(enabled, matches!(label.as_str(), "Connect" | "Delete"), "{label}");
         }
+    }
+
+    // `_changeFolderCredentials`
+    #[gpui::test]
+    fn the_folder_menu_changes_credentials_and_says_how_many(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let folder = lock(&sessions).create_folder(None, "F", "").unwrap().id;
+        for name in ["a", "b"] {
+            let mut p = SessionProfile::new(format!("id_{name}"), name.to_string(), chrono::Local::now().naive_local());
+            p.parent_id = Some(folder.clone());
+            p.protocol = SessionProtocol::Ssh;
+            p.host = format!("{name}.example");
+            p.username = "admin".into();
+            lock(&sessions).create_session(p).unwrap();
+        }
+        let dialog = open_dialog(&root, cx);
+        let row = Row::Folder(folder.clone());
+        dialog.update_in(cx, |d, window, cx| d.run_menu(MenuEntryKind::ChangeCredentials, Some(&row), window, cx));
+        cx.run_until_parked();
+        let credentials = top_modal::<ChangeCredentialsDialog>(&root, cx).expect("the Change Credentials dialog");
+        credentials.update_in(cx, |d, window, cx| d.type_username("ops", window, cx));
+        cx.run_until_parked();
+        press("cred-apply", cx);
+
+        assert_eq!(modal_count(&root, cx), 1, "the Sessions dialog stays");
+        assert_eq!(root.read_with(cx, |r, _| r.toast_text()).as_deref(), Some("Updated 2 session(s) in \"F\""));
+        let m = lock(&sessions);
+        let inside: Vec<&str> =
+            m.sessions().iter().filter(|s| s.parent_id.as_deref() == Some(folder.as_str())).map(|s| s.username.as_str()).collect();
+        assert_eq!(inside, ["ops", "ops"]);
     }
 
     fn folder_dialog(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) -> Entity<FolderDialog> {

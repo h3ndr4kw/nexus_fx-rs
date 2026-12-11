@@ -414,3 +414,45 @@ compare side by side with the Dart app.
 - The dimmed toolbar icons and menu rows while several are selected.
 - Dragging: a session cannot be dragged during a multi-selection, a folder still can.
 
+## Task 23: Change Credentials dialog
+
+**Built from** Dart `b9040a3`: `lib/widgets/change_credentials_dialog.dart`,
+`lib/screens/sessions_screen.dart` (`_changeFolderCredentials`, the folder menu),
+`lib/widgets/file_explorer_dialog_shell.dart` (`FileExplorerDialogFrame`); test
+`test/widgets/change_credentials_dialog_test.dart`.
+
+- The folder menu has "Change Credentials..." between Copy and Rename / Properties.
+- The dialog is the shared frame, 460 px wide, key icon, title `Change Credentials - <folder>`
+  with the folder name as written. The content has 16 px of padding on every side (the frame
+  itself adds none here, unlike the confirm dialogs).
+- Rows with a 130 px label in 12 px secondary text: "Sessions with user:" (the searchable
+  dropdown: `All users (n)`, `(no user) (n)`, then each user with its count), "New username:"
+  and "New password:" (dialog-style fields, 12 px, hint "Leave empty to keep"). 10 px between
+  the rows.
+- The password is hidden until the eye icon (16 px) is pressed; its tooltip is "Show password"
+  / "Hide password".
+- "Include subfolders" is a checkbox tile, the box first; the whole tile toggles. The users and
+  their counts follow it; a picked user that the new scope does not have falls back to all.
+- The summary line (12 px): "No sessions will change." in muted text, else "N session(s) will
+  be updated: username on U, password on P." in primary text.
+- Cancel and Apply (primary). Apply is dimmed while nothing would change.
+- After Apply the dialog closes and a success toast says `Updated N session(s) in "<folder>"`.
+
+**Differs because**
+
+- The checkbox tile uses the Properties dialog's tile (8 px above and below, 16 px between box
+  and label). Flutter's dense `CheckboxListTile` may be taller.
+- When the sessions folder refuses some files (changed outside the app), the toast counts only
+  the sessions that really hold the new login, and there is no toast when none do; the warning
+  line of the Sessions window names the others. Dart counts all of them.
+- The username field has the keyboard focus on open; Enter does nothing (as in Dart), Escape
+  closes.
+
+**To check**
+
+- The padding of the content and the height of the "Include subfolders" tile against Dart.
+- The dropdown opening over the dialog, and its counts after ticking "Include subfolders".
+- The eye icon inside the password field and its two tooltips.
+- Apply dimmed with both fields empty, lit once a change would happen.
+- The toast after Apply, and the list behind it showing the new user names.
+
