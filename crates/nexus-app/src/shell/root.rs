@@ -322,14 +322,19 @@ impl Root {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_visible = !self.sidebar_visible;
         if !self.sidebar_visible {
-            // No handle on screen: nothing hovered, nothing to hide later.
-            self.sash_drag = None;
-            self.handle_hovered_since = None;
-            self.handle_bar_timer = None;
-            self.dots.reset();
-            self.dots_timer = None;
+            self.forget_handle();
         }
         cx.notify();
+    }
+
+    /// The sidebar went away and its handle with it: nothing is hovered or
+    /// dragged, and there are no dots to hide later (Dart `_detach`).
+    fn forget_handle(&mut self) {
+        self.sash_drag = None;
+        self.handle_hovered_since = None;
+        self.handle_bar_timer = None;
+        self.dots.reset();
+        self.dots_timer = None;
     }
 
     pub fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -350,11 +355,10 @@ impl Root {
     fn run_global(&mut self, action: GlobalAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             GlobalAction::ToggleSidebar => {
-                self.sidebar_visible = !self.sidebar_visible;
-                if !self.sidebar_visible && self.sidebar_focus.is_focused(window) {
+                if self.sidebar_visible && self.sidebar_focus.is_focused(window) {
                     window.focus(&self.focus, cx);
                 }
-                cx.notify();
+                self.toggle_sidebar(cx);
             }
             GlobalAction::OpenSessionsManager => self.open_sessions_dialog(window, cx),
             GlobalAction::QuickConnect => self.open_command_palette(true, window, cx),
@@ -1185,6 +1189,26 @@ mod shortcut_tests {
         cx.run_until_parked();
         assert_eq!(f32::from(cx.debug_bounds("body").unwrap().left()), 3.0);
         assert!(cx.debug_bounds("resize-handle").is_none());
+    }
+
+    #[gpui::test]
+    fn hiding_the_sidebar_forgets_the_handle(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        let on = cx.debug_bounds("resize-handle").expect("the handle").center();
+        move_to(f32::from(on.x), f32::from(on.y), cx);
+        cx.simulate_mouse_down(on, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(root.read_with(cx, |r, _| r.sash_drag.is_some() && r.handle_hovered_since.is_some() && r.dots.visible()));
+        // Ctrl+B while the handle is hovered and dragged: no handle is left.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        root.read_with(cx, |r, _| {
+            assert!(r.sash_drag.is_none(), "the drag ends");
+            assert!(r.handle_hovered_since.is_none(), "a new handle must not start with its bar drawn");
+            assert_eq!(r.dots, DotsState::default());
+        });
     }
 
     #[gpui::test]
