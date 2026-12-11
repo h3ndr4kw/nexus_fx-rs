@@ -355,6 +355,11 @@ impl AppPalette {
     }
 
     /// High-contrast "ink" for overlays: white on dark, near-black on light.
+    /// Dart `AppTheme.borderSubtle`: dividers and card borders.
+    pub fn border_subtle(&self) -> Rgba8 {
+        self.input_border
+    }
+
     pub fn ink(&self) -> Rgba8 {
         if self.is_light { Rgba8::hex(0x111827) } else { Rgba8::WHITE }
     }

@@ -28,7 +28,8 @@ use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
 use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
-use crate::widgets::confirm::confirm;
+use crate::assets::IconName;
+use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::dialog::{Backdrop, ModalOptions, ModalStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +284,17 @@ impl Root {
         cx.notify();
     }
 
+    /// Escape or a click on the barrier: closes the top modal and tells it.
+    fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_dismiss = self.modals.top().and_then(|(_, options)| options.on_dismiss.clone());
+        let open = self.modals.len();
+        self.pop_modal(cx);
+        if self.modals.len() < open && let Some(on_dismiss) = on_dismiss {
+            // After this update: the callback may open another dialog.
+            window.defer(cx, move |window, cx| on_dismiss(window, cx));
+        }
+    }
+
     pub fn pop_modal(&mut self, cx: &mut Context<Self>) {
         // Closing the host-key dialog any other way still answers it.
         let top_is_host_key = matches!((self.modals.top(), &self.host_key_view), (Some((top, _)), Some(v)) if top.entity_id() == v.entity_id());
@@ -380,15 +392,20 @@ impl Root {
     /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Exit {}?", self.title);
+        // Dart adds a note about running file transfers; there are none yet.
         let body = format!(
             "Are you sure you want to exit {}? Any running terminal sessions will be terminated.",
             self.title
         );
+        let spec = ConfirmSpec::new(title, body).confirm_label("Exit").danger().icon(IconName::Logout);
         let workspace = self.workspace.clone();
         let quit = self.quit.clone();
         // Dialogs open through the root, which is being updated right now.
         window.defer(cx, move |window, cx| {
-            confirm(window, cx, title, body, "Exit", true, move |_, cx| {
+            app_confirm(window, cx, spec, move |exit, _, cx| {
+                if !exit {
+                    return;
+                }
                 // `exit(0)` after the confirm; the logs are flushed first (bounded
                 // per session by the core). The window close button and Alt+F4
                 // quit through `on_window_closed`, and main flushes after `run`.
@@ -670,12 +687,12 @@ impl Root {
             .when(options.backdrop == Backdrop::Dim, |d| d.bg(Rgba8 { r: 0, g: 0, b: 0, a: 0x8A }.hsla()))
             // Cards swallow their own clicks, so only the barrier gets here.
             .when(options.dismiss_on_barrier, |d| {
-                d.on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| this.pop_modal(cx)))
+                d.on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss_modal(window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss_modal(window, cx)))
             })
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
-                    this.pop_modal(cx);
+                    this.dismiss_modal(window, cx);
                     cx.stop_propagation();
                 }
             }))

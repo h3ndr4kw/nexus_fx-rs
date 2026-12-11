@@ -105,6 +105,9 @@ icons! {
     ZoomIn => "zoom_in.svg",
     ZoomOut => "zoom_out.svg",
     RestartAlt => "restart_alt.svg",
+    HelpOutline => "help_outline.svg",
+    Logout => "logout.svg",
+    WarningAmberRounded => "warning_amber_rounded.svg",
 }
 
 pub struct Assets;

@@ -29,7 +29,7 @@ use crate::shell::toast::ToastKind;
 use crate::terminal::view::{TerminalEvent, TerminalView, log_failed_text};
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::confirm::confirm;
+use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// The grid a session opens with; its terminal view resizes it to fit.
@@ -210,17 +210,17 @@ impl NexusView {
         }
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            confirm(
-                window,
-                cx,
+            let spec = ConfirmSpec::new(
                 "Close All Tabs",
                 format!("Are you sure you want to close all {total} active SSH connections?"),
-                "Close All",
-                true,
-                move |_, cx| {
+            )
+            .confirm_label("Close All")
+            .danger();
+            app_confirm(window, cx, spec, move |close, _, cx| {
+                if close {
                     let _ = this.update(cx, |view, cx| view.close_all(cx));
-                },
-            );
+                }
+            });
         });
     }
 

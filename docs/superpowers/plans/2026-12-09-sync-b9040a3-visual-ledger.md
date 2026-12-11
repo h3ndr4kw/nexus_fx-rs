@@ -36,3 +36,42 @@ compare side by side with the Dart app.
   the column count matches Dart's for the same window width.
 - Scroll speed 2 in `less`: one wheel notch moves twice as many lines; the scrollback at a
   shell prompt scrolls as before.
+
+## Task 12: shared dialog frame, buttons and confirm
+
+**Built from** Dart `b9040a3`: `lib/widgets/app_dialog.dart`,
+`lib/widgets/file_explorer_dialog_shell.dart` (`_DialogShell`, `FileExplorerDialogButton`),
+`lib/widgets/file_explorer_message_dialogs.dart` (`_TerminalButton`), and the callers in
+`main_screen.dart`, `nexus_screen_tabs.dart`, `sessions_screen.dart`.
+
+- The dialog card: 460 px wide, 10 px corners, 1 px border, a header with a 28 px tinted icon box
+  and the title (14 px, semibold, one line), a divider, the body (13 px), a divider, and a footer
+  with the buttons at the right, 10 px apart.
+- The button: 6 px corners, 12.5 px text. Plain is neutral and darkens under the pointer; primary
+  is the accent colour and danger is red, both as a 15 % tint with a 70 % border. The focused
+  button has a 2 px border in the ink colour. A disabled button is at 45 %.
+- The confirm question now uses this card in three places: exit (Ctrl+Q, icon "logout"), Close All
+  tabs (warning triangle) and delete in the Sessions dialog (bin icon). All three are "danger":
+  the confirm button is red and Cancel has the focus, so Enter cancels.
+- Left, Right and Tab move between the two buttons; Enter and Space press the focused one; Escape
+  and a click outside the card answer no.
+
+**Differs because**
+
+- Flutter fades and scales a dialog in; here it appears at once (no animations, spec 7.1).
+- The exit question has no note about running file transfers: there are no transfers yet.
+- A title too long for one line is cut with an ellipsis as in Dart, but where it is cut depends on
+  the text renderer.
+- Flutter moves focus with the arrow keys by geometry; here Left, Right and Tab all step to the
+  other button, which is the same thing with two buttons.
+
+**To check** (side by side with Dart, same theme)
+
+- Ctrl+Q: card size and position, header icon box (red tint), title weight, the red "Exit" button,
+  the focus border on "Cancel".
+- Close All with two tabs open: the warning icon and the message text.
+- Sessions dialog, Delete on a session and on a folder: bin icon, "Delete" / "Delete All".
+- Hover over "Cancel": the background darkens to the divider colour; hover over the red button:
+  no change.
+- A light theme (for example Light 2026): the ink focus border is near black, and the card border
+  is visible against the dimmed window.

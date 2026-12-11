@@ -30,7 +30,7 @@ use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::confirm::confirm;
+use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::dialog::{DraggableDialog, close_modal, open_modal, swallow_mouse_down};
 use crate::widgets::field::{ButtonKind, dialog_button, text_field};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
@@ -387,8 +387,14 @@ impl SessionsDialog {
         let Some(prompt) = prompt else { return };
         let this = cx.entity().downgrade();
         let item = prompt.item.clone();
-        confirm(window, cx, prompt.title, prompt.body, prompt.confirm_label, true, move |window, cx| {
-            let _ = this.update(cx, |d, cx| d.finish_delete(&item, window, cx));
+        let spec = ConfirmSpec::new(prompt.title, prompt.body)
+            .confirm_label(prompt.confirm_label)
+            .danger()
+            .icon(IconName::DeleteOutline);
+        app_confirm(window, cx, spec, move |delete, window, cx| {
+            if delete {
+                let _ = this.update(cx, |d, cx| d.finish_delete(&item, window, cx));
+            }
         });
     }
 

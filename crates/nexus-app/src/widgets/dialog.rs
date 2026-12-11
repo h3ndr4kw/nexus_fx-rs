@@ -73,7 +73,7 @@ pub enum Backdrop {
 }
 
 /// How a modal behaves; the default is Dart's `showDialog`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ModalOptions {
     pub backdrop: Backdrop,
     /// A click on the barrier closes the modal (`barrierDismissible`).
@@ -81,11 +81,14 @@ pub struct ModalOptions {
     /// Focus to give back when the modal closes; `open_modal_with` fills in
     /// the focus at the time it opened.
     pub restore_focus: Option<FocusHandle>,
+    /// Called after Escape or a click on the barrier closed the modal (not
+    /// when the modal closed itself with `close_modal`).
+    pub on_dismiss: Option<CloseCallback>,
 }
 
 impl Default for ModalOptions {
     fn default() -> Self {
-        ModalOptions { backdrop: Backdrop::Dim, dismiss_on_barrier: true, restore_focus: None }
+        ModalOptions { backdrop: Backdrop::Dim, dismiss_on_barrier: true, restore_focus: None, on_dismiss: None }
     }
 }
 
@@ -211,7 +214,7 @@ type Action = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// A dialog with a draggable title bar. Alt+arrows nudge it (Alt+Shift for
 /// bigger steps), Alt+Home and a double click on the title bar recentre it.
-type CloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type CloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct DraggableDialog {
     title: SharedString,
