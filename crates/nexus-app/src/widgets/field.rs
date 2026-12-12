@@ -9,6 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::{Sizable, Size};
 
 use crate::assets::IconName;
 use crate::theme::Theme;
@@ -39,6 +40,7 @@ pub struct TextField {
     text_size: f32,
     suffix: Option<gpui::AnyElement>,
     dialog: bool,
+    compact: bool,
 }
 
 /// Border colour and width of a field in an `AppDialog`
@@ -57,7 +59,16 @@ pub fn dialog_field_border(error: bool, focused: bool, p: &AppPalette) -> (Rgba8
 /// `state` is the input's [`InputState`], built by the caller with its
 /// placeholder and initial value.
 pub fn text_field(state: &Entity<InputState>) -> TextField {
-    TextField { state: state.clone(), error: false, dense: false, padding: None, text_size: 13.0, suffix: None, dialog: false }
+    TextField {
+        state: state.clone(),
+        error: false,
+        dense: false,
+        padding: None,
+        text_size: 13.0,
+        suffix: None,
+        dialog: false,
+        compact: false,
+    }
 }
 
 impl TextField {
@@ -90,6 +101,15 @@ impl TextField {
     /// 12 x 10 px padding that turns accent when focused.
     pub fn dialog_style(mut self) -> Self {
         self.dialog = true;
+        self
+    }
+
+    /// The library's input at its small size: 24 px high with 8 px of its
+    /// own at each side, and its text at `text_size`. Otherwise the input
+    /// is 32 px high with 10 px at each side and draws 14 px text whatever
+    /// `text_size` says.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -131,7 +151,11 @@ impl RenderOnce for TextField {
             .border_color(border.hsla())
             .when(self.dialog, |d| d.bg(p.surface_secondary().hsla()))
             .text_size(px(self.text_size))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.state).appearance(false).bordered(false).focus_bordered(false)))
+            .child(div().flex_1().min_w_0().child({
+                let input = Input::new(&self.state).appearance(false).bordered(false).focus_bordered(false);
+                // The library draws the text at 0.875 of a custom size.
+                if self.compact { input.with_size(Size::Size(px(self.text_size / 0.875))) } else { input }
+            }))
             .children(self.suffix)
     }
 }

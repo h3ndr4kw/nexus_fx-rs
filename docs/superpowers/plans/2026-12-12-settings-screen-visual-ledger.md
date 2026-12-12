@@ -120,8 +120,11 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   has today (decision 3 of the design). In Dart `Courier` is a font like any other.
 - The name is matched to the installed fonts without regard to case (`segoe ui` is Segoe UI).
 - A write the disk refuses is told in a toast and the field goes back to the stored name.
-- The text in the field is 14 px where Dart's is 12 px: the library's input sets its own text
-  size. The same holds for every text field of the Rust app (see the Stage 1b ledger).
+- After Enter the field shows the stored name (`Tahoma` for a typed `  "Tahoma" `). Dart leaves
+  what was typed until the field is left.
+- A font installed while the app runs is used after the name is entered again (or the app is
+  started again): the fonts of the PC are listed when the setting changes.
+- Leaving the Settings page saves the field and takes the focus from it.
 
 **To check**
 
@@ -130,7 +133,10 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 - Type a name that is not installed: nothing changes, and no error is shown (as in Dart).
 - Empty the field and click elsewhere: it shows `Courier` and the interface is back to the
   font it had.
-- The field next to Dart's: height (42 px), the 16 px from the outline to the text, the
-  outline turning to the accent colour while it is typed in.
+- The field next to Dart's: height (42 px), the 12 px text and the 16 px from the outline to
+  it, the outline turning to the accent colour while it is typed in.
+- The other text fields of the app (Properties, Change Credentials, the search boxes) draw
+  14 px text in a 32 px input whatever size they ask for, and do not allow for the 8 px
+  Flutter's compact density takes off a field on Windows: to compare with Dart on screen.
 - With a wide font chosen: the labels of the 140 px column (`Status Bar Font Size:`) may wrap
   into two lines, as they would in Dart.

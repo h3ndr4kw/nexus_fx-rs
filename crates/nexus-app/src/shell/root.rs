@@ -853,9 +853,16 @@ impl Render for Root {
         // it unless it names a font of its own (terminals, the status bar,
         // monospace fields).
         let interface_font = {
-            let setting = self.workspace.settings().lock().unwrap_or_else(|e| e.into_inner()).get().interface_font.clone();
-            InterfaceFont::resolve(&setting, || window.text_system().all_font_names(), cx)
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            InterfaceFont::resolve(&settings.get().interface_font, || window.text_system().all_font_names(), cx)
         };
+        // A page that is not shown is not drawn, and the focus is not left
+        // on what is not drawn: the page would have it back, unasked, the
+        // next time it is shown.
+        if self.nav.page != Page::Settings && self.settings_page.read(cx).holds_focus(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         if let Some(focus) = self.modals.take_focus_request() {
             window.focus(&focus, cx);
         } else if self.sidebar_focus_pending && !self.modals.is_open() {

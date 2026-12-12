@@ -140,4 +140,24 @@ mod tests {
         let font = InterfaceFont::for_setting("Nope", installed);
         assert_eq!((font.setting.as_str(), family(&font), asked.get()), ("Nope", None, 2));
     }
+
+    #[gpui::test]
+    fn the_fonts_are_listed_once_for_a_setting(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        let asked = Cell::new(0);
+        let installed = || {
+            asked.set(asked.get() + 1);
+            vec!["Tahoma".to_string()]
+        };
+        cx.update(|cx| {
+            assert_eq!(InterfaceFont::family(cx), None);
+            for _ in 0..3 {
+                assert_eq!(InterfaceFont::resolve("tahoma", installed, cx).map(|f| f.to_string()), Some("Tahoma".to_string()));
+            }
+            assert_eq!(asked.get(), 1);
+            assert_eq!(InterfaceFont::resolve("Nope", installed, cx), None);
+            assert_eq!(InterfaceFont::resolve("Nope", installed, cx), None);
+            assert_eq!((asked.get(), InterfaceFont::setting(cx)), (2, "Nope".to_string()));
+        });
+    }
 }

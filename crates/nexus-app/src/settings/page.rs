@@ -151,6 +151,12 @@ fn status_bar_font_size_text(s: &Settings) -> String {
     format!("{:.1} pt", s.status_bar_font_size)
 }
 
+/// Whether typed `text` is to be written: not when it is what the file
+/// holds once the write under way has ended.
+fn text_is_new(text: &str, in_flight: Option<&str>, stored: &str) -> bool {
+    text != in_flight.unwrap_or(stored)
+}
+
 /// A dropdown whose pick goes to `pick` on the page.
 fn dropdown<T: Clone + PartialEq + 'static>(
     items: &[T],
@@ -337,13 +343,12 @@ impl SettingsPage {
     /// stored. Nothing is written when it is the stored one already.
     fn commit_interface_font(&mut self, cx: &mut Context<Self>) {
         let name = clean_interface_font(self.interface_font.read(cx).value().as_ref());
-        if self.font_in_flight.as_deref() == Some(name.as_str()) {
-            return;
-        }
-        if name == self.stored.interface_font {
-            // The field may hold another spelling of it.
-            self.fields_stale = true;
-            cx.notify();
+        if !text_is_new(&name, self.font_in_flight.as_deref(), &self.stored.interface_font) {
+            if self.font_in_flight.is_none() {
+                // The field may hold another spelling of it.
+                self.fields_stale = true;
+                cx.notify();
+            }
             return;
         }
         self.font_in_flight = Some(name.clone());
@@ -351,7 +356,22 @@ impl SettingsPage {
         {
             self.font_saves += 1;
         }
-        self.save_then(move |s| s.interface_font = name.clone(), |page, _, _| page.font_in_flight = None, cx);
+        let written = name.clone();
+        self.save_then(
+            move |s| s.interface_font = name.clone(),
+            move |page, _, _| {
+                // A later name may be under way by now.
+                if page.font_in_flight.as_deref() == Some(written.as_str()) {
+                    page.font_in_flight = None;
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The page or one of its text fields has the focus.
+    pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.interface_font.read(cx).focus_handle(cx).is_focused(window)
     }
 
     /// `setAppTheme`. The root owns the theme of the window; it takes the
@@ -624,12 +644,12 @@ impl Render for SettingsPage {
             // Dart's field is 42 px high: an 18 px line and the theme's
             // 16 px `contentPadding` each way, less the 8 px Flutter's
             // compact density takes off a field on Windows. Its text starts
-            // 16 px in. The library's input is 32 px high and pads 10 px
-            // itself, and the 1.5 px outline is drawn over the padding.
+            // 16 px in. The library's compact input is 24 px high and pads
+            // 8 px itself, and the 1.5 px outline is drawn over the padding.
             .child(control_row(
                 "Interface Font:",
                 "settings_interface_font",
-                text_field(&self.interface_font).padding(4.5, 3.5).text_size(12.0),
+                text_field(&self.interface_font).compact().padding(6.5, 7.5).text_size(12.0),
                 p,
             ))
             .child(space(8.0))
@@ -1530,5 +1550,75 @@ mod tests {
         assert_eq!(interface_font(cx), ("Courier".to_string(), None));
         // Enter and the loss of the focus it brings are one save, not two.
         assert_eq!(page.read_with(cx, |p, _| p.font_saves), 1);
+    }
+
+    // Enter three times faster than the disk: every name is written, in
+    // the order typed, and the last one typed is the one kept.
+    #[gpui::test]
+    fn a_name_typed_while_others_are_written_is_the_one_kept(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        page.update_in(cx, |p, window, cx| {
+            for name in ["Tahoma", "Verdana", "Tahoma"] {
+                p.interface_font.update(cx, |field, cx| field.set_value(name, window, cx));
+                p.commit_interface_font(cx);
+                // The same name again while it is under way is no save.
+                p.commit_interface_font(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).interface_font, "Tahoma");
+        assert_eq!(page.read_with(cx, |p, _| (p.font_saves, p.font_in_flight.clone())), (3, None));
+        // With nothing under way, the stored name is no save.
+        page.update(cx, |p, cx| p.commit_interface_font(cx));
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |p, _| p.font_saves), 3);
+    }
+
+    #[gpui::test]
+    fn opening_the_palette_saves_the_field(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_font("Tahoma", cx);
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert_eq!(stored(&root, cx).interface_font, "Tahoma");
+        assert!(!font_field_focused(&page, cx));
+    }
+
+    #[gpui::test]
+    fn hiding_the_page_saves_the_field_and_gives_the_focus_up(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_font("  Tahoma ", cx);
+        assert!(font_field_focused(&page, cx));
+        // Settings off: back to the page before it.
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).interface_font, "Tahoma");
+        // The focus is not left on a field that is not drawn.
+        assert!(!font_field_focused(&page, cx));
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        assert!(!font_field_focused(&page, cx));
+        assert_eq!(font_field(&page, cx), "Tahoma");
+        // The same from the page's own focus (after Enter).
+        type_font("Verdana", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| page.read(cx).holds_focus(window, cx)));
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| page.read(cx).holds_focus(window, cx)));
+    }
+
+    #[test]
+    fn a_text_is_new_against_what_the_file_will_hold() {
+        // Nothing under way: the stored text is not new.
+        assert!(!text_is_new("Tahoma", None, "Tahoma"));
+        assert!(text_is_new("Verdana", None, "Tahoma"));
+        // Enter and the loss of the focus it brings: one save.
+        assert!(!text_is_new("Verdana", Some("Verdana"), "Tahoma"));
+        // The stored text typed again while another is under way is new:
+        // the other would be the last one written.
+        assert!(text_is_new("Tahoma", Some("Verdana"), "Tahoma"));
     }
 }
