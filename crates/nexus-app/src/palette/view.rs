@@ -202,7 +202,7 @@ impl CommandPalette {
 }
 
 /// `PaletteBadge`: an outlined 10 px caption.
-fn badge(text: &'static str, colour: Rgba8) -> impl IntoElement {
+pub(crate) fn badge(text: &'static str, colour: Rgba8) -> impl IntoElement {
     div()
         .px(px(7.0))
         .py(px(3.0))

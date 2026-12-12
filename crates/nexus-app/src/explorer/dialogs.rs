@@ -1,0 +1,753 @@
+//! The File Explorer's dialogs for browsing: the typed path, credentials,
+//! a custom SSH node, the appearance settings and the shortcut help
+//! (`file_explorer_message_dialogs.dart`, `file_explorer_node_picker_dialog.dart`,
+//! `file_explorer_settings_dialog.dart`, `file_explorer_help_dialog.dart`).
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px, svg,
+};
+use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::{Density, ExplorerFont, IconTheme, StatusBarStyle, validate_typed_path};
+
+use crate::assets::IconName;
+use crate::explorer::model::Prefs;
+use crate::explorer::page::ExplorerPage;
+use crate::explorer::view::{MONO, name_font};
+use crate::shell::title_bar::dart_tooltip;
+use crate::theme::Theme;
+use crate::theme::palette::{AppPalette, Rgba8};
+use crate::widgets::app_dialog::{AppDialogSpec, DIALOG_WIDTH, app_button, dialog_layer, dialog_shell};
+use crate::widgets::dialog::{close_modal_view, open_modal};
+use crate::widgets::field::text_field;
+
+/// The width of the credential and custom SSH forms.
+const FORM_WIDTH: f32 = 420.0;
+
+fn form(children: Vec<AnyElement>) -> Div {
+    div().pt(px(16.0)).px(px(20.0)).pb(px(18.0)).flex().flex_col().children(children)
+}
+
+fn error_line(text: &'static str, p: &AppPalette) -> AnyElement {
+    div()
+        .debug_selector(|| "fe-dialog-error".to_string())
+        .mt(px(6.0))
+        .text_size(px(11.0))
+        .text_color(p.error.hsla())
+        .child(text)
+        .into_any_element()
+}
+
+fn gap(height: f32) -> AnyElement {
+    div().h(px(height)).flex_shrink_0().into_any_element()
+}
+
+/// The eye at the end of a password field.
+fn eye(obscured: bool, p: &AppPalette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    div()
+        .id("fe-password-visibility")
+        .ml(px(8.0))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .tooltip(dart_tooltip(if obscured { "Show password" } else { "Hide password" }))
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .child(
+            svg()
+                .path(if obscured { IconName::VisibilityOff } else { IconName::Visibility }.path())
+                .size(px(16.0))
+                .text_color(p.text.hsla()),
+        )
+        .into_any_element()
+}
+
+// ---- the typed path ----
+
+/// `FileExplorerPromptDialog` as `CHANGE DIRECTORY`.
+type OnPath = Rc<dyn Fn(String, &mut Window, &mut App)>;
+type OnCredentials = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+type OnCustomSsh = Rc<dyn Fn(String, u16, String, String, &mut Window, &mut App)>;
+
+pub struct PathDialog {
+    input: Entity<InputState>,
+    local: bool,
+    error: Option<&'static str>,
+    on_ok: OnPath,
+    _changes: Subscription,
+}
+
+impl PathDialog {
+    pub fn open(window: &mut Window, cx: &mut App, path: String, local: bool, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(path));
+        let focus = input.read(cx).focus_handle(cx);
+        let view = cx.new(|cx| {
+            let changes = cx.subscribe_in(&input, window, |this: &mut PathDialog, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if this.error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                _ => {}
+            });
+            PathDialog { input, local, error: None, on_ok: Rc::new(on_ok), _changes: changes }
+        });
+        open_modal(window, cx, view, focus);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.input.read(cx).value().trim().to_string();
+        let error = if value.is_empty() {
+            Some("This field cannot be empty.")
+        } else {
+            validate_typed_path(&value, self.local, true).err()
+        };
+        self.error = error;
+        if error.is_some() {
+            cx.notify();
+            return;
+        }
+        let view: AnyView = cx.entity().into();
+        close_modal_view(window, cx, &view);
+        (self.on_ok)(value, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_path(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<&'static str> {
+        self.submit(window, cx);
+        self.error
+    }
+}
+
+impl Render for PathDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let mut rows = vec![
+            div().text_size(px(12.0)).text_color(p.text.hsla()).child("Enter absolute path:").into_any_element(),
+            gap(8.0),
+            text_field(&self.input).dialog_style().error(self.error.is_some()).padding(12.0, 10.0).text_size(13.0).into_any_element(),
+        ];
+        if let Some(error) = self.error {
+            rows.push(error_line(error, p));
+        }
+        let view: AnyView = cx.entity().into();
+        let cancel = app_button("fe-path-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
+        let this = cx.entity();
+        let ok = app_button("fe-path-ok", "OK", move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
+        let header = AppDialogSpec { title: "CHANGE DIRECTORY".into(), icon: IconName::EditOutlined, danger: false, width: DIALOG_WIDTH };
+        dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
+    }
+}
+
+// ---- credentials ----
+
+/// A username and a password for a node. Nothing is saved: the caller
+/// gets them.
+pub struct CredentialsDialog {
+    title: SharedString,
+    action: &'static str,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    obscured: bool,
+    on_ok: OnCredentials,
+    _changes: Vec<Subscription>,
+}
+
+impl CredentialsDialog {
+    pub fn open(
+        window: &mut Window,
+        cx: &mut App,
+        title: String,
+        action: &'static str,
+        username: String,
+        password: String,
+        on_ok: impl Fn(String, String, &mut Window, &mut App) + 'static,
+    ) {
+        let username = cx.new(|cx| InputState::new(window, cx).default_value(username).placeholder("Username"));
+        // As Dart: the field starts with the password in use, hidden.
+        let password = cx.new(|cx| InputState::new(window, cx).default_value(password).placeholder("Password").masked(true));
+        let focus = password.read(cx).focus_handle(cx);
+        let view = cx.new(|cx| {
+            let enter = |this: &mut CredentialsDialog, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<CredentialsDialog>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit(window, cx);
+                }
+            };
+            let changes = vec![cx.subscribe_in(&username, window, enter), cx.subscribe_in(&password, window, enter)];
+            CredentialsDialog { title: title.into(), action, username, password, obscured: true, on_ok: Rc::new(on_ok), _changes: changes }
+        });
+        open_modal(window, cx, view, focus);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let username = self.username.read(cx).value().trim().to_string();
+        let password = self.password.read(cx).value().to_string();
+        let view: AnyView = cx.entity().into();
+        close_modal_view(window, cx, &view);
+        (self.on_ok)(username, password, window, cx);
+    }
+
+    fn toggle_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.obscured = !self.obscured;
+        let masked = self.obscured;
+        self.password.update(cx, |s, cx| s.set_masked(masked, window, cx));
+        cx.notify();
+    }
+
+    /// The user and the password in the fields.
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> (String, String) {
+        (self.username.read(cx).value().to_string(), self.password.read(cx).value().to_string())
+    }
+}
+
+impl Render for CredentialsDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let this = cx.entity().downgrade();
+        let toggle = eye(self.obscured, p, move |window, cx| {
+            let _ = this.update(cx, |d, cx| d.toggle_password(window, cx));
+        });
+        let rows = vec![
+            text_field(&self.username).dialog_style().padding(12.0, 10.0).text_size(13.0).into_any_element(),
+            gap(12.0),
+            text_field(&self.password).dialog_style().padding(12.0, 10.0).text_size(13.0).suffix(toggle).into_any_element(),
+        ];
+        let view: AnyView = cx.entity().into();
+        let cancel = app_button("fe-cred-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
+        let this = cx.entity();
+        let ok = app_button("fe-cred-ok", self.action, move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
+        let header = AppDialogSpec { title: self.title.clone(), icon: IconName::Key, danger: false, width: FORM_WIDTH };
+        dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
+    }
+}
+
+// ---- a custom SSH node ----
+
+/// The port typed, or 22 for anything that is not one.
+pub fn typed_port(text: &str) -> u16 {
+    text.trim().parse::<u16>().ok().filter(|port| *port > 0).unwrap_or(22)
+}
+
+/// `CONNECT CUSTOM SSH`: a host that is no saved session.
+pub struct CustomSshDialog {
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    obscured: bool,
+    error: Option<&'static str>,
+    on_ok: OnCustomSsh,
+    _changes: Vec<Subscription>,
+}
+
+impl CustomSshDialog {
+    pub fn open(window: &mut Window, cx: &mut App, on_ok: impl Fn(String, u16, String, String, &mut Window, &mut App) + 'static) {
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder("Host/IP"));
+        let port = cx.new(|cx| InputState::new(window, cx).default_value("22").placeholder("Port"));
+        let username = cx.new(|cx| InputState::new(window, cx).default_value("root").placeholder("Username"));
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let focus = host.read(cx).focus_handle(cx);
+        let view = cx.new(|cx| {
+            let on_event = |this: &mut CustomSshDialog, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<CustomSshDialog>| match event {
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                InputEvent::Change if this.error.take().is_some() => cx.notify(),
+                _ => {}
+            };
+            let changes = [&host, &port, &username, &password].map(|input| cx.subscribe_in(input, window, on_event)).into();
+            CustomSshDialog { host, port, username, password, obscured: true, error: None, on_ok: Rc::new(on_ok), _changes: changes }
+        });
+        open_modal(window, cx, view, focus);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.read(cx).value().trim().to_string();
+        if host.is_empty() {
+            self.error = Some("Enter a host or IP address.");
+            cx.notify();
+            return;
+        }
+        let port = typed_port(&self.port.read(cx).value());
+        let username = self.username.read(cx).value().trim().to_string();
+        let password = self.password.read(cx).value().to_string();
+        let view: AnyView = cx.entity().into();
+        close_modal_view(window, cx, &view);
+        (self.on_ok)(host, port, username, password, window, cx);
+    }
+
+    fn toggle_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.obscured = !self.obscured;
+        let masked = self.obscured;
+        self.password.update(cx, |s, cx| s.set_masked(masked, window, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<&'static str> {
+        self.submit(window, cx);
+        self.error
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_host(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.host.update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+}
+
+impl Render for CustomSshDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let field = |state: &Entity<InputState>| text_field(state).dialog_style().padding(12.0, 10.0).text_size(13.0);
+        let this = cx.entity().downgrade();
+        let toggle = eye(self.obscured, p, move |window, cx| {
+            let _ = this.update(cx, |d, cx| d.toggle_password(window, cx));
+        });
+        let mut rows = vec![
+            div()
+                .flex()
+                .flex_row()
+                .child(div().flex_1().min_w_0().child(field(&self.host).error(self.error.is_some())))
+                .child(div().ml(px(10.0)).w(px(90.0)).flex_shrink_0().child(field(&self.port)))
+                .into_any_element(),
+        ];
+        if let Some(error) = self.error {
+            rows.push(error_line(error, p));
+        }
+        rows.extend([
+            gap(12.0),
+            field(&self.username).into_any_element(),
+            gap(12.0),
+            field(&self.password).suffix(toggle).into_any_element(),
+        ]);
+        let view: AnyView = cx.entity().into();
+        let cancel = app_button("fe-custom-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
+        let this = cx.entity();
+        let ok = app_button("fe-custom-ok", "Connect", move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
+        let header = AppDialogSpec { title: "CONNECT CUSTOM SSH".into(), icon: IconName::AddLink, danger: false, width: FORM_WIDTH };
+        dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
+    }
+}
+
+// ---- appearance ----
+
+/// `Compact`, with its sizes below: `22px · font 11.5 · icon 14px`.
+pub fn density_label(density: Density) -> (&'static str, String) {
+    let name = match density {
+        Density::Compact => "Compact",
+        Density::Standard => "Standard",
+        Density::Large => "Large",
+    };
+    // Dart prints a double: 13.0, 15.0, 11.5.
+    let font = density.font_size();
+    let font = if font.fract() == 0.0 { format!("{font:.1}") } else { format!("{font}") };
+    (name, format!("{}px · font {font} · icon {}px", density.row_height() as i64, density.icon_size() as i64))
+}
+
+/// `FileExplorerSettingsDialog`: every choice is saved as it is made.
+pub struct AppearanceDialog {
+    page: Entity<ExplorerPage>,
+    focus: FocusHandle,
+    _page_changes: Subscription,
+}
+
+impl AppearanceDialog {
+    pub fn open(window: &mut Window, cx: &mut App, page: Entity<ExplorerPage>) {
+        let focus = cx.focus_handle();
+        let view = cx.new(|cx| AppearanceDialog {
+            _page_changes: cx.observe(&page, |_, _, cx| cx.notify()),
+            page,
+            focus: focus.clone(),
+        });
+        open_modal(window, cx, view, focus);
+    }
+
+    fn set(&self, change: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
+        self.page.update(cx, |page, cx| {
+            let mut prefs = page.prefs();
+            change(&mut prefs);
+            page.set_prefs(prefs, cx);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tile(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        note: String,
+        on: bool,
+        p: &'static AppPalette,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Prefs) + 'static,
+    ) -> AnyElement {
+        let selected = p.primary.with_alpha(if p.is_light { 0.10 } else { 0.16 });
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_1()
+            .min_w_0()
+            .mx(px(3.0))
+            .px(px(10.0))
+            .py(px(9.0))
+            .flex()
+            .flex_col()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if on { p.primary } else { p.input_outline() }.hsla())
+            .bg(if on { selected } else { p.surface_secondary() }.hsla())
+            .when(!on, |d| d.hover(|s| s.bg(p.border_subtle().hsla())))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set(&change, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        svg()
+                            .path(if on { IconName::RadioButtonChecked } else { IconName::RadioButtonUnchecked }.path())
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .text_color(if on { p.primary } else { p.text }.hsla()),
+                    )
+                    .child(
+                        div()
+                            .ml(px(6.0))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(p.primary_text().hsla())
+                            .child(label),
+                    ),
+            )
+            .child(div().mt(px(3.0)).text_size(px(10.5)).text_color(if on { p.primary } else { p.muted() }.hsla()).child(note))
+            .into_any_element()
+    }
+
+    fn preview(&self, prefs: Prefs, p: &'static AppPalette) -> AnyElement {
+        let density = prefs.density;
+        let family = name_font(prefs.font);
+        let text = |s: &'static str, color: Rgba8| {
+            div().when_some(family, |d, f| d.font_family(f)).text_size(px(density.font_size())).text_color(color.hsla()).child(s)
+        };
+        let mark = |s: &'static str, color: Rgba8, bold: bool| {
+            div()
+                .w(px(20.0))
+                .flex_shrink_0()
+                .font_family(MONO)
+                .text_size(px(11.0))
+                .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                .text_color(color.hsla())
+                .child(s)
+        };
+        let glyph = |name: IconName, color: Rgba8| {
+            svg().path(name.path()).size(px(density.icon_size())).flex_shrink_0().mr(px(6.0)).text_color(color.hsla())
+        };
+        let row = || div().h(px(density.row_height())).px(px(4.0)).flex().flex_row().items_center();
+        let smart = prefs.icons == IconTheme::Smart;
+        div()
+            .debug_selector(|| "fe-appearance-preview".to_string())
+            .px(px(8.0))
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(p.border_subtle().hsla())
+            .bg(if p.is_light { p.surface_secondary() } else { p.background }.hsla())
+            .child(
+                row()
+                    .child(mark("[ ]", p.text, false))
+                    .child(glyph(IconName::FolderRounded, p.warning))
+                    .child(text("my_project_folder", p.primary_text()).flex_1().min_w_0())
+                    .child(text("-", p.text))
+                    .child(text("Oct 21 00:04", p.text).ml(px(20.0))),
+            )
+            .child(
+                row()
+                    .bg(p.primary.with_alpha(if p.is_light { 0.10 } else { 0.16 }).hsla())
+                    .child(mark("[*]", p.success, true))
+                    .child(glyph(
+                        if smart { IconName::Tune } else { IconName::InsertDriveFileOutlined },
+                        if smart { p.warning } else { p.primary_text() },
+                    ))
+                    .child(text("server_config.yaml", p.primary_text()).font_weight(FontWeight::BOLD).flex_1().min_w_0())
+                    .child(text("4.2 KB", p.text))
+                    .child(text("Oct 21 00:04", p.text).ml(px(20.0))),
+            )
+            .into_any_element()
+    }
+}
+
+fn section(title: &'static str, glyph: IconName, p: &AppPalette) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(svg().path(glyph.path()).size(px(14.0)).flex_shrink_0().text_color(p.muted().hsla()))
+        .child(div().ml(px(6.0)).text_size(px(10.5)).font_weight(FontWeight::BOLD).text_color(p.muted().hsla()).child(title))
+        .into_any_element()
+}
+
+fn tiles(children: Vec<AnyElement>) -> AnyElement {
+    div().flex().flex_row().children(children).into_any_element()
+}
+
+impl Render for AppearanceDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let prefs = self.page.read(cx).prefs();
+        let density = [Density::Compact, Density::Standard, Density::Large]
+            .into_iter()
+            .map(|d| {
+                let (label, note) = density_label(d);
+                let id = match d {
+                    Density::Compact => "fe-density-compact",
+                    Density::Standard => "fe-density-standard",
+                    Density::Large => "fe-density-large",
+                };
+                self.tile(id, label, note, prefs.density == d, p, cx, move |prefs| prefs.density = d)
+            })
+            .collect();
+        let font = vec![
+            self.tile(
+                "fe-font-monospace",
+                "Monospace (Terminal)",
+                "Fixed-width terminal style".into(),
+                prefs.font == ExplorerFont::Monospace,
+                p,
+                cx,
+                |prefs| prefs.font = ExplorerFont::Monospace,
+            ),
+            self.tile(
+                "fe-font-sans",
+                "Sans-Serif (Modern)",
+                "Modern clean system font".into(),
+                prefs.font == ExplorerFont::SansSerif,
+                p,
+                cx,
+                |prefs| prefs.font = ExplorerFont::SansSerif,
+            ),
+        ];
+        let icons = vec![
+            self.tile(
+                "fe-icons-smart",
+                "Smart Extension Icons",
+                "Color-coded by extension".into(),
+                prefs.icons == IconTheme::Smart,
+                p,
+                cx,
+                |prefs| prefs.icons = IconTheme::Smart,
+            ),
+            self.tile(
+                "fe-icons-classic",
+                "Classic Folder & File",
+                "Uniform folder & file icons".into(),
+                prefs.icons == IconTheme::Classic,
+                p,
+                cx,
+                |prefs| prefs.icons = IconTheme::Classic,
+            ),
+        ];
+        let status = vec![
+            self.tile(
+                "fe-status-detailed",
+                "Detailed",
+                "Pane summary and F1 help hint".into(),
+                prefs.status == StatusBarStyle::Detailed,
+                p,
+                cx,
+                |prefs| prefs.status = StatusBarStyle::Detailed,
+            ),
+            self.tile(
+                "fe-status-minimal",
+                "Minimal",
+                "Status dot and \"Ready\" only".into(),
+                prefs.status == StatusBarStyle::Minimal,
+                p,
+                cx,
+                |prefs| prefs.status = StatusBarStyle::Minimal,
+            ),
+        ];
+        let body = div().pt(px(14.0)).px(px(20.0)).pb(px(16.0)).flex().flex_col().children(vec![
+            section("DENSITY & SIZE", IconName::FormatSizeRounded, p),
+            gap(8.0),
+            tiles(density),
+            gap(16.0),
+            section("FONT FAMILY", IconName::FontDownloadOutlined, p),
+            gap(8.0),
+            tiles(font),
+            gap(16.0),
+            section("ICON THEME", IconName::PaletteOutlined, p),
+            gap(8.0),
+            tiles(icons),
+            gap(16.0),
+            section("STATUS BAR", IconName::InfoOutline, p),
+            gap(8.0),
+            tiles(status),
+            gap(16.0),
+            section("LIVE PREVIEW", IconName::RemoveRedEyeOutlined, p),
+            gap(8.0),
+            self.preview(prefs, p),
+        ]);
+        let view: AnyView = cx.entity().into();
+        let close_view = view.clone();
+        let close = app_button("fe-appearance-close", "Close", move |window, cx| close_modal_view(window, cx, &close_view)).primary();
+        let leading = div()
+            .text_size(px(11.0))
+            .text_color(p.muted().hsla())
+            .child("Ctrl +/- to zoom  ·  Changes are saved automatically")
+            .into_any_element();
+        let header = AppDialogSpec {
+            title: "EXPLORER APPEARANCE & FONT SETTINGS".into(),
+            icon: IconName::Tune,
+            danger: false,
+            width: 600.0,
+        };
+        dialog_layer(
+            dialog_shell(header, body, vec![close.into_any_element()], Some(leading), cx)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                    let m = e.keystroke.modifiers;
+                    let key = e.keystroke.key.as_str();
+                    if key == "q" && !m.modified() {
+                        cx.stop_propagation();
+                        close_modal_view(window, cx, &view);
+                    } else if m.control && !m.alt && matches!(key, "=" | "+" | "-") {
+                        // The footer says so: the density, one step.
+                        cx.stop_propagation();
+                        this.page.update(cx, |page, cx| page.zoom(key != "-", cx));
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+}
+
+// ---- help ----
+
+/// The shortcuts that work, with Dart's words, in its two columns.
+pub const HELP_LEFT: [(&str, &str); 7] = [
+    ("Tab", "Switch Pane"),
+    ("Ctrl+h/l", "Focus Left/Right"),
+    ("Ctrl+t", "New Tab"),
+    ("Ctrl+w", "Close Tab"),
+    ("Ctrl+Tab", "Next Tab"),
+    ("j/k", "Move Down/Up"),
+    ("Space", "Select/Unselect"),
+];
+pub const HELP_RIGHT: [(&str, &str); 6] = [
+    ("Ctrl+d", "Dual Pane"),
+    ("Ctrl+Shift+S", "Appearance/Font"),
+    ("Ctrl +/-", "Zoom In / Out"),
+    ("/", "Filter List"),
+    ("Ctrl+Space", "Browse Dest/Target"),
+    ("q", "Exit Explorer (Esc only clears selection)"),
+];
+
+/// `FileExplorerHelpDialog`.
+pub struct HelpDialog {
+    focus: FocusHandle,
+}
+
+impl HelpDialog {
+    pub fn open(window: &mut Window, cx: &mut App) {
+        let focus = cx.focus_handle();
+        let view = cx.new(|_| HelpDialog { focus: focus.clone() });
+        open_modal(window, cx, view, focus);
+    }
+}
+
+impl Render for HelpDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().palette();
+        let row = |(key, what): (&'static str, &'static str)| {
+            div()
+                .py(px(4.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(
+                    div().w(px(110.0)).flex_shrink_0().flex().child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(p.input_outline().hsla())
+                            .bg(p.surface_secondary().hsla())
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(key),
+                    ),
+                )
+                .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(p.primary_text().hsla()).child(what))
+        };
+        let body = div()
+            .pt(px(14.0))
+            .px(px(20.0))
+            .pb(px(14.0))
+            .flex()
+            .flex_row()
+            .items_start()
+            .child(div().flex_1().min_w_0().flex().flex_col().children(HELP_LEFT.map(row)))
+            .child(div().w(px(20.0)).flex_shrink_0())
+            .child(div().flex_1().min_w_0().flex().flex_col().children(HELP_RIGHT.map(row)));
+        let leading =
+            div().text_size(px(11.0)).text_color(p.muted().hsla()).child("Press Enter or Esc to close").into_any_element();
+        let header = AppDialogSpec { title: "Keyboard Shortcuts".into(), icon: IconName::KeyboardOutlined, danger: false, width: 620.0 };
+        let view: AnyView = cx.entity().into();
+        dialog_layer(
+            dialog_shell(header, body, Vec::new(), Some(leading), cx).track_focus(&self.focus).on_key_down(cx.listener(
+                move |_, e: &KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space" | "q") && !e.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                        close_modal_view(window, cx, &view);
+                    }
+                },
+            )),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_that_is_none_is_22() {
+        assert_eq!(typed_port("2222"), 2222);
+        assert_eq!(typed_port(" 22 "), 22);
+        assert_eq!(typed_port(""), 22);
+        assert_eq!(typed_port("ssh"), 22);
+        assert_eq!(typed_port("0"), 22);
+        assert_eq!(typed_port("70000"), 22);
+    }
+
+    #[test]
+    fn a_density_names_its_sizes_as_dart_prints_them() {
+        assert_eq!(density_label(Density::Compact), ("Compact", "22px · font 11.5 · icon 14px".to_string()));
+        assert_eq!(density_label(Density::Standard), ("Standard", "28px · font 13.0 · icon 18px".to_string()));
+        assert_eq!(density_label(Density::Large), ("Large", "34px · font 15.0 · icon 22px".to_string()));
+    }
+
+    #[test]
+    fn the_help_lists_only_what_works() {
+        let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
+        for later in ["c", "Ctrl+c", "d/Del", "r", "Ctrl+j", "=", "m", "Ctrl+v", "n/N", "o/v", "z", "x"] {
+            assert!(!keys.contains(&later), "{later} is not built yet");
+        }
+        assert_eq!(keys.len(), 13);
+    }
+}

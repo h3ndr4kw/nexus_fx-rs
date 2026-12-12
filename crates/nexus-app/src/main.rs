@@ -1,6 +1,7 @@
 //! NexusFX desktop app: the gpui shell on `nexus-core` (Stage 1B).
 
 mod assets;
+mod explorer;
 mod host_key;
 mod nexus;
 mod palette;
