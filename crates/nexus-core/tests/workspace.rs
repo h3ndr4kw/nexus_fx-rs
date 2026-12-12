@@ -468,6 +468,29 @@ async fn a_tab_keeps_its_target_when_the_profile_is_edited_or_deleted() {
     assert_eq!(ws.session_target(id), Some(opened), "a deleted profile leaves the tab its target");
 }
 
+/// Dart's tab connects again with what its connection was made with: a tab
+/// restarts though its profile is gone (deleted, or another sessions
+/// folder was opened).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tab_restarts_though_its_profile_is_gone() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "gone", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    ws.sessions().lock().unwrap().delete_session(&profile.id).unwrap();
+    assert_eq!(ws.started_host(id).as_deref(), Some("127.0.0.1"));
+    srv.close_channel().await;
+    until(&mut rx, is_stopped).await;
+
+    ws.restart_session(id).unwrap();
+    until(&mut rx, is_connected).await;
+    wait_text(&ws, id, "[SYS] Restarting session to 127.0.0.1...").await;
+    ws.send_bytes(&[id], b"after-restart");
+    wait_text(&ws, id, "after-restart").await;
+}
+
 /// Dart's `_currentHost` stays on the fallback host after the session ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fallback_host_stays_the_target_after_the_session_ends() {

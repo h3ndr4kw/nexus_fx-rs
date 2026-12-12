@@ -203,7 +203,9 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 - The section **Logs** sits between Local Terminal and Startup & Sessions.
 - Two rows, `Logs folder` and `Sessions folder`, each 64 px high across the page: the title
   (12 px) over the folder in use (11 px, muted, cut with an ellipsis), ending in `  (default)`
-  while the setting is empty. At the right `Choose Folder…` (outlined, folder icon), and
+  while the setting is empty. The two lines are not in the middle of the row: as in a
+  `ListTile`, the title's baseline is 32 px and the folder's 48 px under the row's top (with
+  Segoe UI the lines begin about 18 and 36 px down), worked out from the interface font. At the right `Choose Folder…` (outlined, folder icon), and
   before it `Use Default` while a folder is set, 8 px between them.
 - Under the rows, 11 px muted: `Session logs (nexus/<date>/). Logs already written stay where
   they are.`
@@ -228,14 +230,17 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 - `Move sessions to files?` is not asked after a folder change, as in Dart; with sessions
   still in the old single file, that file stays the one in use until the next start.
 - The folder icon is `folder_open`, as on `Browse…`.
+- The two lines have no letter spacing (Material's have 0.5 and 0.25 px).
 
 **To check**
 
-- The two rows next to Dart's: the height of the tiles (64 px), the two lines in the middle,
-  the long path cut with `…` before the buttons, the 12 px before `Use Default`.
+- The two rows next to Dart's: the height of the tiles (64 px), how far down the two lines
+  sit (also with another Interface Font), the long path cut with `…` before the buttons, the 12 px before `Use Default`.
 - `Choose Folder…` on the Sessions folder with the Dart app's folder
   (`Documents\NexusFX\Sessions`): the Sessions dialog lists Dart's sessions; `Use Default`
   brings the Rust app's own back. (That shares the folder with the Dart app: both then write
   it.)
 - A logs folder of your own: open a session with logging on, the log is under
   `<folder>\nexus\<date>\`.
+- With a tab open, choose another Sessions folder, end the tab's session (`exit`) and press
+  Restart: the tab connects again though its session is not in the new folder.

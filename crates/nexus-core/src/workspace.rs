@@ -147,6 +147,11 @@ struct Session {
     profile_id: String,
     label: String,
     is_local: bool,
+    /// The route the session was last started with. A restart falls back
+    /// to it when the profile is gone (deleted, or another sessions folder
+    /// was opened): Dart's tab connects again with what its connection
+    /// was made with.
+    started_with: Mutex<ResolvedRoute>,
     /// Where the current connection goes (`session_target`).
     target: Mutex<TargetState>,
     terminal: TerminalHandle,
@@ -514,6 +519,7 @@ impl Workspace {
             profile_id: profile.id.clone(),
             label: profile.name.clone(),
             is_local: profile.is_local(),
+            started_with: Mutex::new(route.clone()),
             target: Mutex::new(TargetState::new(profile.is_local(), &route)),
             terminal: terminal.clone(),
             connection: Arc::new(Mutex::new(None)),
@@ -552,14 +558,14 @@ impl Workspace {
     pub fn restart_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
         let inner = &self.inner;
         let session = inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
-        let (host, route) = {
+        // The profile as it is now, while there is one and its route can
+        // be made; else what the session was last started with.
+        let fresh = {
             let sessions = lock(&inner.sessions);
-            let profile = sessions
-                .session(&session.profile_id)
-                .cloned()
-                .ok_or_else(|| WorkspaceError::UnknownProfile(session.profile_id.clone()))?;
-            (profile.host.clone(), sessions.resolve_route(&profile)?)
+            sessions.session(&session.profile_id).and_then(|profile| sessions.resolve_route(profile).ok())
         };
+        let route = fresh.unwrap_or_else(|| lock(&session.started_with).clone());
+        let host = route.target.host.clone();
         let local_shell = lock(&inner.settings).get().local_shell.clone();
         let size = session.terminal.size();
         // Check and set under one lock: of two racing restarts only one sees
@@ -571,6 +577,7 @@ impl Workspace {
             }
             *status = ConnectionStatus::Connecting;
         }
+        *lock(&session.started_with) = route.clone();
         {
             let mut target = lock(&session.target);
             let mut next = TargetState::new(session.is_local, &route);
@@ -861,6 +868,12 @@ impl Workspace {
     }
 
     /// The session's tab label (the profile's name when it was opened).
+    /// The host of the profile the session was last started with: what
+    /// its tab goes by when the profile is gone.
+    pub fn started_host(&self, id: SessionId) -> Option<String> {
+        self.inner.session(id).map(|s| lock(&s.started_with).target.host.clone())
+    }
+
     pub fn session_label(&self, id: SessionId) -> Option<String> {
         self.inner.session(id).map(|s| s.label.clone())
     }

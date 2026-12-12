@@ -1019,14 +1019,19 @@ fn toast(text: SharedString, kind: ToastKind, secs: u64, window: &mut Window, cx
     }
 }
 
-/// The host of the tab's profile (empty when it is gone).
+/// The host of the tab's profile; when the profile is gone (deleted, or
+/// another sessions folder was opened), of the one the session was started
+/// with.
 fn session_host(workspace: &Workspace, id: SessionId) -> String {
     let Some(info) = workspace.open_sessions().into_iter().find(|s| s.id == id) else {
         return String::new();
     };
-    let sessions = workspace.sessions();
-    let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    sessions.session(&info.profile_id).map(|p| p.host.clone()).unwrap_or_default()
+    let now = {
+        let sessions = workspace.sessions();
+        let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.session(&info.profile_id).map(|p| p.host.clone())
+    };
+    now.or_else(|| workspace.started_host(id)).unwrap_or_default()
 }
 
 fn read_font_settings(workspace: &Workspace) -> FontSettings {

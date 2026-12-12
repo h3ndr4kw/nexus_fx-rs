@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
-    Window, div, prelude::FluentBuilder, px, svg,
+    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TextRun,
+    WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
 use nexus_core::settings::{
@@ -22,8 +22,8 @@ use nexus_core::workspace::Workspace;
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    FolderRow, StepRow, Taps, can_step_down, can_step_up, control_row, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
-    section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button,
+    FolderRow, StepRow, Taps, TileFont, TileLines, can_step_down, can_step_up, control_row, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button, tile_lines,
 };
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
@@ -31,6 +31,24 @@ use crate::theme::Theme;
 use crate::theme::palette::AppPalette;
 use crate::widgets::field::{checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
+
+/// What of the font the page is drawn in places the lines of a tile
+/// ([`tile_lines`]). The page is drawn inside the root, whose font is the
+/// window's text style by now.
+fn tile_font(window: &mut Window) -> TileFont {
+    let font = window.text_style().font();
+    let system = window.text_system().clone();
+    let id = system.resolve_font(&font);
+    // The descent is under the baseline: negative in the font's own numbers.
+    let (ascent, descent) = (f32::from(system.ascent(id, px(1.0))), f32::from(system.descent(id, px(1.0))).abs());
+    // What gpui will lay a line of that size out with.
+    let drawn = |size: f32| {
+        let run = TextRun { len: 1, font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let line = system.shape_line("x".into(), px(size), &[run], None);
+        (f32::from(line.ascent), f32::from(line.descent))
+    };
+    TileFont { ratio: if ascent + descent > 0.0 { ascent / (ascent + descent) } else { 0.8 }, title: drawn(12.0), folder: drawn(11.0) }
+}
 
 /// What the page asks of the root.
 pub enum SettingsEvent {
@@ -495,6 +513,11 @@ impl SettingsPage {
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for setting in TextSetting::ALL {
             let stored = setting.stored(&self.stored).to_string();
+            // A text on its way to the file is the newer one: this may be
+            // the end of a write that was ahead of it.
+            if self.typed(setting).in_flight.is_some() {
+                continue;
+            }
             self.typed(setting).input.clone().update(cx, |field, cx| {
                 if !field.focus_handle(cx).is_focused(window) && field.value() != stored {
                     field.set_value(stored, window, cx);
@@ -912,7 +935,7 @@ impl SettingsPage {
     }
 
     /// `_buildLogsFolderRow` and `_buildSessionsFolderRow`.
-    fn render_folder_row(&self, setting: FolderSetting, p: &AppPalette, cx: &mut Context<Self>) -> Div {
+    fn render_folder_row(&self, setting: FolderSetting, lines: TileLines, p: &AppPalette, cx: &mut Context<Self>) -> Div {
         let (choose, reset) = (cx.weak_entity(), cx.weak_entity());
         let (folder, is_default) = self.folder_in_use(setting);
         let (key, choose_id, reset_id, title) = match setting {
@@ -925,7 +948,7 @@ impl SettingsPage {
             ),
         };
         folder_row(
-            FolderRow { key, choose: choose_id, reset: reset_id, title, folder, is_default },
+            FolderRow { key, choose: choose_id, reset: reset_id, title, folder, is_default, lines },
             move |_, cx| {
                 let _ = choose.update(cx, |page, cx| page.choose_folder(setting, cx));
             },
@@ -979,6 +1002,7 @@ impl Render for SettingsPage {
         if std::mem::take(&mut self.fields_stale) {
             self.sync_fields(window, cx);
         }
+        let tile = tile_lines(tile_font(window));
         let content = div()
             .p(px(24.0))
             .flex()
@@ -1034,8 +1058,8 @@ impl Render for SettingsPage {
             .child(self.render_local_shell(p, cx))
             .child(space(24.0))
             .child(section_title("Logs", p))
-            .child(self.render_folder_row(FolderSetting::Logs, p, cx))
-            .child(self.render_folder_row(FolderSetting::Sessions, p, cx))
+            .child(self.render_folder_row(FolderSetting::Logs, tile, p, cx))
+            .child(self.render_folder_row(FolderSetting::Sessions, tile, p, cx))
             // Dart's sentence begins `app.log and session logs`; this app
             // writes no `app.log`.
             .child(
@@ -1051,10 +1075,19 @@ impl Render for SettingsPage {
             .debug_selector(|| "settings_page".to_string())
             .id("settings-page")
             .track_focus(&self.focus)
-            // Before a button hears of the press.
+            // Before a button hears of the press: on the page…
             .capture_any_mouse_down({
                 let taps = self.taps.clone();
                 move |_, _, _| taps.forget()
+            })
+            // …and anywhere else in the window.
+            .on_mouse_down_out({
+                let taps = self.taps.clone();
+                move |_, _, _| taps.forget()
+            })
+            .on_mouse_move({
+                let taps = self.taps.clone();
+                move |moved, _, _| taps.moved(moved.position)
             })
             .size_full()
             .flex()
@@ -1113,21 +1146,21 @@ mod tests {
         std::fs::read_to_string(settings_file(root, cx)).unwrap_or_default()
     }
 
-    /// Scrolls the page down until `selector` is all in it: what is under
-    /// the window's edge cannot be clicked.
+    /// Scrolls the page, down or up, until `selector` is all in it: what
+    /// is beyond the window's edge cannot be clicked.
     fn scroll_to(selector: &'static str, cx: &mut VisualTestContext) {
         use gpui::{ScrollDelta, ScrollEvent, point};
         let Some(page) = cx.debug_bounds("settings_page") else { return };
         let target = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
-        let under = target.bottom() - page.bottom();
-        if under > px(0.0) {
-            cx.simulate_event(ScrollEvent {
-                position: page.center(),
-                delta: ScrollDelta::Pixels(point(px(0.0), -(under + px(8.0)))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-        }
+        let by = if target.bottom() > page.bottom() {
+            -(target.bottom() - page.bottom() + px(8.0))
+        } else if target.top() < page.top() {
+            page.top() - target.top() + px(8.0)
+        } else {
+            return;
+        };
+        cx.simulate_event(ScrollEvent { position: page.center(), delta: ScrollDelta::Pixels(point(px(0.0), by)), ..Default::default() });
+        cx.run_until_parked();
     }
 
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
@@ -2341,6 +2374,140 @@ mod tests {
         assert_eq!(toast(&root, cx), None);
     }
 
+    // `TapGestureRecognizer` gives the tap up at the move that goes past
+    // the slop, not at the release.
+    #[gpui::test]
+    fn a_press_that_strays_is_no_tap_though_it_comes_back(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point};
+        let (root, _page, cx) = shown(cx);
+        let down = cx.debug_bounds("settings_local_shell_browse").unwrap().center();
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(down.x, down.y + px(19.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(down, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        // A move within the slop keeps the tap.
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(down.x, down.y + px(10.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    // A press whose release never came (the window lost the mouse) is
+    // forgotten when the mouse next goes down, on the page or off it.
+    #[gpui::test]
+    fn a_press_left_over_is_forgotten_at_the_next_press(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point};
+        let (root, _page, cx) = shown(cx);
+        let page_box = cx.debug_bounds("settings_page").unwrap();
+        let down = cx.debug_bounds("settings_local_shell_browse").unwrap().center();
+        assert!(page_box.left() >= px(2.0), "the page has a frame at its left: {page_box:?}");
+        // In the page's own margin, and off the page: on its frame.
+        for elsewhere in [point(page_box.left() + px(4.0), down.y), point(px(1.0), down.y)] {
+            cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_down(elsewhere, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert!(!cx.did_prompt_for_paths(), "{elsewhere:?}");
+        }
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    // A write ahead in the queue ends and the controls are made to show
+    // the file: a field whose own text is still to be written keeps it.
+    #[gpui::test]
+    fn a_field_keeps_its_text_while_its_own_write_waits(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        page.update_in(cx, |p, window, cx| {
+            p.save(|s| s.logs_folder = r"D:\Logs".into(), cx);
+            p.local_shell.input.update(cx, |field, cx| field.set_value("typed.exe", window, cx));
+            p.commit(TextSetting::LocalShell, cx);
+            // What the end of the first write does.
+            p.sync_from_store(cx);
+            p.sync_fields(window, cx);
+        });
+        assert_eq!(shell_field(&page, cx), "typed.exe");
+        cx.run_until_parked();
+        assert_eq!((stored(&root, cx).local_shell.as_str(), shell_field(&page, cx).as_str()), ("typed.exe", "typed.exe"));
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_refused_write_does_not_stop_the_queue(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (root, page, cx) = shown(cx);
+        let path = settings_file(&root, cx);
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let (first, second, third) = (ended.clone(), ended.clone(), ended.clone());
+        let (refuse, allow) = (path.clone(), path.clone());
+        page.update(cx, |p, cx| {
+            p.save_then(
+                |s| s.local_shell = "first.exe".into(),
+                move |_, saved, _| {
+                    first.borrow_mut().push(saved);
+                    // From here the disk refuses the file…
+                    let _ = std::fs::remove_file(&refuse);
+                    std::fs::create_dir_all(&refuse).unwrap();
+                },
+                cx,
+            );
+            p.save_then(
+                |s| s.logs_folder = r"D:\Refused".into(),
+                move |_, saved, _| {
+                    second.borrow_mut().push(saved);
+                    // …and from here it takes it again.
+                    std::fs::remove_dir(&allow).unwrap();
+                },
+                cx,
+            );
+            p.save_then(|s| s.local_shell = "last.exe".into(), move |_, saved, _| third.borrow_mut().push(saved), cx);
+        });
+        cx.run_until_parked();
+        // Each write ended once, in its turn, and the one refused took
+        // nothing with it.
+        assert_eq!(*ended.borrow(), [true, false, true]);
+        let s = stored(&root, cx);
+        assert_eq!((s.local_shell.as_str(), s.logs_folder.as_str()), ("last.exe", ""));
+        assert!(file(&root, cx).contains("local_shell: 'last.exe'\n") && !file(&root, cx).contains("Refused"), "{}", file(&root, cx));
+        assert!(toast(&root, cx).is_some_and(|t| t.starts_with("Settings were not saved: ")), "{:?}", toast(&root, cx));
+        page.read_with(cx, |p, _| assert!(!p.writing && p.writes.is_empty()));
+    }
+
+    // Each folder is opened once its own write has ended; the storage
+    // opened last is of the folder the file names.
+    #[gpui::test(iterations = 30)]
+    fn two_folder_changes_in_a_row_end_on_the_last(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let (default, _) = storage(&root, cx);
+        let first = a_sessions_folder(&root, "first", "sess_first", cx);
+        let last = a_sessions_folder(&root, "last", "sess_last", cx);
+        page.update(cx, |p, cx| {
+            p.set_folder(FolderSetting::Sessions, first.display().to_string(), cx);
+            p.set_folder(FolderSetting::Sessions, last.display().to_string(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).sessions_folder, last.display().to_string());
+        assert_eq!(storage(&root, cx), (last.clone(), None));
+        let ids = session_ids(&root, cx);
+        assert!(ids.contains(&"sess_last".to_string()) && !ids.contains(&"sess_first".to_string()), "{ids:?}");
+
+        // `Use Default` right after a choice.
+        page.update(cx, |p, cx| {
+            p.set_folder(FolderSetting::Sessions, first.display().to_string(), cx);
+            p.set_folder(FolderSetting::Sessions, String::new(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((stored(&root, cx).sessions_folder.as_str(), storage(&root, cx)), ("", (default, None)));
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 4);
+        assert_eq!(toast(&root, cx), None);
+    }
+
     /// A folder under the test's Documents.
     fn a_folder(root: &Entity<Root>, name: &str, cx: &mut VisualTestContext) -> PathBuf {
         let folder = root.read_with(cx, |r, _| r.workspace().paths().documents().join(name));
@@ -2414,6 +2581,12 @@ mod tests {
         root.read_with(cx, |r, _| r.banner_texts())
     }
 
+    /// The title and the folder of each row.
+    const FOLDER_LINES: [(&str, &str); 2] = [
+        ("settings_logs_folder_title", "settings_logs_folder_subtitle"),
+        ("settings_sessions_folder_title", "settings_sessions_folder_subtitle"),
+    ];
+
     const FOLDER_ROWS: [(&str, &str, &str, &str); 2] = [
         ("settings_logs_folder", "settings_logs_folder_text", "settings_logs_folder_choose", "settings_logs_folder_reset"),
         (
@@ -2439,17 +2612,27 @@ mod tests {
 
         // Two tiles of two lines under the title, then the sentence.
         let mut top = title.bottom();
-        for (row, text, choose, reset) in FOLDER_ROWS {
+        for ((row, text, choose, reset), (first, second)) in FOLDER_ROWS.into_iter().zip(FOLDER_LINES) {
             let (row, text, choose) = (bounds(row, cx), bounds(text, cx), bounds(choose, cx));
+            let (first, second) = (bounds(first, cx), bounds(second, cx));
             assert_eq!((row.top(), row.size.height), (top, px(64.0)));
             assert_eq!((row.left() - page_box.left(), row.size.width), (px(24.0), page_box.size.width - px(48.0)));
             // `Choose Folder…` ends the row, in its middle; the gap of a
             // `ListTile` and the 8 px of the row before it.
             assert_eq!((choose.right(), choose.size.height, choose.top() - row.top()), (row.right(), px(32.0), px(16.0)));
             assert_eq!((text.left(), choose.left() - text.right()), (row.left(), px(12.0 + 8.0)));
-            // The two lines are in the middle of the tile, to the pixel.
-            let (over, under) = (text.top() - row.top(), row.bottom() - text.bottom());
-            assert!((over - under).abs() <= px(1.0) && over > px(14.0), "{over:?} over, {under:?} under");
+            // The two lines are where a `ListTile` puts them: by their
+            // baselines, for the font the page is drawn in. The font of
+            // the tests has an ascent of 1.025 and a descent of -0.275 of
+            // its size.
+            let lines = tile_lines(TileFont { ratio: 1.025 / 1.3, title: (12.3, -3.3), folder: (11.275, -3.025) });
+            let (over_first, over_second) = (first.top() - row.top(), second.top() - row.top());
+            assert!(
+                (over_first - px(lines.title)).abs() <= px(0.5) && (over_second - px(lines.folder)).abs() <= px(0.5),
+                "{over_first:?} and {over_second:?} for {lines:?}"
+            );
+            // Both across the text's column; the folder is cut there.
+            assert_eq!((first.left(), second.left(), second.right()), (text.left(), text.left(), text.right()));
             assert!(cx.debug_bounds(reset).is_none(), "{reset}: the default folder has no Use Default");
             top = row.bottom();
         }

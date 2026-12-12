@@ -185,6 +185,18 @@ impl Taps {
     pub fn forget(&self) {
         self.0.set(None);
     }
+
+    /// The mouse moved to `at`: past the slop the tap is given up, though
+    /// the mouse comes back (`TapGestureRecognizer` rejects it at the
+    /// move).
+    pub fn moved(&self, at: Point<Pixels>) {
+        if let Some((_, down)) = self.0.get() {
+            let (dx, dy) = (f32::from(at.x - down.x), f32::from(at.y - down.y));
+            if dx * dx + dy * dy > TAP_SLOP * TAP_SLOP {
+                self.0.set(None);
+            }
+        }
+    }
 }
 
 /// Material's `ColorScheme.outline` as the app's scheme leaves it: it
@@ -299,6 +311,53 @@ pub struct FolderRow {
     pub folder: String,
     /// The setting is empty: the folder is the app's own.
     pub is_default: bool,
+    /// Where the two lines begin, for the font of the page.
+    pub lines: TileLines,
+}
+
+/// Height of the title's line: `bodyLarge` gives a line 1.5 of the text's
+/// 12 px.
+const TITLE_LINE: f32 = 18.0;
+/// Height of the folder's line: `bodyMedium` gives 1.43 of its 11 px.
+const FOLDER_LINE: f32 = 15.73;
+
+/// What of a font places the two lines of a `ListTile`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileFont {
+    /// The font's ascent over its ascent and descent together. Flutter
+    /// shares the height of a line out above and below the baseline in
+    /// that proportion.
+    pub ratio: f32,
+    /// Ascent and descent of the title's line as gpui lays it out. gpui
+    /// puts what is left of the line's height half above them and half
+    /// below.
+    pub title: (f32, f32),
+    /// The same of the folder's line.
+    pub folder: (f32, f32),
+}
+
+/// Where the two lines of a tile begin under its top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileLines {
+    pub title: f32,
+    pub folder: f32,
+}
+
+/// `_RenderListTile._computeSizes` for a tile of two lines at Windows'
+/// compact density. The lines are not put in the middle: the title's
+/// baseline is 32 px under the tile's top and the subtitle's 48 px (52,
+/// less 4 at that density), and lines that overlap are moved apart by
+/// half the overlap each. (With these line heights no font brings the
+/// lines within the 8 px a tile keeps free at its top and bottom, so the
+/// tile stays 64 px.) The tops are those of gpui's lines, which carry
+/// their baseline elsewhere than Flutter's.
+pub fn tile_lines(font: TileFont) -> TileLines {
+    let overlap = (TITLE_LINE - 16.0 - (TITLE_LINE - FOLDER_LINE) * font.ratio).max(0.0);
+    let drawn = |height: f32, (ascent, descent): (f32, f32)| (height - ascent - descent) / 2.0 + ascent;
+    TileLines {
+        title: 32.0 - overlap / 2.0 - drawn(TITLE_LINE, font.title),
+        folder: 48.0 + overlap / 2.0 - drawn(FOLDER_LINE, font.folder),
+    }
 }
 
 /// The line under the title of a folder row.
@@ -308,8 +367,8 @@ pub fn folder_label(folder: &str, is_default: bool) -> String {
 
 /// `_buildFolderRow`: a `ListTile` of two lines without padding at its
 /// sides (64 px high at Windows' compact density): the title over the
-/// folder in use, then `Use Default` while a folder is set, 8 px and
-/// `Choose Folder…`.
+/// folder in use, each on its baseline ([`tile_lines`]), then `Use
+/// Default` while a folder is set, 8 px and `Choose Folder…`.
 pub fn folder_row(
     row: FolderRow,
     on_choose: impl Fn(&mut Window, &mut App) + 'static,
@@ -330,16 +389,16 @@ pub fn folder_row(
                 .debug_selector(move || format!("{key}_text"))
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                // `bodyLarge` and `bodyMedium` give the lines 1.5 and 1.43
-                // of the text's size.
-                .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(p.primary_text().hsla()).child(row.title))
+                .h_full()
+                .relative()
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .line_height(px(15.73))
-                        .text_color(p.muted().hsla())
+                    tile_line(row.lines.title, 12.0, TITLE_LINE, p.primary_text())
+                        .debug_selector(move || format!("{key}_title"))
+                        .child(row.title),
+                )
+                .child(
+                    tile_line(row.lines.folder, 11.0, FOLDER_LINE, p.muted())
+                        .debug_selector(move || format!("{key}_subtitle"))
                         .truncate()
                         .child(folder_label(&row.folder, row.is_default)),
                 ),
@@ -349,6 +408,12 @@ pub fn folder_row(
         .when(!row.is_default, |d| d.child(text_button(row.reset, "Use Default", on_reset, taps, p)))
         .child(div().w(px(8.0)).flex_shrink_0())
         .child(outlined_button(row.choose, Some(IconName::FolderOpen), "Choose Folder…", on_choose, taps, p))
+}
+
+/// A line of a tile, `top` px under the tile's top and across the text's
+/// column.
+fn tile_line(top: f32, size: f32, height: f32, colour: Rgba8) -> Div {
+    div().absolute().top(px(top)).left_0().right_0().text_size(px(size)).line_height(px(height)).text_color(colour.hsla())
 }
 
 /// What a `_stepperRow` shows.
@@ -545,5 +610,51 @@ mod tests {
         // `'$effective  (default)'`: two spaces.
         assert_eq!(folder_label(r"C:\Users\u\Documents\NexusFX\logs", true), r"C:\Users\u\Documents\NexusFX\logs  (default)");
         assert_eq!(folder_label(r"D:\Logs", false), r"D:\Logs");
+    }
+
+    #[test]
+    fn a_press_that_strays_is_forgotten() {
+        let at = |x: f32, y: f32| gpui::point(px(x), px(y));
+        let taps = Taps::default();
+        // Within the slop the press holds.
+        taps.down("a", at(10.0, 10.0));
+        taps.moved(at(28.0, 10.0));
+        assert!(taps.up("a", at(10.0, 10.0)));
+        // Past it the tap is given up, though the mouse comes back
+        // (`TapGestureRecognizer` rejects it at the move).
+        taps.down("a", at(10.0, 10.0));
+        taps.moved(at(29.0, 10.0));
+        assert!(!taps.up("a", at(10.0, 10.0)));
+        // With no press there is nothing to give up.
+        taps.moved(at(500.0, 500.0));
+        taps.down("a", at(10.0, 10.0));
+        assert!(taps.up("a", at(10.0, 10.0)));
+    }
+
+    #[test]
+    fn the_lines_of_a_tile_sit_on_flutter_s_baselines() {
+        // Segoe UI: ascent 2210 and descent 514 of 2048 units, no line gap.
+        let (ascent, descent) = (2210.0 / 2048.0, 514.0 / 2048.0);
+        let font = TileFont {
+            ratio: ascent / (ascent + descent),
+            title: (12.0 * ascent, 12.0 * descent),
+            folder: (11.0 * ascent, 11.0 * descent),
+        };
+        let lines = tile_lines(font);
+        // gpui draws the baseline half the spare height and the ascent
+        // under the top of a line.
+        let base = |top: f32, height: f32, (a, d): (f32, f32)| top + (height - a - d) / 2.0 + a;
+        let (title, folder) = (base(lines.title, 18.0, font.title), base(lines.folder, 15.73, font.folder));
+        // `_computeSizes`: 32 px and 52 - 4 px under the tile's top, each
+        // moved by half of what the lines overlap by.
+        let half = (18.0 - 16.0 - (18.0 - 15.73) * font.ratio) / 2.0;
+        assert!(half > 0.0 && (title - (32.0 - half)).abs() < 0.001 && (folder - (48.0 + half)).abs() < 0.001, "{title} {folder}");
+        // In numbers: the lines begin about 18 and 35.7 px down. Two lines
+        // in the middle of the 64 px would begin at 15.1 and 33.1 px.
+        assert!((lines.title - 17.95).abs() < 0.01 && (lines.folder - 35.66).abs() < 0.01, "{lines:?}");
+
+        // Lines that do not overlap stay on 32 and 48 px.
+        let apart = tile_lines(TileFont { ratio: 0.9, title: (12.0, 3.0), folder: (11.0, 2.75) });
+        assert!((apart.title - 18.5).abs() < 0.001 && (apart.folder - 36.01).abs() < 0.001, "{apart:?}");
     }
 }
