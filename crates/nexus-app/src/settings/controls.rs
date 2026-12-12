@@ -10,7 +10,7 @@ use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
 use crate::shell::title_bar::dart_tooltip;
-use crate::theme::palette::AppPalette;
+use crate::theme::palette::{AppPalette, Rgba8};
 
 /// Width of a row's label (`SizedBox(width: 140)`).
 pub const LABEL_WIDTH: f32 = 140.0;
@@ -144,6 +144,70 @@ fn icon_button(
             d.cursor_pointer().hover(move |s| s.bg(hover.hsla())).on_click(move |_: &ClickEvent, window, cx| on_press(window, cx))
         })
         .child(svg().path(icon.path()).size(px(14.0)).text_color(colour.hsla()))
+}
+
+/// Material's `ColorScheme.outline` as the app's scheme leaves it: it
+/// falls back to `onSurface`, which is white on the dark themes and the
+/// title colour on the light one.
+fn button_outline(p: &AppPalette) -> Rgba8 {
+    if p.is_light { p.title } else { Rgba8::WHITE }
+}
+
+/// What Material 3's text and outlined buttons share at Windows' compact
+/// density with the theme's 6 px corners: at least 56 x 32 px, an 11 px
+/// medium label in the accent colour, 8 % of that colour laid over the
+/// button under the pointer, and a 14 px icon with 8 px after it.
+fn material_button(
+    id: &'static str,
+    icon: Option<IconName>,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    let hover = p.primary.with_alpha(0.08);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .h(px(32.0))
+        .min_w(px(56.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.primary.hsla())
+        .hover(move |s| s.bg(hover.hsla()))
+        .on_click(move |_: &ClickEvent, window, cx| on_press(window, cx))
+        .when_some(icon, |d, icon| {
+            d.child(svg().path(icon.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla()))
+                .child(div().w(px(8.0)).flex_shrink_0())
+        })
+        .child(label)
+}
+
+/// `OutlinedButton` and `OutlinedButton.icon`: a 1 px outline; 16 px
+/// before an icon and 24 px after the label, 24 px each side without one.
+pub fn outlined_button(
+    id: &'static str,
+    icon: Option<IconName>,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    material_button(id, icon, label, on_press, p)
+        .pl(px(if icon.is_some() { 16.0 } else { 24.0 }))
+        .pr(px(24.0))
+        .border_1()
+        .border_color(button_outline(p).hsla())
+}
+
+/// `TextButton`: no outline, 12 px each side.
+pub fn text_button(id: &'static str, label: &'static str, on_press: impl Fn(&mut Window, &mut App) + 'static, p: &AppPalette) -> Stateful<Div> {
+    material_button(id, None, label, on_press, p).px(px(12.0))
 }
 
 /// What a `_stepperRow` shows.
@@ -296,5 +360,15 @@ mod tests {
         // `toInt`.
         assert_eq!(font_size_label(&14.0), "14 pt");
         assert_eq!(font_size_label(&17.5), "17 pt");
+    }
+
+    #[test]
+    fn the_outline_of_a_button_is_material_s_on_surface() {
+        use crate::theme::palette::{Rgba8, palette};
+        use nexus_core::settings::AppTheme;
+        for theme in AppTheme::ALL {
+            let p = palette(*theme);
+            assert_eq!(button_outline(p), if p.is_light { p.title } else { Rgba8::WHITE }, "{theme:?}");
+        }
     }
 }

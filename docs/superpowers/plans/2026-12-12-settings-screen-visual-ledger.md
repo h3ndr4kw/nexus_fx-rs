@@ -140,3 +140,50 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   Flutter's compact density takes off a field on Windows: to compare with Dart on screen.
 - With a wide font chosen: the labels of the 140 px column (`Status Bar Font Size:`) may wrap
   into two lines, as they would in Dart.
+
+## Task 6: Local Terminal
+
+**Built from** `settings_screen.dart` `_buildLocalShellRow` (lines 906–992), `_commitLocalShell`,
+`setLocalShell` (`settings_service.dart` 1411–1417) and Material 3's `OutlinedButton.icon` and
+`TextButton` (Flutter SDK `outlined_button.dart`, `text_button.dart`).
+
+- The section **Local Terminal** sits between Session Tabs and Startup & Sessions.
+- `Local shell` (12 px), then a row: a monospace field that fills the width (30 px high, 12 px
+  text 10 px in, the hint is the default shell), `Browse…` with a folder icon, and `Use Default`
+  while a shell is set.
+- Under the row, 11 px: what new local tabs will start (`Using <default>  (default)`,
+  `New local tabs start <shell>`, or in the error colour `Not found: <path>. New local tabs
+  fall back to the default.`), then `Applies to local tabs opened after the change.
+  %VARIABLES% are expanded.`
+- Enter saves the trimmed text and the field gives the focus up; leaving the field saves too.
+  `Browse…` opens the file picker with the button `Use This Shell` and saves the file picked.
+  `Use Default` empties the setting.
+- The buttons: 32 px high, 6 px corners, 11 px medium label in the accent colour, 8 % of that
+  colour under the pointer. `Browse…` has a 1 px outline, a 14 px icon, 16 px before it and
+  24 px after the label; `Use Default` has no outline and 12 px each side.
+
+**Differs because**
+
+- The field's font is Courier New where Dart names `Courier`, as in the status bar: Windows
+  has no outline font called Courier.
+- The file picker lists every file: gpui cannot filter it to `exe`, `bat` and `cmd`
+  (design 8.1).
+- The folder icon is `folder_open`, which the app already has; Dart names
+  `folder_open_outlined`. The two are drawn alike.
+- The outline of `Browse…` is white on the dark themes and the title colour on the light one:
+  that is what Material's `outline` falls back to with the app's colour scheme. Not measured
+  on screen.
+- A path that is a folder counts as not found, as in Dart (`File.existsSync`).
+- The note is worked out when the setting changes and when the page is shown, not on every
+  frame: a shell that appears on disk later shows as found the next time the page is opened.
+
+**To check**
+
+- The row next to Dart's: the field's height against the buttons (30 px against 32 px), the
+  8 px gaps, `Use Default` appearing and going.
+- `Browse…`: the outline colour on a dark and on the light theme, the highlight under the
+  pointer, the icon.
+- Type `wsl.exe`, Enter: the note reads `New local tabs start wsl.exe`; open a local tab: it
+  starts WSL.
+- Type a path that does not exist: the note turns to the error colour.
+- `%SystemRoot%\System32\cmd.exe`: the note shows the expanded path.

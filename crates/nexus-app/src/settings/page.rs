@@ -6,20 +6,22 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, svg,
+    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
 use nexus_core::settings::{
     AppTheme, STATUS_BAR_FONT_SIZE_MAX, STATUS_BAR_FONT_SIZE_MIN, Settings, SettingsStore, TAB_WIDTH_CHOICES, TabStyle,
     TerminalFontFamily, TerminalThemeMode, clean_interface_font,
 };
+use nexus_core::connection::local::{ShellNote, default_local_shell, local_shell_note};
 use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    StepRow, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, percent, row_label, section_title,
-    space, square_button, step_row, stepped, tab_style_note, tab_width_label,
+    StepRow, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button,
 };
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
@@ -157,6 +159,65 @@ fn text_is_new(text: &str, in_flight: Option<&str>, stored: &str) -> bool {
     text != in_flight.unwrap_or(stored)
 }
 
+/// The settings that are typed: saved on Enter and when the field loses
+/// the focus (`onSubmitted` and the focus listeners of the Dart screen).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TextSetting {
+    InterfaceFont,
+    LocalShell,
+}
+
+impl TextSetting {
+    const ALL: [TextSetting; 2] = [TextSetting::InterfaceFont, TextSetting::LocalShell];
+
+    fn stored(self, s: &Settings) -> &str {
+        match self {
+            TextSetting::InterfaceFont => &s.interface_font,
+            TextSetting::LocalShell => &s.local_shell,
+        }
+    }
+
+    /// What `setInterfaceFont` and `setLocalShell` store for typed text.
+    fn cleaned(self, typed: &str) -> String {
+        match self {
+            TextSetting::InterfaceFont => clean_interface_font(typed),
+            TextSetting::LocalShell => typed.trim().to_string(),
+        }
+    }
+
+    fn set(self, s: &mut Settings, value: String) {
+        match self {
+            TextSetting::InterfaceFont => s.interface_font = value,
+            TextSetting::LocalShell => s.local_shell = value,
+        }
+    }
+
+    /// `hintText`.
+    fn hint(self) -> &'static str {
+        match self {
+            TextSetting::InterfaceFont => "Installed font name, Enter to apply",
+            TextSetting::LocalShell => default_local_shell(),
+        }
+    }
+}
+
+/// The field of a [`TextSetting`].
+struct TypedField {
+    input: Entity<InputState>,
+    /// The text being written, from Enter or the loss of the focus. Enter
+    /// brings the loss of the focus with it, and that is one save.
+    in_flight: Option<String>,
+    #[cfg(test)]
+    saves: usize,
+    _events: Subscription,
+}
+
+/// The line under the Local shell field for `setting`.
+fn shell_note_for(setting: &str) -> ShellNote {
+    // Dart asks `File(..).existsSync()`: a folder is not a shell.
+    local_shell_note(setting, &|name| std::env::var(name).ok(), &|path| std::path::Path::new(path).is_file())
+}
+
 /// A dropdown whose pick goes to `pick` on the page.
 fn dropdown<T: Clone + PartialEq + 'static>(
     items: &[T],
@@ -192,12 +253,10 @@ pub struct SettingsPage {
     font_size: Entity<FuzzyDropdown<f64>>,
     tab_style: Entity<FuzzyDropdown<TabStyle>>,
     tab_width: Entity<FuzzyDropdown<i64>>,
-    interface_font: Entity<InputState>,
-    /// The name being written, from Enter or the loss of the focus. Enter
-    /// brings the loss of the focus with it, and that is one save.
-    font_in_flight: Option<String>,
-    #[cfg(test)]
-    font_saves: usize,
+    interface_font: TypedField,
+    local_shell: TypedField,
+    /// What new local tabs will start, as of the last `sync_from_store`.
+    shell_note: ShellNote,
     /// The text fields are to take the stored text. That needs a window,
     /// which `sync_from_store` has not: it is done as the page draws.
     fields_stale: bool,
@@ -209,7 +268,6 @@ pub struct SettingsPage {
     installed_fonts: Vec<String>,
     /// The theme can change elsewhere (the palette, a retried import).
     _theme: Subscription,
-    _fields: Vec<Subscription>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -220,18 +278,26 @@ impl SettingsPage {
         let app = cx.global::<Theme>().app;
         let this = cx.weak_entity();
         let theme = cx.observe_global::<Theme>(|page, cx| page.sync_from_store(cx));
-        let interface_font = cx.new(|cx| {
-            InputState::new(window, cx).default_value(stored.interface_font.clone()).placeholder("Installed font name, Enter to apply")
-        });
-        // `onSubmitted`, and the listener of `_interfaceFontFocus`.
-        let font_events = cx.subscribe_in(&interface_font, window, |page: &mut Self, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                page.commit_interface_font(cx);
-                window.focus(&page.focus, cx);
+        let mut typed = |setting: TextSetting, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(setting.stored(&stored).to_string()).placeholder(setting.hint()));
+            // `onSubmitted`, and the listener of the field's focus node.
+            let events = cx.subscribe_in(&input, window, move |page: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    page.commit(setting, cx);
+                    window.focus(&page.focus, cx);
+                }
+                InputEvent::Blur => page.commit(setting, cx),
+                _ => {}
+            });
+            TypedField {
+                input,
+                in_flight: None,
+                #[cfg(test)]
+                saves: 0,
+                _events: events,
             }
-            InputEvent::Blur => page.commit_interface_font(cx),
-            _ => {}
-        });
+        };
+        let (interface_font, local_shell) = (typed(TextSetting::InterfaceFont, cx), typed(TextSetting::LocalShell, cx));
         SettingsPage {
             app_theme: dropdown(AppTheme::ALL, |t| theme_name(*t).to_string(), &app, &this, Self::pick_app_theme, cx),
             terminal_theme: dropdown(
@@ -261,16 +327,14 @@ impl SettingsPage {
             tab_style: dropdown(TabStyle::ALL, |s| s.label().to_string(), &stored.nexus_tab_style, &this, Self::pick_tab_style, cx),
             tab_width: dropdown(&tab_widths(), tab_width_label, &stored.nexus_tab_width, &this, Self::pick_tab_width, cx),
             interface_font,
-            font_in_flight: None,
-            #[cfg(test)]
-            font_saves: 0,
+            local_shell,
+            shell_note: shell_note_for(&stored.local_shell),
             fields_stale: false,
             focus: cx.focus_handle(),
             installed_fonts: window.text_system().all_font_names(),
             workspace,
             stored,
             _theme: theme,
-            _fields: vec![font_events],
         }
     }
 
@@ -324,6 +388,7 @@ impl SettingsPage {
         self.font_size.update(cx, |d, cx| d.set_items(sizes, at, cx));
         select(&self.tab_style, TabStyle::ALL, &s.nexus_tab_style, cx);
         select(&self.tab_width, &tab_widths(), &s.nexus_tab_width, cx);
+        self.shell_note = shell_note_for(&s.local_shell);
         self.fields_stale = true;
         cx.notify();
     }
@@ -331,38 +396,58 @@ impl SettingsPage {
     /// `_onSettingsChanged`: a text field that is not being typed in shows
     /// the stored text.
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let stored = self.stored.interface_font.clone();
-        self.interface_font.update(cx, |field, cx| {
-            if !field.focus_handle(cx).is_focused(window) && field.value() != stored {
-                field.set_value(stored, window, cx);
-            }
-        });
+        for setting in TextSetting::ALL {
+            let stored = setting.stored(&self.stored).to_string();
+            self.typed(setting).input.clone().update(cx, |field, cx| {
+                if !field.focus_handle(cx).is_focused(window) && field.value() != stored {
+                    field.set_value(stored, window, cx);
+                }
+            });
+        }
     }
 
-    /// `_commitInterfaceFont` (`setInterfaceFont`): the name as it is
-    /// stored. Nothing is written when it is the stored one already.
-    fn commit_interface_font(&mut self, cx: &mut Context<Self>) {
-        let name = clean_interface_font(self.interface_font.read(cx).value().as_ref());
-        if !text_is_new(&name, self.font_in_flight.as_deref(), &self.stored.interface_font) {
-            if self.font_in_flight.is_none() {
-                // The field may hold another spelling of it.
+    fn typed(&self, setting: TextSetting) -> &TypedField {
+        match setting {
+            TextSetting::InterfaceFont => &self.interface_font,
+            TextSetting::LocalShell => &self.local_shell,
+        }
+    }
+
+    fn typed_mut(&mut self, setting: TextSetting) -> &mut TypedField {
+        match setting {
+            TextSetting::InterfaceFont => &mut self.interface_font,
+            TextSetting::LocalShell => &mut self.local_shell,
+        }
+    }
+
+    /// `_commitInterfaceFont` and `_commitLocalShell`: the text of the
+    /// field as its setter stores it. Nothing is written when it is the
+    /// stored text already.
+    fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
+        let text = setting.cleaned(self.typed(setting).input.read(cx).value().as_ref());
+        let in_flight = self.typed(setting).in_flight.clone();
+        if !text_is_new(&text, in_flight.as_deref(), setting.stored(&self.stored)) {
+            if in_flight.is_none() {
+                // The field may hold another shape of it.
                 self.fields_stale = true;
                 cx.notify();
             }
             return;
         }
-        self.font_in_flight = Some(name.clone());
+        let field = self.typed_mut(setting);
+        field.in_flight = Some(text.clone());
         #[cfg(test)]
         {
-            self.font_saves += 1;
+            field.saves += 1;
         }
-        let written = name.clone();
+        let written = text.clone();
         self.save_then(
-            move |s| s.interface_font = name.clone(),
+            move |s| setting.set(s, text.clone()),
             move |page, _, _| {
-                // A later name may be under way by now.
-                if page.font_in_flight.as_deref() == Some(written.as_str()) {
-                    page.font_in_flight = None;
+                // A later text may be under way by now.
+                let field = page.typed_mut(setting);
+                if field.in_flight.as_deref() == Some(written.as_str()) {
+                    field.in_flight = None;
                 }
             },
             cx,
@@ -371,7 +456,27 @@ impl SettingsPage {
 
     /// The page or one of its text fields has the focus.
     pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus.is_focused(window) || self.interface_font.read(cx).focus_handle(cx).is_focused(window)
+        self.focus.is_focused(window)
+            || TextSetting::ALL.iter().any(|setting| self.typed(*setting).input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// `Browse…`: the shell is the program picked (`openFile`).
+    fn browse_shell(&mut self, cx: &mut Context<Self>) {
+        let picked =
+            cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use This Shell".into()) });
+        cx.spawn(async move |this, cx| {
+            // Cancelled, or the picker could not be shown: nothing changes.
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let shell = path.display().to_string().trim().to_string();
+            let _ = this.update(cx, |page, cx| page.save(move |s| s.local_shell = shell.clone(), cx));
+        })
+        .detach();
+    }
+
+    /// `Use Default`.
+    fn reset_shell(&mut self, cx: &mut Context<Self>) {
+        self.save(|s| s.local_shell.clear(), cx);
     }
 
     /// `setAppTheme`. The root owns the theme of the window; it takes the
@@ -574,6 +679,65 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// `_buildLocalShellRow`.
+    fn render_local_shell(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let (browse, reset) = (cx.weak_entity(), cx.weak_entity());
+        let is_default = self.stored.local_shell.is_empty();
+        let note_colour = if self.shell_note.missing { p.error } else { p.muted() };
+        // Dart's field is 30 px high (an 18 px line and 10 px of
+        // `contentPadding` each way, less the 8 px of compact density)
+        // with the text 10 px in.
+        let field = div()
+            .debug_selector(|| "settings_local_shell_field".to_string())
+            .flex_1()
+            .min_w_0()
+            // Dart names `Courier`, which Windows draws as Courier New (as
+            // in the status bar).
+            .font_family("Courier New")
+            .child(text_field(&self.local_shell.input).compact().padding(0.5, 1.5).text_size(12.0));
+        div()
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .child(div().text_size(px(12.0)).text_color(p.primary_text().hsla()).child("Local shell"))
+            .child(space(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(field)
+                    .child(div().w(px(8.0)).flex_shrink_0())
+                    .child(outlined_button(
+                        "settings_local_shell_browse",
+                        Some(IconName::FolderOpen),
+                        "Browse…",
+                        move |_, cx| {
+                            let _ = browse.update(cx, |page, cx| page.browse_shell(cx));
+                        },
+                        p,
+                    ))
+                    .when(!is_default, |d| {
+                        d.child(div().w(px(8.0)).flex_shrink_0()).child(text_button(
+                            "settings_local_shell_reset",
+                            "Use Default",
+                            move |_, cx| {
+                                let _ = reset.update(cx, |page, cx| page.reset_shell(cx));
+                            },
+                            p,
+                        ))
+                    }),
+            )
+            .child(space(4.0))
+            .child(note(self.shell_note.text.clone(), p).text_color(note_colour.hsla()))
+            .child(
+                note("Applies to local tabs opened after the change. %VARIABLES% are expanded.", p)
+                    .debug_selector(|| "settings_local_shell_hint".to_string()),
+            )
+            .into_any_element()
+    }
+
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
     fn render_startup_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.global::<Theme>().palette();
@@ -649,7 +813,7 @@ impl Render for SettingsPage {
             .child(control_row(
                 "Interface Font:",
                 "settings_interface_font",
-                text_field(&self.interface_font).compact().padding(6.5, 7.5).text_size(12.0),
+                text_field(&self.interface_font.input).compact().padding(6.5, 7.5).text_size(12.0),
                 p,
             ))
             .child(space(8.0))
@@ -666,6 +830,9 @@ impl Render for SettingsPage {
             .child(control_row("Tab Style:", "settings_nexus_tab_style", self.tab_style.clone(), p))
             .child(space(10.0))
             .child(control_row("Tab Width:", "settings_nexus_tab_width", self.tab_width.clone(), p))
+            .child(space(24.0))
+            .child(section_title("Local Terminal", p))
+            .child(self.render_local_shell(p, cx))
             .child(space(24.0))
             .child(section_title("Startup & Sessions", p))
             .child(self.render_startup_tile(cx))
@@ -1413,11 +1580,11 @@ mod tests {
     }
 
     fn font_field(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> String {
-        page.read_with(cx, |p, cx| p.interface_font.read(cx).value().to_string())
+        page.read_with(cx, |p, cx| p.interface_font.input.read(cx).value().to_string())
     }
 
     fn font_field_focused(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> bool {
-        let focus = page.read_with(cx, |p, cx| p.interface_font.read(cx).focus_handle(cx));
+        let focus = page.read_with(cx, |p, cx| p.interface_font.input.read(cx).focus_handle(cx));
         cx.update(|window, _| focus.is_focused(window))
     }
 
@@ -1513,11 +1680,11 @@ mod tests {
 
         // The stored name typed again in another shape is no save, and the
         // field goes back to the stored spelling.
-        let saves = page.read_with(cx, |p, _| p.font_saves);
+        let saves = page.read_with(cx, |p, _| p.interface_font.saves);
         type_font(" \"FiraCode\" ", cx);
         click_elsewhere(cx);
         assert_eq!(font_field(&page, cx), "FiraCode");
-        assert_eq!(page.read_with(cx, |p, _| p.font_saves), saves);
+        assert_eq!(page.read_with(cx, |p, _| p.interface_font.saves), saves);
     }
 
     #[gpui::test]
@@ -1549,7 +1716,7 @@ mod tests {
         assert_eq!(font_field(&page, cx), "Courier");
         assert_eq!(interface_font(cx), ("Courier".to_string(), None));
         // Enter and the loss of the focus it brings are one save, not two.
-        assert_eq!(page.read_with(cx, |p, _| p.font_saves), 1);
+        assert_eq!(page.read_with(cx, |p, _| p.interface_font.saves), 1);
     }
 
     // Enter three times faster than the disk: every name is written, in
@@ -1559,19 +1726,19 @@ mod tests {
         let (root, page, cx) = shown(cx);
         page.update_in(cx, |p, window, cx| {
             for name in ["Tahoma", "Verdana", "Tahoma"] {
-                p.interface_font.update(cx, |field, cx| field.set_value(name, window, cx));
-                p.commit_interface_font(cx);
+                p.interface_font.input.update(cx, |field, cx| field.set_value(name, window, cx));
+                p.commit(TextSetting::InterfaceFont, cx);
                 // The same name again while it is under way is no save.
-                p.commit_interface_font(cx);
+                p.commit(TextSetting::InterfaceFont, cx);
             }
         });
         cx.run_until_parked();
         assert_eq!(stored(&root, cx).interface_font, "Tahoma");
-        assert_eq!(page.read_with(cx, |p, _| (p.font_saves, p.font_in_flight.clone())), (3, None));
+        assert_eq!(page.read_with(cx, |p, _| (p.interface_font.saves, p.interface_font.in_flight.clone())), (3, None));
         // With nothing under way, the stored name is no save.
-        page.update(cx, |p, cx| p.commit_interface_font(cx));
+        page.update(cx, |p, cx| p.commit(TextSetting::InterfaceFont, cx));
         cx.run_until_parked();
-        assert_eq!(page.read_with(cx, |p, _| p.font_saves), 3);
+        assert_eq!(page.read_with(cx, |p, _| p.interface_font.saves), 3);
     }
 
     #[gpui::test]
@@ -1620,5 +1787,195 @@ mod tests {
         // The stored text typed again while another is under way is new:
         // the other would be the last one written.
         assert!(text_is_new("Tahoma", Some("Verdana"), "Tahoma"));
+    }
+
+    /// Clicks into the Local shell field and types `text` over what it
+    /// holds; an empty `text` empties it.
+    fn type_shell(text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        click("settings_local_shell_field", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        if text.is_empty() {
+            cx.simulate_keystrokes("backspace");
+        } else {
+            cx.simulate_input(text);
+        }
+        cx.run_until_parked();
+    }
+
+    fn shell_field(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> String {
+        page.read_with(cx, |p, cx| p.local_shell.input.read(cx).value().to_string())
+    }
+
+    fn shell_note(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> (String, bool) {
+        page.read_with(cx, |p, _| (p.shell_note.text.clone(), p.shell_note.missing))
+    }
+
+    /// A file that is there, under the test's home.
+    fn a_program(root: &Entity<Root>, name: &str, cx: &mut VisualTestContext) -> std::path::PathBuf {
+        let path = settings_file(root, cx).parent().unwrap().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        path
+    }
+
+    #[gpui::test]
+    fn the_local_terminal_section_is_laid_out_as_dart_lays_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        // After Session Tabs and before Startup & Sessions, 24 px apart.
+        let title = b("settings_section:Local Terminal", cx);
+        assert_eq!(title.top() - b("settings_nexus_tab_width", cx).bottom(), px(24.0));
+        let (field, browse, page_bounds) = (b("settings_local_shell_field", cx), b("settings_local_shell_browse", cx), b("settings_page", cx));
+        // The field fills the row up to the button: 30 px high, 8 px, then
+        // `Browse…` (32 px high) at the page's right padding.
+        assert_eq!(field.left() - page_bounds.left(), px(24.0));
+        assert_eq!(field.size.height, px(30.0));
+        assert_eq!(browse.left() - field.right(), px(8.0));
+        assert_eq!(browse.size.height, px(32.0));
+        assert_eq!(page_bounds.right() - browse.right(), px(24.0));
+        // The row is 32 px high: 8 px of the section's padding and the
+        // 12 px label with 6 px under it lie between the title and it.
+        assert!(browse.top() - title.bottom() > px(8.0 + 12.0 + 6.0));
+        // `Use Default` is there only for a shell that is set.
+        assert!(cx.debug_bounds("settings_local_shell_reset").is_none());
+        let shell = a_program(&root, "shell.exe", cx);
+        store_and_sync(&root, &page, cx, |s| s.local_shell = shell.display().to_string());
+        let (field, browse, reset) = (b("settings_local_shell_field", cx), b("settings_local_shell_browse", cx), b("settings_local_shell_reset", cx));
+        assert_eq!(browse.left() - field.right(), px(8.0));
+        assert_eq!(reset.left() - browse.right(), px(8.0));
+        assert_eq!(reset.size.height, px(32.0));
+        assert_eq!(page_bounds.right() - reset.right(), px(24.0));
+        // The next section is 24 px under this one's 8 px of padding.
+        let note_bottom = b("settings_local_shell_hint", cx).bottom();
+        assert_eq!(b("settings_section:Startup & Sessions", cx).top() - note_bottom, px(8.0 + 24.0));
+    }
+
+    #[gpui::test]
+    fn typing_a_shell_and_enter_saves_it_trimmed(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert_eq!(shell_field(&page, cx), "");
+        type_shell("  wsl.exe  ", cx);
+        assert_eq!(stored(&root, cx).local_shell, "", "typing alone saves nothing");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).local_shell, "wsl.exe");
+        assert!(file(&root, cx).contains("local_shell: 'wsl.exe'\n"), "{}", file(&root, cx));
+        // Enter gives the focus up, and the field shows the stored text.
+        assert_eq!(shell_field(&page, cx), "wsl.exe");
+        assert_eq!(page.read_with(cx, |p, _| p.local_shell.saves), 1);
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn leaving_the_shell_field_saves_too(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_shell("cmd.exe", cx);
+        click_elsewhere(cx);
+        assert_eq!(stored(&root, cx).local_shell, "cmd.exe");
+        assert_eq!(shell_field(&page, cx), "cmd.exe");
+        // An emptied field is the default again.
+        type_shell("", cx);
+        click_elsewhere(cx);
+        assert_eq!(stored(&root, cx).local_shell, "");
+        assert!(cx.debug_bounds("settings_local_shell_reset").is_none());
+    }
+
+    #[gpui::test]
+    fn browse_fills_the_field_and_saves(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let shell = a_program(&root, "my shell.exe", cx);
+        click("settings_local_shell_browse", cx);
+        assert!(cx.did_prompt_for_paths());
+        let picked = shell.clone();
+        cx.simulate_path_prompt_response(move |options| {
+            // One file, not a folder, under the button `Use This Shell`.
+            assert!(options.files && !options.directories && !options.multiple);
+            assert_eq!(options.prompt.as_ref().map(|p| p.to_string()), label("Use This Shell"));
+            Some(vec![picked])
+        });
+        cx.run_until_parked();
+        let text = shell.display().to_string();
+        assert_eq!(stored(&root, cx).local_shell, text);
+        assert_eq!(shell_field(&page, cx), text);
+        assert_eq!(shell_note(&page, cx), (format!("New local tabs start {text}"), false));
+        assert!(cx.debug_bounds("settings_local_shell_reset").is_some());
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_cancelled_browse_changes_nothing(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| s.local_shell = "wsl.exe".into());
+        let before = file(&root, cx);
+        click("settings_local_shell_browse", cx);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(file(&root, cx), before);
+        assert_eq!(shell_field(&page, cx), "wsl.exe");
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn use_default_shows_only_for_a_set_shell_and_clears_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert!(cx.debug_bounds("settings_local_shell_reset").is_none());
+        store_and_sync(&root, &page, cx, |s| s.local_shell = "wsl.exe".into());
+        assert_eq!(shell_field(&page, cx), "wsl.exe");
+        click("settings_local_shell_reset", cx);
+        assert_eq!(stored(&root, cx).local_shell, "");
+        assert!(file(&root, cx).contains("local_shell: ''\n"), "{}", file(&root, cx));
+        assert_eq!(shell_field(&page, cx), "");
+        assert!(cx.debug_bounds("settings_local_shell_reset").is_none());
+
+        // Text typed and not yet saved goes too: the click leaves the
+        // field first, and the default is what is stored last.
+        type_shell("cmd.exe", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        type_shell("powershell.exe", cx);
+        click("settings_local_shell_reset", cx);
+        assert_eq!(stored(&root, cx).local_shell, "");
+        assert_eq!(shell_field(&page, cx), "");
+    }
+
+    #[gpui::test]
+    fn the_note_follows_the_setting(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let default = nexus_core::connection::local::default_local_shell();
+        assert_eq!(shell_note(&page, cx), (format!("Using {default}  (default)"), false));
+        // A bare name is found through PATH and never looked for.
+        store_and_sync(&root, &page, cx, |s| s.local_shell = "wsl.exe".into());
+        assert_eq!(shell_note(&page, cx), ("New local tabs start wsl.exe".to_string(), false));
+        // A path with nothing there.
+        let gone = settings_file(&root, cx).parent().unwrap().join("gone.exe").display().to_string();
+        let setting = gone.clone();
+        store_and_sync(&root, &page, cx, move |s| s.local_shell = setting.clone());
+        assert_eq!(shell_note(&page, cx), (format!("Not found: {gone}. New local tabs fall back to the default."), true));
+        // A folder is not a shell (Dart asks `File.existsSync`).
+        let folder = settings_file(&root, cx).parent().unwrap().display().to_string();
+        let setting = folder.clone();
+        store_and_sync(&root, &page, cx, move |s| s.local_shell = setting.clone());
+        assert_eq!(shell_note(&page, cx), (format!("Not found: {folder}. New local tabs fall back to the default."), true));
+        // A file that is there.
+        let shell = a_program(&root, "shell.exe", cx).display().to_string();
+        let setting = shell.clone();
+        store_and_sync(&root, &page, cx, move |s| s.local_shell = setting.clone());
+        assert_eq!(shell_note(&page, cx), (format!("New local tabs start {shell}"), false));
+    }
+
+    #[gpui::test]
+    fn a_shell_the_disk_refuses_is_told_and_the_field_goes_back(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        refuse_writes(&root, cx);
+        type_shell("wsl.exe", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let told = toast(&root, cx).expect("a toast");
+        assert!(told.starts_with("Settings were not saved: settings file i/o failed"), "{told}");
+        assert_eq!(stored(&root, cx).local_shell, "");
+        assert_eq!(shell_field(&page, cx), "");
+        assert_eq!(page.read_with(cx, |p, _| p.local_shell.saves), 1);
     }
 }
