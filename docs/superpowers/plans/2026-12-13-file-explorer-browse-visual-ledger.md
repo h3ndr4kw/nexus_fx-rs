@@ -43,7 +43,7 @@ dialog in `file_explorer_view.dart`.
   pane and is not saved to the session.
 - **Every pick of a node is told** in the status bar: `Connecting to {label}...`, then
   `Connected to {label}`; this computer too (`Local`).
-- **The appearance dialog** (`EXPLORER APPEARANCE & FONT SETTINGS`) has the density, font,
+- **The appearance dialog** (`Explorer Appearance & Font Settings`; Dart writes its titles in capitals and shows them in title case) has the density, font,
   icons and status bar tiles, with a preview. `Ctrl +` and `Ctrl -` step the density while it
   is open, as its footer says.
 - **The help dialog** lists the shortcuts in two columns.

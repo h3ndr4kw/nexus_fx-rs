@@ -63,6 +63,44 @@ fn eye(obscured: bool, p: &AppPalette, on_click: impl Fn(&mut Window, &mut App) 
         .into_any_element()
 }
 
+/// `_displayTitle`: the explorer's dialogs name themselves in capitals and
+/// are shown in title case: "DRAG & DROP TRANSFER" is "Drag & Drop
+/// Transfer". A word with a small letter in it and a known acronym stay;
+/// a small word after the first is all small.
+pub fn display_title(title: &str) -> String {
+    const ACRONYMS: [&str; 11] = ["SSH", "SFTP", "FTP", "OAM", "FE", "NM", "IP", "URL", "PCAP", "OK", "ID"];
+    const SMALL: [&str; 11] = ["to", "of", "and", "with", "for", "in", "on", "the", "a", "an", "or"];
+    let chars: Vec<char> = title.chars().collect();
+    let mut out = String::with_capacity(title.len());
+    let mut first = true;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_alphabetic() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '\'') {
+            i += 1;
+        }
+        let word: String = chars[start..i].iter().collect();
+        let is_first = std::mem::replace(&mut first, false);
+        if word.len() < 2 || word != word.to_uppercase() || ACRONYMS.contains(&word.as_str()) {
+            out.push_str(&word);
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if !is_first && SMALL.contains(&lower.as_str()) {
+            out.push_str(&lower);
+        } else {
+            out.push_str(&word[..1]);
+            out.push_str(&lower[1..]);
+        }
+    }
+    out
+}
+
 // ---- the typed path ----
 
 /// `FileExplorerPromptDialog` as `CHANGE DIRECTORY`.
@@ -142,7 +180,7 @@ impl Render for PathDialog {
         let cancel = app_button("fe-path-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
         let this = cx.entity();
         let ok = app_button("fe-path-ok", "OK", move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
-        let header = AppDialogSpec { title: "CHANGE DIRECTORY".into(), icon: IconName::EditOutlined, danger: false, width: DIALOG_WIDTH };
+        let header = AppDialogSpec { title: display_title("CHANGE DIRECTORY").into(), icon: IconName::EditOutlined, danger: false, width: DIALOG_WIDTH };
         dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
     }
 }
@@ -225,7 +263,7 @@ impl Render for CredentialsDialog {
         let cancel = app_button("fe-cred-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
         let this = cx.entity();
         let ok = app_button("fe-cred-ok", self.action, move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
-        let header = AppDialogSpec { title: self.title.clone(), icon: IconName::Key, danger: false, width: FORM_WIDTH };
+        let header = AppDialogSpec { title: display_title(&self.title).into(), icon: IconName::Key, danger: false, width: FORM_WIDTH };
         dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
     }
 }
@@ -332,7 +370,7 @@ impl Render for CustomSshDialog {
         let cancel = app_button("fe-custom-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
         let this = cx.entity();
         let ok = app_button("fe-custom-ok", "Connect", move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
-        let header = AppDialogSpec { title: "CONNECT CUSTOM SSH".into(), icon: IconName::AddLink, danger: false, width: FORM_WIDTH };
+        let header = AppDialogSpec { title: display_title("CONNECT CUSTOM SSH").into(), icon: IconName::AddLink, danger: false, width: FORM_WIDTH };
         dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
     }
 }
@@ -609,7 +647,7 @@ impl Render for AppearanceDialog {
             .child("Ctrl +/- to zoom  ·  Changes are saved automatically")
             .into_any_element();
         let header = AppDialogSpec {
-            title: "EXPLORER APPEARANCE & FONT SETTINGS".into(),
+            title: display_title("EXPLORER APPEARANCE & FONT SETTINGS").into(),
             icon: IconName::Tune,
             danger: false,
             width: 600.0,
@@ -724,6 +762,17 @@ impl Render for HelpDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_in_capitals_are_shown_in_title_case() {
+        assert_eq!(display_title("EXPLORER APPEARANCE & FONT SETTINGS"), "Explorer Appearance & Font Settings");
+        assert_eq!(display_title("CONNECT CUSTOM SSH"), "Connect Custom SSH");
+        assert_eq!(display_title("MOVE TO OTHER PANE"), "Move to Other Pane");
+        assert_eq!(display_title("TO THE END"), "To the End");
+        assert_eq!(display_title("Credentials for SSH (10.0.0.1)"), "Credentials for SSH (10.0.0.1)");
+        assert_eq!(display_title("Credentials for F5-PROD"), "Credentials for F5-Prod");
+        assert_eq!(display_title("A B"), "A B");
+    }
 
     #[test]
     fn a_port_that_is_none_is_22() {
