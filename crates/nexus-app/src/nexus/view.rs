@@ -21,8 +21,7 @@ use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 use crate::assets::IconName;
 use crate::nexus::status_bar::{bar_state, render_status_bar};
 use crate::nexus::tab_strip::{
-    DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, close_all_look, list_pad_left, status_dot_color, tab_metrics,
-    tab_width,
+    DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, list_pad_left, status_dot_color, tab_metrics, tab_width,
 };
 use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
 use crate::palette::items::{PaletteEntry, palette_entries};
@@ -34,6 +33,7 @@ use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
+use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
 
 /// The grid a session opens with; its terminal view resizes it to fit.
 const OPEN_GRID: (u16, u16) = (80, 24);
@@ -438,58 +438,27 @@ impl NexusView {
         let session = tab.session;
         let look = tab_metrics(style, active, self.hovered == Some(session), p, body);
         let status = self.workspace.status(session);
-        let weight = match look.label_weight {
-            700 => FontWeight::BOLD,
-            600 => FontWeight::SEMIBOLD,
-            _ => FontWeight::NORMAL,
-        };
         let close_selector = selector.replacen("nexus-tab", "nexus-tab-close", 1);
-        let close = div()
-            .debug_selector(move || close_selector)
-            .id(("nexus-tab-close", session.0))
-            .flex_shrink_0()
-            .ml(px(look.close_gap))
-            .p(px(look.close_pad))
-            .rounded(px(4.0))
-            .when(!look.close_visible, |d| d.invisible())
-            .when_some(look.close_hover, |d, c| d.hover(move |s| s.bg(c.hsla())))
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close_tab(session, cx)))
-            .child(svg().path(IconName::Close.path()).size(px(look.close_icon_size)).text_color(look.close_color.hsla()));
-        let [mt, mr, mb, ml] = look.margin;
-        // The tab's slot: its whole place in the strip, margins included
-        // (Dart's `MouseRegion` and `SizedBox` are around the margin too).
-        // Hover and clicks belong to the slot, so a look whose margins
-        // change under the pointer cannot lose its own hover.
-        let slot = div()
-            .debug_selector(move || selector)
-            .id(("nexus-tab", session.0))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .flex_row()
-            .items_stretch()
-            .when_some(width, |d, w| d.w(px(w)));
-        let mut el = div()
-            .id(("nexus-tab-box", session.0))
-            .flex_1()
-            .min_w_0()
-            .mt(px(mt))
-            .mr(px(mr))
-            .mb(px(mb))
-            .ml(px(ml))
-            .pl(px(look.pad_left))
-            .pr(px(look.pad_right))
-            .flex()
-            .flex_row()
-            .items_center()
-            .rounded_tl(px(look.radius_top))
-            .rounded_tr(px(look.radius_top))
-            .rounded_bl(px(look.radius_bottom))
-            .rounded_br(px(look.radius_bottom))
-            .when_some(look.background, |d, c| d.bg(c.hsla()));
-        el = apply_border(el, style, &look.border);
+        let this = cx.entity().downgrade();
+        let slot = tab_slot(TabSlot {
+            ids: [("nexus-tab", session.0).into(), ("nexus-tab-box", session.0).into(), ("nexus-tab-close", session.0).into()],
+            selectors: [selector, close_selector],
+            look,
+            style,
+            width,
+            lead: div()
+                .size(px(DOT_SIZE))
+                .mr(px(DOT_GAP))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(status_dot_color(status.as_ref(), p).hsla())
+                .into_any_element(),
+            title: tab.title.clone().into(),
+            close_tooltip: None,
+            on_close: Rc::new(move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.close_tab(session, cx));
+            }),
+        });
         slot.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             let next = if *hovered {
                 Some(session)
@@ -508,29 +477,6 @@ impl NexusView {
             cx.stop_propagation();
             this.tab_menu(session, e, window, cx);
         }))
-        .child(
-            el.child(
-            div()
-                .size(px(DOT_SIZE))
-                .mr(px(DOT_GAP))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(status_dot_color(status.as_ref(), p).hsla()),
-        )
-        .child(
-            div()
-                .text_size(px(look.label_size))
-                .font_weight(weight)
-                .text_color(look.label_color.hsla())
-                // One line, with an ellipsis when the tab is narrower than
-                // the label; a fixed-width tab keeps the close button at its
-                // right edge.
-                .when(width.is_some(), |d| d.flex_1().min_w_0().truncate())
-                .when(width.is_none(), |d| d.whitespace_nowrap())
-                .child(tab.title.clone()),
-        )
-        .child(close),
-        )
         .into_any_element()
     }
 
@@ -654,49 +600,10 @@ impl NexusView {
     }
 
     fn close_all_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let look = close_all_look(style, p);
-        let error = p.error;
-        div()
-            .flex_shrink_0()
-            .h(px(STRIP_HEIGHT))
-            .pl(px(look.pad.0))
-            .pr(px(look.pad.1))
-            .flex()
-            .items_center()
-            .when(look.divider, |d| d.border_l_1().border_color(p.input_border.hsla()))
-            .child(
-                div()
-                    .id("nexus-close-all")
-                    .px(px(8.0))
-                    .py(px(3.5))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(look.border.hsla())
-                    .bg(look.fill.hsla())
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(error.with_alpha(0.15).hsla()))
-                    .tooltip(dart_tooltip("Close all tabs"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.confirm_close_all(window, cx)))
-                    .when(look.icon, |d| {
-                        d.child(
-                            svg()
-                                .path(IconName::DeleteOutlineRounded.path())
-                                .size(px(14.0))
-                                .mr(px(4.5))
-                                .text_color(look.foreground.hsla()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(if look.weight == 600 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                            .text_color(look.foreground.hsla())
-                            .child("Close All"),
-                    ),
-            )
+        let this = cx.entity().downgrade();
+        close_all_button("nexus-close-all", style, STRIP_HEIGHT, "Close all tabs", p, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.confirm_close_all(window, cx));
+        })
     }
 
     /// `StyledTabBarFrame` around the strip row.
@@ -729,17 +636,7 @@ impl NexusView {
         } else {
             div().size_full().flex().flex_row().child(self.tab_list(Pane::Left, style, p, body, cx)).children(tools(self, cx))
         };
-        let frame = div().flex_shrink_0().h(px(STRIP_HEIGHT)).bg(p.surface.hsla());
-        if style == TabStyle::Attached {
-            // The edge sits behind the tabs so the active one covers it.
-            frame
-                .relative()
-                .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(p.input_border.hsla()))
-                .child(div().absolute().inset_0().child(row))
-                .into_any_element()
-        } else {
-            frame.border_b_1().border_color(p.input_border.hsla()).child(row).into_any_element()
-        }
+        tab_frame(style, STRIP_HEIGHT, p, row)
     }
 
     /// `_buildPaneStack`: the active tab's body.
@@ -767,35 +664,6 @@ impl NexusView {
             .child(body)
             .into_any_element()
     }
-}
-
-fn apply_border(mut el: gpui::Stateful<Div>, style: TabStyle, border: &[crate::nexus::tab_strip::Side; 4]) -> gpui::Stateful<Div> {
-    let [top, right, bottom, left] = *border;
-    if style == TabStyle::Pill || (top.is_some() && [right, bottom, left] == [top; 3]) {
-        // A pill, or an attached tab hovered into one: a border all round.
-        // Flutter keeps a transparent 1 px border on inactive pills.
-        let color = top.map_or(gpui::transparent_black(), |(c, _)| c.hsla());
-        return el.border_1().border_color(color);
-    }
-    // Only one colour per element in gpui: every drawn side here shares
-    // one, except classic's active underline (handled with a child bar).
-    let color = [top, right, left, bottom].iter().flatten().next().map(|(c, _)| c.hsla());
-    if let Some(color) = color {
-        el = el.border_color(color);
-    }
-    if top.is_some() {
-        el = el.border_t_1();
-    }
-    if left.is_some() {
-        el = el.border_l_1();
-    }
-    if right.is_some() {
-        el = el.border_r_1();
-    }
-    if let Some((c, w)) = bottom {
-        el = el.relative().pb(px(w)).child(div().absolute().left_0().right_0().bottom_0().h(px(w)).bg(c.hsla()));
-    }
-    el
 }
 
 /// `_buildEmptyPaneState`.
