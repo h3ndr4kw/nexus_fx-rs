@@ -286,6 +286,71 @@ pub fn text_button(
     material_button(id, None, label, on_press, taps, p).px(px(12.0))
 }
 
+/// What a `_buildFolderRow` shows.
+pub struct FolderRow {
+    /// The Dart key of the row. The two lines are `<key>_text`.
+    pub key: &'static str,
+    /// `<key>_choose`.
+    pub choose: &'static str,
+    /// `<key>_reset`.
+    pub reset: &'static str,
+    pub title: &'static str,
+    /// The folder in use.
+    pub folder: String,
+    /// The setting is empty: the folder is the app's own.
+    pub is_default: bool,
+}
+
+/// The line under the title of a folder row.
+pub fn folder_label(folder: &str, is_default: bool) -> String {
+    if is_default { format!("{folder}  (default)") } else { folder.to_string() }
+}
+
+/// `_buildFolderRow`: a `ListTile` of two lines without padding at its
+/// sides (64 px high at Windows' compact density): the title over the
+/// folder in use, then `Use Default` while a folder is set, 8 px and
+/// `Choose Folder…`.
+pub fn folder_row(
+    row: FolderRow,
+    on_choose: impl Fn(&mut Window, &mut App) + 'static,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
+    p: &AppPalette,
+) -> Div {
+    let key = row.key;
+    div()
+        .debug_selector(move || key.to_string())
+        .h(px(64.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .child(
+            div()
+                .debug_selector(move || format!("{key}_text"))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                // `bodyLarge` and `bodyMedium` give the lines 1.5 and 1.43
+                // of the text's size.
+                .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(p.primary_text().hsla()).child(row.title))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .line_height(px(15.73))
+                        .text_color(p.muted().hsla())
+                        .truncate()
+                        .child(folder_label(&row.folder, row.is_default)),
+                ),
+        )
+        // `horizontalTitleGap` (16 px), less 4 px at compact density.
+        .child(div().w(px(12.0)).flex_shrink_0())
+        .when(!row.is_default, |d| d.child(text_button(row.reset, "Use Default", on_reset, taps, p)))
+        .child(div().w(px(8.0)).flex_shrink_0())
+        .child(outlined_button(row.choose, Some(IconName::FolderOpen), "Choose Folder…", on_choose, taps, p))
+}
+
 /// What a `_stepperRow` shows.
 pub struct StepRow {
     /// The Dart id: the buttons are `settings_<id>_minus` and `_plus`.
@@ -473,5 +538,12 @@ mod tests {
         taps.down("a", at(10.0, 10.0));
         taps.forget();
         assert!(!taps.up("a", at(10.0, 10.0)));
+    }
+
+    #[test]
+    fn a_folder_row_names_the_folder_in_use() {
+        // `'$effective  (default)'`: two spaces.
+        assert_eq!(folder_label(r"C:\Users\u\Documents\NexusFX\logs", true), r"C:\Users\u\Documents\NexusFX\logs  (default)");
+        assert_eq!(folder_label(r"D:\Logs", false), r"D:\Logs");
     }
 }

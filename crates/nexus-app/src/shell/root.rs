@@ -185,6 +185,11 @@ impl Root {
             SettingsEvent::Toast(text, kind, duration) => root.show_toast(text.clone(), *kind, *duration, cx),
             // The page wrote it already.
             SettingsEvent::AppTheme(theme) => root.show_app_theme(*theme, cx),
+            // The banners tell what the storage could not read.
+            SettingsEvent::SessionsReopened => {
+                root.banners = Self::current_banners(&root.workspace);
+                cx.notify();
+            }
         });
         Root {
             title,
@@ -412,6 +417,11 @@ impl Root {
         if self.nav.page == Page::Settings {
             self.settings_page.update(cx, |page, cx| page.shown(cx));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn banner_texts(&self) -> Vec<String> {
+        self.banners.iter().map(|b| b.text.to_string()).collect()
     }
 
     #[cfg(test)]

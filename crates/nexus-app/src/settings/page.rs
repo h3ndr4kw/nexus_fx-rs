@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
     Window, div, prelude::FluentBuilder, px, svg,
 };
@@ -22,7 +22,7 @@ use nexus_core::workspace::Workspace;
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    StepRow, Taps, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    FolderRow, StepRow, Taps, can_step_down, can_step_up, control_row, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
     section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button,
 };
 use crate::shell::toast::ToastKind;
@@ -37,6 +37,9 @@ pub enum SettingsEvent {
     Toast(SharedString, ToastKind, Duration),
     /// The app theme was saved: the window takes it.
     AppTheme(AppTheme),
+    /// The session storage was opened again, for another sessions folder:
+    /// what the root read from it at the start is to be read again.
+    SessionsReopened,
 }
 
 /// The Tab Width choices (`[0, ...kTabWidthChoices]`); 0 fits each label.
@@ -203,6 +206,29 @@ impl TextSetting {
     }
 }
 
+/// The two folders of the Logs section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderSetting {
+    Logs,
+    Sessions,
+}
+
+impl FolderSetting {
+    fn stored(self, s: &Settings) -> &str {
+        match self {
+            FolderSetting::Logs => &s.logs_folder,
+            FolderSetting::Sessions => &s.sessions_folder,
+        }
+    }
+
+    fn set(self, s: &mut Settings, folder: String) {
+        match self {
+            FolderSetting::Logs => s.logs_folder = folder,
+            FolderSetting::Sessions => s.sessions_folder = folder,
+        }
+    }
+}
+
 /// The field of a [`TextSetting`].
 struct TypedField {
     input: Entity<InputState>,
@@ -265,6 +291,8 @@ pub struct SettingsPage {
     shell_note: ShellNote,
     /// The press of a Material button under way.
     taps: Taps,
+    #[cfg(test)]
+    reopenings: usize,
     /// The writes asked for and not begun, oldest first. One runs at a
     /// time, so the file ends on the one asked for last.
     writes: VecDeque<Write>,
@@ -342,6 +370,8 @@ impl SettingsPage {
             local_shell,
             shell_note: shell_note_for(&stored.local_shell),
             taps: Taps::default(),
+            #[cfg(test)]
+            reopenings: 0,
             writes: VecDeque::new(),
             writing: false,
             fields_stale: false,
@@ -545,6 +575,79 @@ impl SettingsPage {
     /// `Use Default`.
     fn reset_shell(&mut self, cx: &mut Context<Self>) {
         self.save(|s| s.local_shell.clear(), cx);
+    }
+
+    /// The folder `setting` puts to use, and whether it is the app's own
+    /// (`effectiveLogsFolder`, `effectiveSessionsFolder`), by the rules
+    /// the workspace goes by: a blank setting is the default.
+    fn folder_in_use(&self, setting: FolderSetting) -> (String, bool) {
+        let picked = setting.stored(&self.stored).trim();
+        if !picked.is_empty() {
+            return (picked.to_string(), false);
+        }
+        let paths = self.workspace.paths();
+        let default = match setting {
+            FolderSetting::Logs => paths.default_logs_dir(),
+            FolderSetting::Sessions => paths.default_sessions_dir(),
+        };
+        (default.display().to_string(), true)
+    }
+
+    /// `Choose Folder…`: the folder picker, under the button
+    /// `Use This Folder`.
+    fn choose_folder(&mut self, setting: FolderSetting, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use This Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = picked.await;
+            let _ = this.update(cx, |page, cx| {
+                let Some(folder) = page.picked(outcome, cx) else { return };
+                page.set_folder(setting, folder.display().to_string(), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `setLogsFolder` and `setSessionsFolder`; `""` is the default
+    /// folder. Session logs begun from now on go to the new logs folder:
+    /// the workspace reads the setting as a session opens.
+    fn set_folder(&mut self, setting: FolderSetting, folder: String, cx: &mut Context<Self>) {
+        let folder = folder.trim().to_string();
+        self.save_then(
+            move |s| setting.set(s, folder.clone()),
+            move |page, saved, cx| {
+                // Dart opens the storage again after `setSessionsFolder`,
+                // also for the folder in use. Not after a refused write:
+                // the sessions would be of a folder the file does not name.
+                if saved && setting == FolderSetting::Sessions {
+                    page.reopen_sessions(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// `openStorage` for the folder the settings now name. Nothing is
+    /// moved or deleted, and open tabs stay connected.
+    fn reopen_sessions(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.reopenings += 1;
+        }
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            // Reads the folder.
+            cx.background_executor().spawn(async move { workspace.reopen_sessions() }).await;
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(SettingsEvent::SessionsReopened);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
     }
 
     /// `setAppTheme`. The root owns the theme of the window; it takes the
@@ -808,6 +911,32 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// `_buildLogsFolderRow` and `_buildSessionsFolderRow`.
+    fn render_folder_row(&self, setting: FolderSetting, p: &AppPalette, cx: &mut Context<Self>) -> Div {
+        let (choose, reset) = (cx.weak_entity(), cx.weak_entity());
+        let (folder, is_default) = self.folder_in_use(setting);
+        let (key, choose_id, reset_id, title) = match setting {
+            FolderSetting::Logs => ("settings_logs_folder", "settings_logs_folder_choose", "settings_logs_folder_reset", "Logs folder"),
+            FolderSetting::Sessions => (
+                "settings_sessions_folder",
+                "settings_sessions_folder_choose",
+                "settings_sessions_folder_reset",
+                "Sessions folder",
+            ),
+        };
+        folder_row(
+            FolderRow { key, choose: choose_id, reset: reset_id, title, folder, is_default },
+            move |_, cx| {
+                let _ = choose.update(cx, |page, cx| page.choose_folder(setting, cx));
+            },
+            move |_, cx| {
+                let _ = reset.update(cx, |page, cx| page.set_folder(setting, String::new(), cx));
+            },
+            &self.taps,
+            p,
+        )
+    }
+
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
     fn render_startup_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.global::<Theme>().palette();
@@ -904,6 +1033,16 @@ impl Render for SettingsPage {
             .child(section_title("Local Terminal", p))
             .child(self.render_local_shell(p, cx))
             .child(space(24.0))
+            .child(section_title("Logs", p))
+            .child(self.render_folder_row(FolderSetting::Logs, p, cx))
+            .child(self.render_folder_row(FolderSetting::Sessions, p, cx))
+            // Dart's sentence begins `app.log and session logs`; this app
+            // writes no `app.log`.
+            .child(
+                note("Session logs (nexus/<date>/). Logs already written stay where they are.", p)
+                    .debug_selector(|| "settings_logs_note".to_string()),
+            )
+            .child(space(24.0))
             .child(section_title("Startup & Sessions", p))
             .child(self.render_startup_tile(cx))
             .child(space(24.0));
@@ -974,7 +1113,25 @@ mod tests {
         std::fs::read_to_string(settings_file(root, cx)).unwrap_or_default()
     }
 
+    /// Scrolls the page down until `selector` is all in it: what is under
+    /// the window's edge cannot be clicked.
+    fn scroll_to(selector: &'static str, cx: &mut VisualTestContext) {
+        use gpui::{ScrollDelta, ScrollEvent, point};
+        let Some(page) = cx.debug_bounds("settings_page") else { return };
+        let target = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        let under = target.bottom() - page.bottom();
+        if under > px(0.0) {
+            cx.simulate_event(ScrollEvent {
+                position: page.center(),
+                delta: ScrollDelta::Pixels(point(px(0.0), -(under + px(8.0)))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+    }
+
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        scroll_to(selector, cx);
         let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn")).center();
         cx.simulate_click(at, Modifiers::default());
         cx.run_until_parked();
@@ -1924,7 +2081,7 @@ mod tests {
         assert_eq!(page_bounds.right() - reset.right(), px(24.0));
         // The next section is 24 px under this one's 8 px of padding.
         let note_bottom = b("settings_local_shell_hint", cx).bottom();
-        assert_eq!(b("settings_section:Startup & Sessions", cx).top() - note_bottom, px(8.0 + 24.0));
+        assert_eq!(b("settings_section:Logs", cx).top() - note_bottom, px(8.0 + 24.0));
     }
 
     #[gpui::test]
@@ -2182,5 +2339,309 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.did_prompt_for_paths());
         assert_eq!(toast(&root, cx), None);
+    }
+
+    /// A folder under the test's Documents.
+    fn a_folder(root: &Entity<Root>, name: &str, cx: &mut VisualTestContext) -> PathBuf {
+        let folder = root.read_with(cx, |r, _| r.workspace().paths().documents().join(name));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// Such a folder with the session `id` in it, written as the app
+    /// writes it.
+    fn a_sessions_folder(root: &Entity<Root>, name: &str, id: &str, cx: &mut VisualTestContext) -> PathBuf {
+        use nexus_core::sessions::manager::SessionManager;
+        use nexus_core::sessions::model::SessionProfile;
+        let folder = a_folder(root, name, cx);
+        let mut m = SessionManager::open_storage(folder.clone(), folder.join("no-legacy.json"));
+        m.create_session(SessionProfile::new(id.into(), id.into(), chrono::Local::now().naive_local())).unwrap();
+        folder
+    }
+
+    fn session_ids(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<String> {
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let m = sessions.lock().unwrap();
+        let mut ids: Vec<String> = m.sessions().iter().map(|s| s.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Where the sessions are kept, and why they could not be read.
+    fn storage(root: &Entity<Root>, cx: &mut VisualTestContext) -> (PathBuf, Option<String>) {
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let m = sessions.lock().unwrap();
+        (m.storage_folder().to_path_buf(), m.load_error().map(str::to_owned))
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn tree(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let (mut out, mut todo) = (Vec::new(), vec![dir.to_path_buf()]);
+        while let Some(dir) = todo.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for path in entries.flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    out.push((path, bytes));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Presses a `Choose Folder…` and answers its picker.
+    fn pick_folder(choose: &'static str, folder: Option<&std::path::Path>, cx: &mut VisualTestContext) {
+        click(choose, cx);
+        assert!(cx.did_prompt_for_paths(), "{choose} opens the picker");
+        let folder = folder.map(|f| f.to_path_buf());
+        cx.simulate_path_prompt_response(move |options| {
+            // One folder, under the button `Use This Folder`.
+            assert!(options.directories && !options.files && !options.multiple);
+            assert_eq!(options.prompt.as_ref().map(|p| p.to_string()), label("Use This Folder"));
+            folder.map(|f| vec![f])
+        });
+        cx.run_until_parked();
+    }
+
+    fn folder_in_use(page: &Entity<SettingsPage>, setting: FolderSetting, cx: &mut VisualTestContext) -> (String, bool) {
+        page.read_with(cx, |p, _| p.folder_in_use(setting))
+    }
+
+    fn banners(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<String> {
+        root.read_with(cx, |r, _| r.banner_texts())
+    }
+
+    const FOLDER_ROWS: [(&str, &str, &str, &str); 2] = [
+        ("settings_logs_folder", "settings_logs_folder_text", "settings_logs_folder_choose", "settings_logs_folder_reset"),
+        (
+            "settings_sessions_folder",
+            "settings_sessions_folder_text",
+            "settings_sessions_folder_choose",
+            "settings_sessions_folder_reset",
+        ),
+    ];
+
+    #[gpui::test]
+    fn the_logs_section_is_laid_out_as_dart_lays_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+        };
+        let page_box = bounds("settings_page", cx);
+        let title = bounds("settings_section:Logs", cx);
+        let sentence = bounds("settings_logs_note", cx);
+        // Between Local Terminal and Startup & Sessions, 24 px from each.
+        assert_eq!(title.top() - bounds("settings_local_shell_hint", cx).bottom(), px(8.0 + 24.0));
+        assert_eq!(bounds("settings_section:Startup & Sessions", cx).top() - sentence.bottom(), px(24.0));
+
+        // Two tiles of two lines under the title, then the sentence.
+        let mut top = title.bottom();
+        for (row, text, choose, reset) in FOLDER_ROWS {
+            let (row, text, choose) = (bounds(row, cx), bounds(text, cx), bounds(choose, cx));
+            assert_eq!((row.top(), row.size.height), (top, px(64.0)));
+            assert_eq!((row.left() - page_box.left(), row.size.width), (px(24.0), page_box.size.width - px(48.0)));
+            // `Choose Folder…` ends the row, in its middle; the gap of a
+            // `ListTile` and the 8 px of the row before it.
+            assert_eq!((choose.right(), choose.size.height, choose.top() - row.top()), (row.right(), px(32.0), px(16.0)));
+            assert_eq!((text.left(), choose.left() - text.right()), (row.left(), px(12.0 + 8.0)));
+            // The two lines are in the middle of the tile, to the pixel.
+            let (over, under) = (text.top() - row.top(), row.bottom() - text.bottom());
+            assert!((over - under).abs() <= px(1.0) && over > px(14.0), "{over:?} over, {under:?} under");
+            assert!(cx.debug_bounds(reset).is_none(), "{reset}: the default folder has no Use Default");
+            top = row.bottom();
+        }
+        assert_eq!(sentence.top(), top);
+
+        // The folders in use are the app's own.
+        let paths = root.read_with(cx, |r, _| r.workspace().paths().clone());
+        assert_eq!(folder_in_use(&page, FolderSetting::Logs, cx), (paths.default_logs_dir().display().to_string(), true));
+        assert_eq!(
+            folder_in_use(&page, FolderSetting::Sessions, cx),
+            (paths.default_sessions_dir().display().to_string(), true)
+        );
+
+        // A folder of the user's: `Use Default`, 8 px, `Choose Folder…`.
+        store_and_sync(&root, &page, cx, |s| {
+            s.logs_folder = r"D:\Logs".into();
+            s.sessions_folder = r"D:\Team".into();
+        });
+        for (_, text, choose, reset) in FOLDER_ROWS {
+            let (text, choose, reset) = (bounds(text, cx), bounds(choose, cx), bounds(reset, cx));
+            assert_eq!((reset.left() - text.right(), choose.left() - reset.right()), (px(12.0), px(8.0)));
+            assert_eq!((reset.top(), reset.size.height), (choose.top(), px(32.0)));
+        }
+        assert_eq!(folder_in_use(&page, FolderSetting::Logs, cx), (r"D:\Logs".to_string(), false));
+        assert_eq!(folder_in_use(&page, FolderSetting::Sessions, cx), (r"D:\Team".to_string(), false));
+    }
+
+    #[gpui::test]
+    fn choosing_a_logs_folder_saves_it_and_use_default_clears_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let default = folder_in_use(&page, FolderSetting::Logs, cx);
+        let folder = a_folder(&root, "my logs", cx);
+        pick_folder("settings_logs_folder_choose", Some(&folder), cx);
+        let text = folder.display().to_string();
+        assert_eq!(stored(&root, cx).logs_folder, text);
+        assert_eq!(folder_in_use(&page, FolderSetting::Logs, cx), (text, false));
+        assert!(file(&root, cx).contains("logs_folder: '"), "{}", file(&root, cx));
+
+        click("settings_logs_folder_reset", cx);
+        assert_eq!(stored(&root, cx).logs_folder, "");
+        assert!(file(&root, cx).contains("logs_folder: ''\n"), "{}", file(&root, cx));
+        assert_eq!(folder_in_use(&page, FolderSetting::Logs, cx), default);
+        assert!(cx.debug_bounds("settings_logs_folder_reset").is_none());
+        // The sessions are no business of the logs folder.
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 0);
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn choosing_a_sessions_folder_reopens_the_sessions_there(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let (default, _) = storage(&root, cx);
+        let default_before = tree(&default);
+        assert!(!default_before.is_empty(), "the start put the local profile in the default folder");
+        let team = a_sessions_folder(&root, "team sessions", "sess_team", cx);
+        let team_before = tree(&team);
+        assert!(!session_ids(&root, cx).contains(&"sess_team".to_string()));
+
+        pick_folder("settings_sessions_folder_choose", Some(&team), cx);
+        assert_eq!(stored(&root, cx).sessions_folder, team.display().to_string());
+        assert!(session_ids(&root, cx).contains(&"sess_team".to_string()), "{:?}", session_ids(&root, cx));
+        assert_eq!(storage(&root, cx), (team.clone(), None));
+        assert_eq!(folder_in_use(&page, FolderSetting::Sessions, cx), (team.display().to_string(), false));
+        assert!(cx.debug_bounds("settings_sessions_folder_reset").is_some());
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 1);
+        // Nothing was moved, deleted or rewritten in either folder.
+        assert_eq!((tree(&default), tree(&team)), (default_before, team_before));
+        assert_eq!((toast(&root, cx), modal_count(&root, cx), banners(&root, cx)), (None, 0, Vec::new()));
+    }
+
+    // Dart opens the storage again after `setSessionsFolder`, also when
+    // the folder is the one in use.
+    #[gpui::test]
+    fn choosing_the_folder_in_use_again_reads_it_again(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let team = a_sessions_folder(&root, "team", "sess_team", cx);
+        pick_folder("settings_sessions_folder_choose", Some(&team), cx);
+        // Another program puts a session there.
+        a_sessions_folder(&root, "team", "sess_late", cx);
+        assert!(!session_ids(&root, cx).contains(&"sess_late".to_string()));
+
+        pick_folder("settings_sessions_folder_choose", Some(&team), cx);
+        assert!(session_ids(&root, cx).contains(&"sess_late".to_string()), "{:?}", session_ids(&root, cx));
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 2);
+    }
+
+    #[gpui::test]
+    fn use_default_goes_back_to_the_default_sessions_folder(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let home = (session_ids(&root, cx), storage(&root, cx));
+        let team = a_sessions_folder(&root, "team", "sess_team", cx);
+        pick_folder("settings_sessions_folder_choose", Some(&team), cx);
+        assert_ne!(session_ids(&root, cx), home.0);
+
+        click("settings_sessions_folder_reset", cx);
+        assert_eq!(stored(&root, cx).sessions_folder, "");
+        assert_eq!((session_ids(&root, cx), storage(&root, cx)), home);
+        assert!(folder_in_use(&page, FolderSetting::Sessions, cx).1);
+        assert!(cx.debug_bounds("settings_sessions_folder_reset").is_none());
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 2);
+    }
+
+    #[gpui::test]
+    fn a_sessions_folder_that_is_a_file_makes_the_list_read_only_and_writes_nothing(cx: &mut TestAppContext) {
+        use nexus_core::sessions::model::SessionProfile;
+        let (root, _page, cx) = shown(cx);
+        let home = storage(&root, cx);
+        let default_before = tree(&home.0);
+        let file = a_folder(&root, "stuff", cx).join("not-a-folder.txt");
+        std::fs::write(&file, b"keep me").unwrap();
+        assert_eq!(banners(&root, cx), Vec::<String>::new());
+
+        pick_folder("settings_sessions_folder_choose", Some(&file), cx);
+        // The setting is kept, as in Dart; the list says why it is empty…
+        assert_eq!(stored(&root, cx).sessions_folder, file.display().to_string());
+        assert!(storage(&root, cx).1.is_some(), "a file cannot be a sessions folder");
+        // …and takes no session.
+        {
+            let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+            let mut m = sessions.lock().unwrap();
+            let new = SessionProfile::new("sess_x".into(), "X".into(), chrono::Local::now().naive_local());
+            assert!(m.create_session(new).is_err());
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
+        assert_eq!(tree(&home.0), default_before);
+        // The banner of the start is up, for the file.
+        let up = banners(&root, cx);
+        assert_eq!(up.len(), 1, "{up:?}");
+        assert!(up[0].contains("not-a-folder.txt"), "{up:?}");
+
+        // Back to the default folder: the banner goes with the problem.
+        click("settings_sessions_folder_reset", cx);
+        assert_eq!(storage(&root, cx), home);
+        assert_eq!(banners(&root, cx), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    fn a_cancelled_folder_picker_changes_nothing(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let before = (file(&root, cx), session_ids(&root, cx), storage(&root, cx));
+        for (_, _, choose, _) in FOLDER_ROWS {
+            pick_folder(choose, None, cx);
+        }
+        assert_eq!((file(&root, cx), session_ids(&root, cx), storage(&root, cx)), before);
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 0);
+        assert_eq!(toast(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_refused_save_does_not_reopen_the_sessions(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let before = (session_ids(&root, cx), storage(&root, cx));
+        let team = a_sessions_folder(&root, "team", "sess_team", cx);
+        refuse_writes(&root, cx);
+
+        pick_folder("settings_sessions_folder_choose", Some(&team), cx);
+        let told = toast(&root, cx).unwrap_or_default();
+        assert!(told.starts_with("Settings were not saved: "), "{told}");
+        assert_eq!(stored(&root, cx).sessions_folder, "");
+        assert_eq!((session_ids(&root, cx), storage(&root, cx)), before);
+        assert_eq!(page.read_with(cx, |p, _| p.reopenings), 0);
+        assert!(folder_in_use(&page, FolderSetting::Sessions, cx).1);
+        assert!(cx.debug_bounds("settings_sessions_folder_reset").is_none());
+    }
+
+    // The question about the sessions of the old single file is asked at
+    // the start only, as in Dart.
+    #[gpui::test]
+    fn the_move_question_is_not_asked_after_a_folder_change(cx: &mut TestAppContext) {
+        use nexus_core::sessions::manager::SessionManager;
+        use nexus_core::sessions::model::SessionProfile;
+        let mut legacy = PathBuf::new();
+        let (root, _page, cx) = shown_with(cx, |paths| {
+            let mut m = SessionManager::load(paths.legacy_sessions_file());
+            m.create_session(SessionProfile::new("web".into(), "web01".into(), chrono::Local::now().naive_local())).unwrap();
+            legacy = paths.legacy_sessions_file();
+        });
+        let pending = |cx: &mut VisualTestContext| {
+            let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+            let m = sessions.lock().unwrap();
+            m.pending_migration()
+        };
+        assert!(pending(cx).is_some(), "the start would ask");
+        let before = std::fs::read(&legacy).unwrap();
+
+        let other = a_folder(&root, "other", cx);
+        pick_folder("settings_sessions_folder_choose", Some(&other), cx);
+        assert_eq!(modal_count(&root, cx), 0, "no question now");
+        assert!(pending(cx).is_some(), "it is asked at the next start");
+        assert!(session_ids(&root, cx).contains(&"web".to_string()), "the old file is still the one in use");
+        // Nothing is moved: the old file is as it was, the folder empty.
+        assert_eq!(std::fs::read(&legacy).unwrap(), before);
+        assert_eq!(tree(&other), Vec::new());
     }
 }

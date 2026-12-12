@@ -193,3 +193,49 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   starts WSL.
 - Type a path that does not exist: the note turns to the error colour.
 - `%SystemRoot%\System32\cmd.exe`: the note shows the expanded path.
+
+## Task 7: Logs
+
+**Built from** `settings_screen.dart` lines 668–675, `_buildLogsFolderRow`,
+`_buildSessionsFolderRow`, `_buildFolderRow` (838–904), `setLogsFolder` / `setSessionsFolder`
+(`settings_service.dart` 1421–1446) and Material 3's `ListTile` (Flutter SDK `list_tile.dart`).
+
+- The section **Logs** sits between Local Terminal and Startup & Sessions.
+- Two rows, `Logs folder` and `Sessions folder`, each 64 px high across the page: the title
+  (12 px) over the folder in use (11 px, muted, cut with an ellipsis), ending in `  (default)`
+  while the setting is empty. At the right `Choose Folder…` (outlined, folder icon), and
+  before it `Use Default` while a folder is set, 8 px between them.
+- Under the rows, 11 px muted: `Session logs (nexus/<date>/). Logs already written stay where
+  they are.`
+- `Choose Folder…` opens the folder picker with the button `Use This Folder` and saves the
+  folder picked; `Use Default` empties the setting.
+- Logs folder: session logs begun after the change go to the new folder.
+- Sessions folder: once the setting is written the session storage is opened again there, as
+  at the start of the app. Nothing is moved or deleted in either folder, open tabs stay
+  connected, and choosing the folder already in use reads it again (as in Dart). A folder that
+  cannot be read leaves the list read-only and puts up the banner the start would put up;
+  the banner goes when a readable folder is chosen.
+
+**Differs because**
+
+- The sentence does not name `app.log`: this app writes none (design, decision 7).
+- The picker opens where Windows last left it, not in the folder in use: gpui cannot say
+  where a picker starts (design 8.1).
+- The default sessions folder is `%USERPROFILE%\.nexus_fx-rs\Sessions`, not Dart's
+  `Documents\NexusFX\Sessions`: the Rust app never writes Dart's data.
+- After a refused write of the settings the storage is not opened again and a toast tells
+  why; Dart opens it anyway (design 5.6).
+- `Move sessions to files?` is not asked after a folder change, as in Dart; with sessions
+  still in the old single file, that file stays the one in use until the next start.
+- The folder icon is `folder_open`, as on `Browse…`.
+
+**To check**
+
+- The two rows next to Dart's: the height of the tiles (64 px), the two lines in the middle,
+  the long path cut with `…` before the buttons, the 12 px before `Use Default`.
+- `Choose Folder…` on the Sessions folder with the Dart app's folder
+  (`Documents\NexusFX\Sessions`): the Sessions dialog lists Dart's sessions; `Use Default`
+  brings the Rust app's own back. (That shares the folder with the Dart app: both then write
+  it.)
+- A logs folder of your own: open a session with logging on, the log is under
+  `<folder>\nexus\<date>\`.
