@@ -147,7 +147,7 @@ pub fn spawn_ssh(
 ) -> ConnectionHandle {
     let (handle, commands) = ConnectionHandle::channel();
     let _ = io.status.send(ConnectionStatus::Connecting);
-    let check = HostCheck { verifier, session, cancel: handle.cancel_signal() };
+    let check = HostCheck { verifier, session, cancel: handle.cancel_signal(), reply_limit: None };
     runtime.spawn(run(spec, size, io, check, commands));
     handle
 }
@@ -170,6 +170,18 @@ struct HostCheck {
     verifier: Arc<HostKeyVerifier>,
     session: Option<u64>,
     cancel: watch::Receiver<bool>,
+    /// How long the server may take to answer a login, and a jump host to
+    /// open its tunnel. A tab waits as long as it takes: the user can close
+    /// it. The File Explorer cannot leave a wait it shares, so it sets one.
+    reply_limit: Option<Duration>,
+}
+
+/// Waits for `future`, no longer than `limit` when there is one.
+async fn within<T>(limit: Option<Duration>, future: impl std::future::Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future).await.ok(),
+        None => Some(future.await),
+    }
 }
 
 struct ClientHandler {
@@ -531,9 +543,14 @@ where
             }
             let port = spec.target.port;
             let attempt = async {
-                let channel = jump_handle
-                    .channel_open_direct_tcpip(target_host.clone(), port as u32, "127.0.0.1", 0)
+                let opening = jump_handle.channel_open_direct_tcpip(target_host.clone(), port as u32, "127.0.0.1", 0);
+                let channel = within(check.reply_limit, opening)
                     .await
+                    .ok_or_else(|| {
+                        AttemptError::Failed(format!(
+                            "Jump host {jump_host} did not open a tunnel to {target_host}:{port} in time"
+                        ))
+                    })?
                     .map_err(|e| {
                         AttemptError::Failed(format!(
                             "Jump host {jump_host} cannot forward to {target_host}:{port}: {e}"
@@ -692,8 +709,10 @@ where
     };
 
     let user = username_or_root(&ep.username);
-    let authenticated = authenticate(&mut handle, &user, &ep.auth, key)
-        .await
+    let Some(authenticated) = within(check.reply_limit, authenticate(&mut handle, &user, &ep.auth, key)).await else {
+        return Err(failed(format!("{host}:{port} did not answer the login in time")));
+    };
+    let authenticated = authenticated
         .map_err(|e| {
             AttemptError::AuthRefused(format!("Authentication with {host}:{port} failed: {e}"))
         })?;
@@ -900,6 +919,7 @@ pub(crate) async fn connect_client(
     spec: &SshSpec,
     verifier: Arc<HostKeyVerifier>,
     cancel: watch::Receiver<bool>,
+    reply_limit: Option<Duration>,
 ) -> Result<SshClient, String> {
     let key = load_key(&spec.target.auth, &spec.home).await?;
     let jump_key = match &spec.jump {
@@ -909,7 +929,7 @@ pub(crate) async fn connect_client(
     let (config, jump_config) = client_configs(spec);
     let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
     let configs = Configs { target: &config, jump: &jump_config };
-    let check = HostCheck { verifier, session: None, cancel };
+    let check = HostCheck { verifier, session: None, cancel, reply_limit };
     let bare = |handle: Handle<ClientHandler>, transport: TransportEnd, host: String| async move {
         Ok::<_, AttemptError>((handle, transport, host))
     };

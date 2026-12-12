@@ -308,6 +308,25 @@ async fn a_wrong_password_and_a_refused_key_are_errors_without_the_password() {
     assert!(error.to_string().starts_with("Direct connection to 127.0.0.1 failed: "), "{error}");
 }
 
+/// A server that takes the key and then never answers the login would
+/// keep a pane, and every pane waiting behind it, for ever.
+#[tokio::test]
+async fn a_login_that_gets_no_answer_is_an_error_after_the_limit() {
+    let slow = ServerOptions { auth_delay: Some(Duration::from_secs(30)), ..options(Exec::Bash, true, files()) };
+    let server = TestServer::start(slow).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (verifier, _) = trusting(tmp.path());
+    let began = std::time::Instant::now();
+    let Err(error) = RemoteLink::connect_within(&spec(server.port, "pw", tmp.path()), verifier, Duration::from_millis(300)).await
+    else {
+        panic!("connected to a server that does not answer")
+    };
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    let error = error.to_string();
+    assert!(error.contains("did not answer the login in time"), "{error}");
+    assert!(!error.contains("pw"), "{error}");
+}
+
 fn verifier_of(dir: &Path, prompter: Arc<dyn Prompter>) -> Arc<HostKeyVerifier> {
     verifier(dir, prompter)
 }

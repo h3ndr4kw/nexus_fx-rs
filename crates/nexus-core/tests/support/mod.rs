@@ -49,6 +49,8 @@ pub struct ServerOptions {
     pub sftp: bool,
     /// The folders SFTP and `ls` show.
     pub files: Arc<FakeFiles>,
+    /// How long a password waits for its answer.
+    pub auth_delay: Option<Duration>,
 }
 
 /// The answer to a command run without a shell.
@@ -119,6 +121,7 @@ impl Default for ServerOptions {
             exec: Exec::Bash,
             sftp: false,
             files: Arc::new(FakeFiles::default()),
+            auth_delay: None,
         }
     }
 }
@@ -366,6 +369,9 @@ impl server::Handler for Conn {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.attempt("password", user);
         self.user = user.to_string();
+        if let Some(delay) = self.options.auth_delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.options.password.as_deref() == Some(password) {
             Ok(Auth::Accept)
         } else {

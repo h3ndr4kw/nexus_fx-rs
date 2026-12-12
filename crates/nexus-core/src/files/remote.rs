@@ -29,6 +29,9 @@ pub const REMOTE_START_DIR: &str = "/home";
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long SFTP may take to start.
 pub const SFTP_INIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a server may take to answer the login, and a jump host to
+/// open its tunnel. The key question is not counted.
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long tmsh may take to say whether bash is allowed.
 pub const BASH_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long one folder may take. (Dart waits for ever.)
@@ -169,7 +172,8 @@ enum Road {
 pub struct RemoteLink {
     client: SshClient,
     road: Road,
-    /// Whether tmsh lets this user run bash, asked once.
+    /// Whether tmsh lets this user run bash, kept once tmsh has said. A
+    /// question that got no answer is asked again by the next command.
     bash: OnceCell<Result<(), String>>,
 }
 
@@ -178,10 +182,15 @@ impl RemoteLink {
     /// one. Dropping the future abandons the attempt and withdraws a
     /// host-key question.
     pub async fn connect(spec: &SshSpec, verifier: Arc<HostKeyVerifier>) -> Result<RemoteLink, FilesError> {
+        Self::connect_within(spec, verifier, LOGIN_TIMEOUT).await
+    }
+
+    /// As [`RemoteLink::connect`], with `login` in place of `LOGIN_TIMEOUT`.
+    pub async fn connect_within(spec: &SshSpec, verifier: Arc<HostKeyVerifier>, login: Duration) -> Result<RemoteLink, FilesError> {
         // The sender lives as long as this future: dropped with it, it
         // cancels the question.
         let (_cancel, cancelled) = watch::channel(false);
-        let client = connect_client(spec, verifier, cancelled).await.map_err(FilesError)?;
+        let client = connect_client(spec, verifier, cancelled, Some(login)).await.map_err(FilesError)?;
         let tmsh = match tokio::time::timeout(PROBE_TIMEOUT, client.exec(&shell::probe_command())).await {
             Ok(Ok(out)) => shell::looks_like_tmsh(&format!("{}{}", out.stdout, out.stderr)),
             _ => false,
@@ -230,17 +239,21 @@ impl RemoteLink {
         }
         let allowed = self
             .bash
-            .get_or_init(|| async {
+            .get_or_try_init(|| async {
                 let command = shell::tmsh_probe_command();
                 let probe = self.client.exec(&command);
                 match tokio::time::timeout(BASH_CHECK_TIMEOUT, probe).await {
-                    Ok(Ok(out)) if out.stdout.contains(shell::SHELL_MARKER) => Ok(()),
-                    Ok(Ok(out)) => Err(shell::bash_denied(&format!("{}{}", out.stdout, out.stderr))),
-                    Ok(Err(message)) => Err(message),
-                    Err(_) => Err(shell::bash_denied("")),
+                    Ok(Ok(out)) if out.stdout.contains(shell::SHELL_MARKER) => Ok(Ok(())),
+                    Ok(Ok(out)) => Ok(Err(shell::bash_denied(&format!("{}{}", out.stdout, out.stderr)))),
+                    Ok(Err(message)) => Err(FilesError(message)),
+                    Err(_) => Err(FilesError(format!(
+                        "{} did not say whether bash is allowed within {} s",
+                        self.client.host,
+                        BASH_CHECK_TIMEOUT.as_secs()
+                    ))),
                 }
             })
-            .await;
+            .await?;
         if let Err(message) = allowed {
             return Err(FilesError(message.clone()));
         }
