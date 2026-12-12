@@ -79,13 +79,14 @@ were changed only in this app go with that folder.
 ## Settings
 
 The Settings page (Settings in the sidebar) writes each change to
-`config\settings.yaml` at once; open tabs take it as it is written. A write the
+`config\settings.yaml` at once; open tabs take most changes as they are written (the local shell and
+the logs folder are for tabs and sessions opened after). A write the
 disk refuses is told in a toast and the control goes back to what the file
 holds.
 
 | Section | What it sets |
 |---|---|
-| Theme & Font | App theme, terminal theme, terminal font and its size (with a preview), font weight and bold weight, line height, cell width, scroll speed, the interface font, the status bar's font size |
+| Theme & Font | App theme, terminal theme, terminal font and its size (with a preview), font weight (the bold weight is shown), line height, cell width, scroll speed, the interface font, the status bar's font size |
 | Session Tabs | Tab style and tab width |
 | Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
 | Logs | The logs folder and the sessions folder |

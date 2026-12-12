@@ -804,7 +804,13 @@ impl SettingsPage {
     /// The other value than the file holds when the write happens, so that
     /// two clicks faster than a write are two toggles.
     pub(crate) fn toggle_show_sessions_at_startup(&mut self, cx: &mut Context<Self>) {
-        self.save(|s| s.show_session_dialog_at_startup = !s.show_session_dialog_at_startup, cx);
+        // What the box does not show, as `onChanged` gets the value
+        // clicked: the Sessions dialog may have written the file since.
+        // The box shows it at once, so a second click before the write
+        // has ended sets the other value again.
+        let show = !self.stored.show_session_dialog_at_startup;
+        self.stored.show_session_dialog_at_startup = show;
+        self.save(move |s| s.show_session_dialog_at_startup = show, cx);
     }
 
     /// The Terminal Font Size row: the list, "−", "+", and a sample of the
@@ -1433,6 +1439,21 @@ mod tests {
             shown_labels(&page, cx),
             [label("Gruvbox Dark"), label("Matrix Green"), label("Consolas"), label("Attached"), label("Fixed 240 px")]
         );
+    }
+
+    // The Sessions dialog has the same box and writes the file itself. A
+    // click sets what the box does not show (Dart's `onChanged` gets the
+    // value clicked), whatever the file holds by then.
+    #[gpui::test]
+    fn a_click_on_the_startup_box_sets_what_it_does_not_show(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let store = root.read_with(cx, |r, _| r.workspace().settings());
+        SettingsStore::update_blocking(&store, |s| s.show_session_dialog_at_startup = false).unwrap();
+        assert!(page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup), "the box still shows the tick");
+
+        click("settings_show_sessions_at_startup", cx);
+        assert!(!stored(&root, cx).show_session_dialog_at_startup);
+        assert!(!page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup));
     }
 
     #[gpui::test]
@@ -2989,11 +3010,11 @@ mod tests {
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
         // The sections of Dart's screen whose features this app has not.
         for absent in [
-            "settings_section:Tab Beacon Indicator",
+            "settings_section:SSH Session Tab Beacon Indicator",
             "settings_section:Runbooks",
             "settings_section:Notebook Typography",
             "settings_section:File Transfers",
-            "settings_section:Keyboard Shortcuts",
+            "settings_section:Keyboard Shortcuts & Assistance",
         ] {
             assert!(cx.debug_bounds(absent).is_none(), "{absent}");
         }

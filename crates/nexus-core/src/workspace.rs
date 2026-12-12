@@ -867,13 +867,13 @@ impl Workspace {
             .await;
     }
 
-    /// The session's tab label (the profile's name when it was opened).
     /// The host of the profile the session was last started with: what
     /// its tab goes by when the profile is gone.
     pub fn started_host(&self, id: SessionId) -> Option<String> {
         self.inner.session(id).map(|s| lock(&s.started_with).target.host.clone())
     }
 
+    /// The session's tab label (the profile's name when it was opened).
     pub fn session_label(&self, id: SessionId) -> Option<String> {
         self.inner.session(id).map(|s| s.label.clone())
     }

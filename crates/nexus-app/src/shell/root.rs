@@ -379,6 +379,9 @@ impl Root {
     /// Closes `view` if it is open, wherever it is in the stack.
     pub fn remove_modal(&mut self, view: &AnyView, cx: &mut Context<Self>) {
         self.modals.remove(view, self.focus.clone());
+        // A dialog may have written the settings (the Sessions dialog's
+        // startup box): the page under it shows the file again.
+        self.page_shown(cx);
         cx.notify();
     }
 
@@ -401,6 +404,7 @@ impl Root {
             return;
         }
         self.modals.pop();
+        self.page_shown(cx);
         cx.notify();
     }
 

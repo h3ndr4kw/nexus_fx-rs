@@ -312,7 +312,7 @@ with its own "To check" list; this is the short route.
 1. The page as a whole: six sections in Dart's order, each title with its line, 24 px between
    sections. Dart's other sections (Runbooks, Notebook Typography, File Transfers, Keyboard
    Shortcuts, the beacon rows, Reduce motion) are absent on purpose.
-2. Theme & Font: the dropdowns (280 px), the font size row with its preview, the five stepper
+2. Theme & Font: the dropdowns (280 px), the font size row with its preview, the four stepper
    rows, the Interface Font field, the status bar font size.
 3. Local Terminal: the field in Courier New, the note under it (and the red one for a file
    that is not there), `Use Default` and `Browse…`.
