@@ -21,6 +21,7 @@ dated 2026-12-12); see "Settings" below.
 |---|---|
 | `crates/nexus-core` | Everything without a UI: settings and sessions in the Dart file formats, credential vault, known hosts, the ghostty-vt terminal engine, local shell (ConPTY) and SSH connections (jump host, fallback hosts), session logs, and the `Workspace` action surface. Never depends on gpui. |
 | `crates/nexus-app` | The gpui desktop app. |
+| `vendor/gpui-pre-windows` | gpui's Windows crate with a small patch for the zoom of the whole window; `vendor/README.md` lists the patch and what to do when gpui is upgraded. |
 
 ## Requirements
 
@@ -86,7 +87,7 @@ holds.
 
 | Section | What it sets |
 |---|---|
-| Theme & Font | App theme, terminal theme, terminal font and its size (with a preview), font weight (the bold weight is shown), line height, cell width, scroll speed, the interface font, the status bar's font size |
+| Theme & Font | App theme, terminal theme, terminal font and its size (with a preview), zoom of the whole window (50 % to 200 %, with `Reset`), font weight (the bold weight is shown), line height, cell width, scroll speed, the interface font, the status bar's font size |
 | Session Tabs | Tab style and tab width |
 | Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
 | Logs | The logs folder and the sessions folder |
@@ -95,7 +96,6 @@ holds.
 
 Not there yet, though the Dart app's screen has them:
 
-- **Zoom.** `ui_zoom` is kept in the file but not used.
 - **Keyboard Shortcuts** (the F1 list).
 - **Runbooks, Notebook Typography, File Transfers, the tab beacon:** the features
   themselves are not built.

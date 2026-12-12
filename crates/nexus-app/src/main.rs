@@ -100,6 +100,8 @@ fn main() {
         let settings = workspace.settings();
         let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
         let s = settings.get();
+        // Before the window is made: it begins at this zoom.
+        shell::zoom::apply(s.ui_zoom);
         (s.app_theme, s.nexus_terminal_theme_mode, s.show_session_dialog_at_startup)
     };
 

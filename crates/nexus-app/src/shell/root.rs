@@ -874,6 +874,8 @@ impl Render for Root {
         let interface_font = {
             let settings = self.workspace.settings();
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            // `UiZoom`: whoever wrote the setting, the window takes it.
+            crate::shell::zoom::apply(settings.get().ui_zoom);
             InterfaceFont::resolve(&settings.get().interface_font, || window.text_system().all_font_names(), cx)
         };
         // A page that is not shown is not drawn, and the focus is not left

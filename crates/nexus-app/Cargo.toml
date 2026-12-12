@@ -7,6 +7,8 @@ edition.workspace = true
 nexus-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+# For `set_ui_zoom` of the patched copy in vendor/.
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false }
 tokio.workspace = true
 gpui-component.workspace = true
 raw-window-handle = "0.6"

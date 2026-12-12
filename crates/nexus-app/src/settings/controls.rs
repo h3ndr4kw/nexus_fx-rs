@@ -366,6 +366,13 @@ pub fn filled_button(
         .shadow(vec![shadow(0x4D, 2.0, 0.0), shadow(0x26, 3.0, 1.0)])
 }
 
+/// The `TextButton` of a `_stepperRow` (`Reset`): the button's own 14 px
+/// label, 12 px each side.
+pub fn reset_button(id: &'static str, on_press: impl Fn(&mut Window, &mut App) + 'static, taps: &Taps, p: &AppPalette) -> Stateful<Div> {
+    let look = Look { text: 14.0, icon: 16.0, radius: 6.0, foreground: p.primary, fill: None };
+    material_button(id, None, "Reset", look, on_press, taps).px(px(12.0))
+}
+
 /// `TextButton`: no outline, 12 px each side.
 pub fn text_button(
     id: &'static str,
@@ -508,7 +515,13 @@ pub struct StepRow {
 
 /// `_stepperRow`: the label, "−", the value in 52 px, "+" and a hint, with
 /// 8 px under the row. `on_step` hears `true` for "+".
-pub fn step_row(row: StepRow, on_step: impl Fn(bool, &mut Window, &mut App) + 'static, p: &AppPalette) -> Div {
+/// `reset` is the `Reset` of a row that has one, between "+" and the hint.
+pub fn step_row(
+    row: StepRow,
+    on_step: impl Fn(bool, &mut Window, &mut App) + 'static,
+    reset: Option<Stateful<Div>>,
+    p: &AppPalette,
+) -> Div {
     let id = row.id;
     let down = Rc::new(on_step);
     let up = down.clone();
@@ -546,6 +559,7 @@ pub fn step_row(row: StepRow, on_step: impl Fn(bool, &mut Window, &mut App) + 's
             move |window, cx| up(true, window, cx),
             p,
         ))
+        .when_some(reset, |d, reset| d.child(reset))
         .when_some(row.hint, |d, hint| {
             d.child(note(hint, p).debug_selector(move || format!("settings_{id}_hint")).ml(px(12.0)).flex_1().min_w_0())
         })

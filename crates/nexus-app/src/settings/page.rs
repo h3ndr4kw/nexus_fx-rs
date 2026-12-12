@@ -23,7 +23,7 @@ use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
     FolderRow, StepRow, Taps, TileFont, TileLines, accent_outlined_button, can_step_down, can_step_up, control_row, filled_button, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
-    section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button, tile_lines,
+    reset_button, section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button, tile_lines,
 };
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
@@ -68,6 +68,7 @@ fn tab_widths() -> Vec<i64> {
 /// The stepper rows of Theme & Font, in Dart's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stepper {
+    Zoom,
     FontWeight,
     LineHeight,
     CellWidth,
@@ -75,11 +76,13 @@ pub(crate) enum Stepper {
 }
 
 impl Stepper {
-    pub(crate) const ALL: [Stepper; 4] = [Stepper::FontWeight, Stepper::LineHeight, Stepper::CellWidth, Stepper::ScrollSpeed];
+    pub(crate) const ALL: [Stepper; 5] =
+        [Stepper::Zoom, Stepper::FontWeight, Stepper::LineHeight, Stepper::CellWidth, Stepper::ScrollSpeed];
 
     /// The `id` of Dart's `_stepperRow`.
     fn id(self) -> &'static str {
         match self {
+            Stepper::Zoom => "zoom",
             Stepper::FontWeight => "font_weight",
             Stepper::LineHeight => "line_height",
             Stepper::CellWidth => "cell_width",
@@ -89,6 +92,7 @@ impl Stepper {
 
     fn label(self) -> &'static str {
         match self {
+            Stepper::Zoom => "Zoom:",
             Stepper::FontWeight => "Font Weight:",
             Stepper::LineHeight => "Line Height:",
             Stepper::CellWidth => "Cell Width:",
@@ -99,6 +103,7 @@ impl Stepper {
     /// Smallest value, largest value and the size of a step.
     fn range(self) -> (f64, f64, f64) {
         match self {
+            Stepper::Zoom => (0.5, 2.0, 0.1),
             Stepper::FontWeight => (100.0, 900.0, 100.0),
             Stepper::LineHeight => (0.8, 2.0, 0.05),
             Stepper::CellWidth => (0.8, 1.5, 0.05),
@@ -108,6 +113,7 @@ impl Stepper {
 
     fn value(self, s: &Settings) -> f64 {
         match self {
+            Stepper::Zoom => s.ui_zoom,
             Stepper::FontWeight => s.nexus_terminal_font_weight as f64,
             Stepper::LineHeight => s.nexus_terminal_line_height,
             Stepper::CellWidth => s.nexus_terminal_cell_width,
@@ -117,6 +123,7 @@ impl Stepper {
 
     fn set(self, s: &mut Settings, value: f64) {
         match self {
+            Stepper::Zoom => s.ui_zoom = value,
             Stepper::FontWeight => s.nexus_terminal_font_weight = value.round() as i64,
             Stepper::LineHeight => s.nexus_terminal_line_height = value,
             Stepper::CellWidth => s.nexus_terminal_cell_width = value,
@@ -139,8 +146,18 @@ impl Stepper {
         }
     }
 
+    /// The value `Reset` sets and the id of the button, for a row that
+    /// has one (`reset:` of `_stepperRow`).
+    fn reset(self) -> Option<(f64, &'static str)> {
+        match self {
+            Stepper::Zoom => Some((1.0, "settings_zoom_reset")),
+            _ => None,
+        }
+    }
+
     fn hint(self, s: &Settings) -> Option<String> {
         match self {
+            Stepper::Zoom => Some("Everything: terminals, panels, text.".to_string()),
             Stepper::FontWeight => Some(format!(
                 "Bold text is {} (nexus_terminal_font_weight_bold in settings.yaml).",
                 s.nexus_terminal_font_weight_bold
@@ -784,6 +801,13 @@ impl SettingsPage {
         self.save(move |s| stepper.apply(s, up), cx);
     }
 
+    /// `onChanged(reset)`.
+    pub(crate) fn reset_stepper(&mut self, stepper: Stepper, cx: &mut Context<Self>) {
+        if let Some((value, _)) = stepper.reset() {
+            self.save(move |s| stepper.set(s, value), cx);
+        }
+    }
+
     /// `setStatusBarFontSize`: half a point.
     pub(crate) fn step_status_bar_font_size(&mut self, up: bool, cx: &mut Context<Self>) {
         let delta = if up { 0.5 } else { -0.5 };
@@ -874,6 +898,17 @@ impl SettingsPage {
     fn render_stepper(&self, stepper: Stepper, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.stored;
         let this = cx.weak_entity();
+        let reset = stepper.reset().map(|(_, id)| {
+            let this = cx.weak_entity();
+            reset_button(
+                id,
+                move |_, cx| {
+                    let _ = this.update(cx, |page, cx| page.reset_stepper(stepper, cx));
+                },
+                &self.taps,
+                p,
+            )
+        });
         step_row(
             StepRow {
                 id: stepper.id(),
@@ -886,6 +921,7 @@ impl SettingsPage {
             move |up, _, cx| {
                 let _ = this.update(cx, |page, cx| page.step(stepper, up, cx));
             },
+            reset,
             p,
         )
         .into_any_element()
@@ -1629,6 +1665,7 @@ mod tests {
         assert_eq!(
             rows,
             [
+                ("zoom", "Zoom:", (0.5, 2.0, 0.1), "100%".to_string()),
                 ("font_weight", "Font Weight:", (100.0, 900.0, 100.0), "400".to_string()),
                 ("line_height", "Line Height:", (0.8, 2.0, 0.05), "125%".to_string()),
                 ("cell_width", "Cell Width:", (0.8, 1.5, 0.05), "100%".to_string()),
@@ -1640,6 +1677,7 @@ mod tests {
         let page_bounds = cx.debug_bounds("settings_page").unwrap();
         let mut last_bottom = cx.debug_bounds("settings_font_size").unwrap().bottom();
         for (minus, value, plus) in [
+            ("settings_zoom_minus", "settings_zoom_value", "settings_zoom_plus"),
             ("settings_font_weight_minus", "settings_font_weight_value", "settings_font_weight_plus"),
             ("settings_line_height_minus", "settings_line_height_value", "settings_line_height_plus"),
             ("settings_cell_width_minus", "settings_cell_width_value", "settings_cell_width_plus"),
@@ -1658,6 +1696,45 @@ mod tests {
         let status = cx.debug_bounds("settings_status_bar_font_size_dec").unwrap();
         assert!(status.top() >= last_bottom);
         assert!(cx.debug_bounds("settings_section:Session Tabs").unwrap().top() > status.bottom());
+    }
+
+    // `_stepperRow(id: 'zoom', ...)`: 50 % to 200 % in steps of 10 %, with
+    // a `Reset` to 100 % between "+" and the hint.
+    #[gpui::test]
+    fn the_zoom_row_steps_saves_and_resets(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let (plus, reset, hint) = (
+            cx.debug_bounds("settings_zoom_plus").unwrap(),
+            cx.debug_bounds("settings_zoom_reset").unwrap(),
+            cx.debug_bounds("settings_zoom_hint").unwrap(),
+        );
+        assert_eq!((reset.left(), reset.size.height, hint.left() - reset.right()), (plus.right(), px(32.0), px(12.0)));
+        assert_eq!(page.read_with(cx, |p, _| Stepper::Zoom.hint(&p.stored)), label("Everything: terminals, panels, text."));
+        // No other row has a `Reset`.
+        assert!(Stepper::ALL.iter().all(|s| s.reset().is_some() == (*s == Stepper::Zoom)));
+
+        click("settings_zoom_plus", cx);
+        click("settings_zoom_plus", cx);
+        assert_eq!((stored(&root, cx).ui_zoom, text_of(&page, Stepper::Zoom, cx)), (1.2, "120%".to_string()));
+        assert!(file(&root, cx).contains("ui_zoom: 1.2\n"), "{}", file(&root, cx));
+        click("settings_zoom_minus", cx);
+        assert_eq!(stored(&root, cx).ui_zoom, 1.1);
+        click("settings_zoom_reset", cx);
+        assert_eq!((stored(&root, cx).ui_zoom, text_of(&page, Stepper::Zoom, cx)), (1.0, "100%".to_string()));
+        // `Reset` is there at 100 % too, and does nothing wrong there.
+        click("settings_zoom_reset", cx);
+        assert_eq!(stored(&root, cx).ui_zoom, 1.0);
+
+        // The ends: 50 % and 200 %.
+        store_and_sync(&root, &page, cx, |s| s.ui_zoom = 1.95);
+        click("settings_zoom_plus", cx);
+        assert_eq!(stored(&root, cx).ui_zoom, 2.0);
+        click("settings_zoom_plus", cx);
+        assert_eq!(stored(&root, cx).ui_zoom, 2.0);
+        store_and_sync(&root, &page, cx, |s| s.ui_zoom = 0.5);
+        click("settings_zoom_minus", cx);
+        assert_eq!(stored(&root, cx).ui_zoom, 0.5);
+        assert_eq!(toast(&root, cx), None);
     }
 
     #[gpui::test]
@@ -1793,11 +1870,13 @@ mod tests {
         assert_eq!((inc.size.width, inc.size.height), (px(28.0), px(28.0)));
         assert_eq!(sample.left() - inc.right(), px(16.0));
         // The row is as high as the higher of the list and the sample, with
-        // 12 px over it (the Terminal Font row) and under it (Font Weight).
+        // 12 px over it (the Terminal Font row) and under it (Zoom).
         let (row_top, row_bottom) = (list.top().min(sample.top()), list.bottom().max(sample.bottom()));
         assert_eq!(row_top - b("settings_terminal_font", cx).bottom(), px(12.0));
+        let zoom = b("settings_zoom_minus", cx);
+        assert_eq!(zoom.top() - row_bottom, px(12.0));
         let weight = b("settings_font_weight_minus", cx);
-        assert_eq!(weight.top() - row_bottom, px(12.0));
+        assert_eq!(weight.top() - zoom.bottom(), px(8.0));
         // A stepper row is 32 px with 8 px under it.
         assert_eq!(b("settings_line_height_minus", cx).top() - weight.bottom(), px(8.0));
         // The hint starts 12 px after "+", and only Font Weight has one.

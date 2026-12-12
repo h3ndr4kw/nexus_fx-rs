@@ -74,6 +74,8 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 **Differs because**
 
 - No **Zoom** row between the font size and Font Weight (it follows as its own piece of work).
+  (Update 2026-12-12: built on `parity-ui-zoom`, see
+  `docs/superpowers/specs/2026-12-12-nexus-fx-rs-ui-zoom-design.md`.)
 - Status Bar Font Size is the last row of Theme & Font; in Dart it closes the tab beacon
   section, which Rust does not have.
 - The round buttons are 32 px with the icon in the secondary text colour, and 38 % of the
