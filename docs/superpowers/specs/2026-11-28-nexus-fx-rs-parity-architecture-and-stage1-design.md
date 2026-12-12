@@ -23,6 +23,7 @@ untuk otomasi, dan mungkin dukungan AI agent.
 
 Pekerjaan ini dibagi empat tahap. Dokumen ini menetapkan arsitektur untuk semua tahap dan
 merinci Tahap 1. Tahap 2 sampai 4 masing-masing mendapat dokumen desain dan rencana sendiri.
+(Bagian pertama Tahap 2, layar Settings, ada di `2026-12-12-nexus-fx-rs-layar-settings-design.md`.)
 
 | Tahap | Isi | Hasil yang bisa dicoba |
 |---|---|---|

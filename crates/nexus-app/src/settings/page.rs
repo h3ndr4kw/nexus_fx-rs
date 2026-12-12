@@ -3056,6 +3056,14 @@ mod tests {
         assert_eq!(EXPORT_NAME, "nexus_fx_sessions.json");
         let documents = root.read_with(cx, |r, _| r.workspace().paths().documents().to_path_buf());
         let target = a_folder(&root, "exports", cx).join("my sessions.json");
+        // A session with a password (one made up for this test).
+        {
+            use nexus_core::sessions::model::SessionProfile;
+            let mut with_password = SessionProfile::new("sess_secret".into(), "secret".into(), chrono::Local::now().naive_local());
+            with_password.password = "export-test-pw".into();
+            let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+            sessions.lock().unwrap().create_session(with_password).unwrap();
+        }
 
         click("settings_export_sessions", cx);
         assert!(cx.did_prompt_for_new_path());
@@ -3076,7 +3084,10 @@ mod tests {
         let mut read: Vec<_> = other.sessions().iter().map(|s| (s.id.clone(), s.name.clone())).collect();
         read.sort();
         assert_eq!(read, session_names(&root, cx));
-        assert!(!read.is_empty());
+        assert!(read.iter().any(|(id, _)| id == "sess_secret"), "{read:?}");
+        // The password is in the file as the session files hold it.
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert!(text.contains("\"password\": \"enc:v1:") && !text.contains("export-test-pw"));
     }
 
     #[gpui::test]

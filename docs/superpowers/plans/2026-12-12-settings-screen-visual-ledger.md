@@ -263,8 +263,10 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 - Import opens the file picker and adds the folders and sessions whose id the app has not;
   an id the app has keeps the app's copy. It says `Imported sessions from <path>` in a green
   toast.
-- A failure (the file is not a sessions export, the sessions list is read-only, the disk
-  refuses) is told in a red toast with the reason, and nothing changes.
+- A failure is told in a red toast with the reason. A file that is not a sessions export, or
+  a sessions list that is read-only, changes nothing. When the disk refuses the session files
+  after an import, the imported sessions stay in the list until the app is closed, as in
+  Dart.
 - The page ends 24 px under the buttons; in a short window it scrolls.
 
 **Differs because**
@@ -290,3 +292,52 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   come over with their folders. The file holds the sessions as the session files hold them,
   passwords included (`enc:v1:` values).
 - Import a file twice: the second time adds nothing.
+
+## For the owner: where to start
+
+Nobody has seen this page on a screen: every number in it was read from the Dart source and
+the Flutter SDK and checked by tests that measure boxes, not pixels. Each section above ends
+with its own "To check" list; this is the short route.
+
+**Before the first look**
+
+- The tests and the smoke run work in temporary folders. Opening the app yourself is the first
+  thing that reads and writes your `%USERPROFILE%\.nexus_fx-rs`.
+- The Sessions folder control is the one that can make this app write the Dart app's files: if
+  you choose `Documents\NexusFX\Sessions`, both apps write there from then on. `Use Default`
+  goes back.
+
+**Side by side with the Dart app (same theme, same window width)**
+
+1. The page as a whole: six sections in Dart's order, each title with its line, 24 px between
+   sections. Dart's other sections (Runbooks, Notebook Typography, File Transfers, Keyboard
+   Shortcuts, the beacon rows, Reduce motion) are absent on purpose.
+2. Theme & Font: the dropdowns (280 px), the font size row with its preview, the five stepper
+   rows, the Interface Font field, the status bar font size.
+3. Local Terminal: the field in Courier New, the note under it (and the red one for a file
+   that is not there), `Use Default` and `Browse…`.
+4. Logs: the two rows. The point most worth a look is how far down the two lines of text sit
+   in each row; it was worked out from font numbers, not seen. Try it once more with another
+   Interface Font.
+5. Export / Import Sessions: the filled and the outlined button, their icons and the shadow
+   under the filled one.
+
+**By hand**
+
+- Change something in each section and look at `config\settings.yaml`: the key is written at
+  once, and an open terminal tab follows (font, size, weight, line height, cell width).
+- Type an interface font that is installed (for example `Segoe UI`, then `Consolas`): the
+  whole window changes. One that is not installed changes nothing.
+- Choose another Sessions folder with a tab open, end that tab's session and press Restart:
+  it connects again.
+- Export, import the file into the Dart app, and the other way round.
+
+**Known differences that stay**
+
+- No letter spacing on button labels and tile text (gpui has none); the widths of buttons can
+  differ by a pixel or two from Dart's.
+- File and folder pickers open where Windows last left them and list every file.
+- The shadow of the filled button is drawn as two plain shadows.
+- Every other text field of the app (Properties, Sessions) still draws 14 px text in a 32 px
+  box whatever size it is given; only the Settings fields were made compact. That is a
+  separate piece of work.

@@ -12,6 +12,8 @@ Sessions & Properties dialogs, host-key prompt, Nexus tabs/split panes, and
 the Ghostty-backed terminal view). That surface was then brought up to the Dart
 app at commit `b9040a3`: sessions as one file each, the shared dialog look, the
 Nexus status bar and the session-end overlay (spec and plan dated 2026-12-09).
+The Settings page followed, from the Dart app at commit `eec7d17` (spec and plan
+dated 2026-12-12); see "Settings" below.
 
 ## Layout
 
@@ -56,9 +58,10 @@ that found the Dart app before it moved to files. The app then asks at startup
 sessions folder and keeps the old file as `sessions.json.migrated`. *Not now*
 changes nothing and the question comes again at the next start.
 
-**Sharing the Dart app's sessions.** Set `sessions_folder` in
-`%USERPROFILE%\.nexus_fx-rs\config\settings.yaml` to the folder the Dart app
-uses (there is no control for it in the app yet):
+**Sharing the Dart app's sessions.** On the Settings page, under Logs, choose
+the folder the Dart app uses as the *Sessions folder* (`Use Default` goes back
+to the app's own). That writes `sessions_folder` in
+`%USERPROFILE%\.nexus_fx-rs\config\settings.yaml`:
 
 ```yaml
 sessions_folder: 'C:\Users\<you>\Documents\NexusFX\Sessions'
@@ -72,6 +75,34 @@ change was not saved, and it reads the folder again each time it opens.
 app's current data again, close the app and delete or rename
 `%USERPROFILE%\.nexus_fx-rs`; the next start copies it afresh. Sessions that
 were changed only in this app go with that folder.
+
+## Settings
+
+The Settings page (Settings in the sidebar) writes each change to
+`config\settings.yaml` at once; open tabs take it as it is written. A write the
+disk refuses is told in a toast and the control goes back to what the file
+holds.
+
+| Section | What it sets |
+|---|---|
+| Theme & Font | App theme, terminal theme, terminal font and its size (with a preview), font weight and bold weight, line height, cell width, scroll speed, the interface font, the status bar's font size |
+| Session Tabs | Tab style and tab width |
+| Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
+| Logs | The logs folder and the sessions folder |
+| Startup & Sessions | Whether the Sessions dialog opens at the start |
+| Export / Import Sessions | All sessions to one JSON file, and from one (sessions the app already has are kept) |
+
+Not there yet, though the Dart app's screen has them:
+
+- **Zoom.** `ui_zoom` is kept in the file but not used.
+- **Keyboard Shortcuts** (the F1 list).
+- **Runbooks, Notebook Typography, File Transfers, the tab beacon:** the features
+  themselves are not built.
+- **Reduce motion:** this app has no animations.
+- Moving between the controls with Tab.
+
+The exported file holds the sessions as the session files do, passwords
+included (as `enc:v1:` values).
 
 ## Commands
 

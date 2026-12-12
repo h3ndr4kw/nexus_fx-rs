@@ -421,6 +421,8 @@ Dart dicatat di buku besar visual sebagai "to check" untuk pemilik proyek.
   - Tahap 2: `ui_zoom` dan `interface_font` (sekarang hanya dipertahankan saat menyimpan),
     kontrol layar Settings untuk zoom, tebal huruf, tinggi baris, lebar sel, kecepatan scroll,
     dan font antarmuka.
+    (Pembaruan 2026-12-12: layar Settings dan `interface_font` sudah dibangun, lihat
+    `2026-12-12-nexus-fx-rs-layar-settings-design.md`; `ui_zoom` masih menyusul.)
   - Tahap 2/3: perbaikan Broadcast (`4b709a3`): menunggu tab yang masih konek, "All nodes" dan
     "None".
   - Tahap 4: terminal CLI di File Explorer, geser pembatas pane, buka folder di pane lain,
