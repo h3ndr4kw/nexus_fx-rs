@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use nexus_core::files::{
-    FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, remote_parent,
+    FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, normalize_remote_dir, remote_parent,
 };
 use nexus_core::settings::SettingsStore;
 use nexus_core::workspace::Workspace;
@@ -390,6 +390,9 @@ impl ExplorerPage {
                 }
             }
             Err(error) => {
+                // The rows of the folder before are not this folder's: the
+                // keys and the counts must not go on working on them.
+                pane.state.set_entries(Vec::new(), key, descending);
                 let text = error.to_string();
                 pane.error = Some(text.clone().into());
                 self.set_status(format!("Error loading path: {text}"), Tone::Error, cx);
@@ -467,16 +470,17 @@ impl ExplorerPage {
     pub(super) fn crumb_clicked(&mut self, side: Side, path: String, cx: &mut Context<Self>) {
         self.activate(side, cx);
         if self.tab().pane(side).path != path {
-            let pane = self.tab_mut().pane_mut(side);
-            pane.path = path;
-            self.refresh(side, cx);
+            self.go_to(side, path, cx);
         }
     }
 
     /// The path typed in the dialog.
     pub fn path_typed(&mut self, tab: u64, side: Side, path: String, cx: &mut Context<Self>) {
         let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
-        pane.path = path;
+        // `/var/log/` is `/var/log`: one Backspace then leaves it.
+        pane.path = if pane.target.is_local() { path } else { normalize_remote_dir(&path) };
+        pane.state.reset_for_folder();
+        pane.top = 0;
         self.load(tab, side, cx);
     }
 

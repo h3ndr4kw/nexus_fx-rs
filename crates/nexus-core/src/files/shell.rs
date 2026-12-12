@@ -74,9 +74,12 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The listing command for `dir`.
+/// The listing command for `dir`. The `/` at the end makes `ls` list
+/// the folder a link leads to (`/var/run`), where Dart lists the one
+/// line of the link itself.
 pub fn ls_command(dir: &str) -> String {
-    format!("ls -la {}", shell_quote(dir))
+    let dir = dir.trim_end_matches('/');
+    format!("ls -la {}", shell_quote(&format!("{dir}/")))
 }
 
 /// The entries in what `ls -la` printed for `dir`
@@ -156,9 +159,11 @@ mod tests {
 
     #[test]
     fn a_folder_name_is_one_word_of_the_shell_whatever_is_in_it() {
-        assert_eq!(ls_command("/var/log"), "ls -la '/var/log'");
-        assert_eq!(ls_command("/a b/$(reboot)/\"x\"/`id`"), "ls -la '/a b/$(reboot)/\"x\"/`id`'");
-        assert_eq!(ls_command("/it's"), r"ls -la '/it'\''s'");
+        assert_eq!(ls_command("/var/log"), "ls -la '/var/log/'");
+        assert_eq!(ls_command("/var/log/"), "ls -la '/var/log/'");
+        assert_eq!(ls_command("/"), "ls -la '/'");
+        assert_eq!(ls_command("/a b/$(reboot)/\"x\"/`id`"), "ls -la '/a b/$(reboot)/\"x\"/`id`/'");
+        assert_eq!(ls_command("/it's"), r"ls -la '/it'\''s/'");
     }
 
     #[test]

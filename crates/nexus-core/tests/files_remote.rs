@@ -142,7 +142,7 @@ async fn a_folder_sftp_refuses_is_asked_of_the_shell() {
     let entries = link.list("/fenced").await.unwrap();
     assert_eq!(names(&entries), ["..", "only by ls.txt"]);
     assert_eq!(entries[1].modified_text.as_deref(), Some("Dec 12 14:30"));
-    assert_eq!(server.commands().last().unwrap(), "ls -la '/fenced'");
+    assert_eq!(server.commands().last().unwrap(), "ls -la '/fenced/'");
     // SFTP is still the road for the others.
     assert_eq!(names(&link.list("/home").await.unwrap()).len(), 6);
     assert_eq!(server.commands().len(), 2);
@@ -157,7 +157,7 @@ async fn a_folder_that_is_not_there_is_an_error_and_no_row() {
     let error = link.list("/nope").await.unwrap_err().to_string();
     assert!(error.starts_with("Cannot open /nope: "), "{error}");
     assert!(error.contains("No such file"), "{error}");
-    assert_eq!(server.commands().last().unwrap(), "ls -la '/nope'");
+    assert_eq!(server.commands().last().unwrap(), "ls -la '/nope/'");
     // The connection is none the worse.
     assert!(!link.is_closed());
     assert!(link.list("/home").await.is_ok());
@@ -189,7 +189,7 @@ async fn without_sftp_the_shell_lists_and_its_errors_are_errors() {
     );
     // A name the shell would read is one word.
     assert_eq!(names(&link.list("/it's $(x)").await.unwrap()), ["..", "f"]);
-    assert_eq!(server.commands().last().unwrap(), r"ls -la '/it'\''s $(x)'");
+    assert_eq!(server.commands().last().unwrap(), r"ls -la '/it'\''s $(x)/'");
 }
 
 #[tokio::test]

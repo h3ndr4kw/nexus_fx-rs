@@ -142,6 +142,18 @@ pub fn crumbs(path: &str, windows_style: bool) -> Vec<Crumb> {
         let Some(first) = parts.first() else {
             return Vec::new();
         };
+        // A share: its root is `\\server\share`. Dart drops the `\\`, and
+        // its crumbs then lead to folders beside the app.
+        if path.starts_with(r"\\") || path.starts_with("//") {
+            let mut acc = format!(r"\\{}", parts[..parts.len().min(2)].join(r"\"));
+            let mut crumbs = vec![Crumb::new(&acc, &acc)];
+            for part in parts.iter().skip(2) {
+                acc.push('\\');
+                acc.push_str(part);
+                crumbs.push(Crumb::new(part, &acc));
+            }
+            return crumbs;
+        }
         let root = if first.ends_with(':') { format!("{first}\\") } else { first.to_string() };
         let mut crumbs = vec![Crumb::new(first, &root)];
         let mut acc = if root.ends_with('\\') { root } else { format!("{root}\\") };
@@ -289,8 +301,10 @@ mod tests {
         assert_eq!(crumbs(r"C:\", true), [c("C:", r"C:\")]);
         assert_eq!(crumbs("D:/a/b", true).last(), Some(&c("b", r"D:\a\b")));
         assert_eq!(crumbs("", true), []);
-        // A share has no rule of its own, as in Dart.
-        assert_eq!(crumbs(r"\\server\share\x", true), [c("server", "server"), c("share", r"server\share"), c("x", r"server\share\x")]);
+        // A share is one root; each crumb leads to a full path.
+        assert_eq!(crumbs(r"\\server\share\x\y", true), [c(r"\\server\share", r"\\server\share"), c("x", r"\\server\share\x"), c("y", r"\\server\share\x\y")]);
+        assert_eq!(crumbs(r"\\server\share", true), [c(r"\\server\share", r"\\server\share")]);
+        assert_eq!(crumbs(r"\\server", true), [c(r"\\server", r"\\server")]);
     }
 
     #[test]

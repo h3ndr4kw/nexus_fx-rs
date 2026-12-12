@@ -60,6 +60,14 @@ dialog in `file_explorer_view.dart`.
   appear at once.
 - **A folder on this computer that does not exist is an error** with the path asked for. Dart
   shows the home folder under the old path.
+- **A share (`\\server\share`) is one crumb,** and each crumb after it leads to a full path.
+  Dart drops the `\\`, and its crumbs lead to folders beside the app.
+- **On the `ls` road (every F5), a folder that is a link is opened:** the command ends the
+  folder with `/`. Dart lists the one line of the link.
+- **Under an error the pane has no rows:** the keys and the counts do not go on working on
+  the folder before.
+- **A crumb and a typed path start the folder afresh:** cursor on the first row, nothing
+  marked. Dart keeps the old cursor for a crumb.
 - **A late answer is dropped:** two quick moves cannot show the first folder under the second
   path.
 - **A folder that takes more than 30 s is an error.** Dart waits without end.

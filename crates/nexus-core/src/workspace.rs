@@ -232,8 +232,7 @@ impl Inner {
         if folder.trim().is_empty() { self.paths.default_logs_dir() } else { PathBuf::from(folder) }
     }
 
-    /// Forgets the session, closes its connection and emits `Closed` once.
-    /// The terminal and the log are finished by `finish`.
+    /// The entries of `dir` on `target`.
     async fn list_dir(&self, target: &NodeTarget, dir: &str) -> Result<Vec<FileEntry>, FilesError> {
         if target.is_local() {
             let dir = dir.to_string();
@@ -253,6 +252,8 @@ impl Inner {
         }
     }
 
+    /// Forgets the session, closes its connection and emits `Closed` once.
+    /// The terminal and the log are finished by `finish`.
     fn detach(&self, id: SessionId) -> Option<Arc<Session>> {
         let session = lock(&self.open).remove(&id)?;
         session.generation.fetch_add(1, Ordering::AcqRel);

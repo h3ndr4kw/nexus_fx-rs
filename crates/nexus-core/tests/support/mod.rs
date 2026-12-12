@@ -610,6 +610,8 @@ fn bash(files: &FakeFiles, command: &str) -> Option<(String, String, u32)> {
         return Some((String::new(), format!("bash: {command}: command not found\n"), 127));
     };
     let dir = dir.replace(r"'\''", "'");
+    // The command names the folder with a `/` at its end.
+    let dir = if dir.len() > 1 { dir.trim_end_matches('/').to_string() } else { dir };
     if files.hang.contains(&dir) {
         return None;
     }

@@ -617,3 +617,55 @@ fn a_node_picked_from_the_filter_field_gives_the_keys_back(cx: &mut TestAppConte
     cx.simulate_keystrokes("j");
     assert_eq!(cursor(&page, cx), Some(1));
 }
+
+#[gpui::test]
+fn a_crumb_or_a_typed_path_starts_the_folder_afresh(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("end shift-up");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count()), 2);
+    let up = home.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.crumb_clicked(Side::Left, up.clone(), cx));
+    wait(cx, &page, "home", loaded);
+    assert_eq!(path(&page, cx), up);
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!((pane.state.cursor(), pane.state.selected_count(), pane.top), (Some(0), 0, 0));
+    });
+    cx.simulate_keystrokes("end shift-up");
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    let dir = home.join("work").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.path_typed(tab, Side::Left, dir, cx));
+    wait(cx, &page, "work", loaded);
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!((pane.state.cursor(), pane.state.selected_count()), (Some(0), 0));
+    });
+}
+
+#[gpui::test]
+fn the_rows_of_the_folder_before_are_gone_under_an_error(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let missing = home.join("nope").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, missing.clone(), cx));
+    wait(cx, &page, "the error", loaded);
+    assert_eq!(names(&page, cx), Vec::<String>::new());
+    // Enter opens nothing of the folder before.
+    cx.simulate_keystrokes("j enter ctrl-a");
+    cx.run_until_parked();
+    assert_eq!(path(&page, cx), missing);
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count()), 0);
+}
+
+#[gpui::test]
+fn a_typed_remote_path_loses_the_slash_at_its_end(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, node, window, cx));
+    page.update(cx, |p, cx| p.path_typed(tab, Side::Right, "/var/log/".into(), cx));
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Right).path.clone()), "/var/log");
+    wait(cx, &page, "the refusal", loaded);
+}
