@@ -5,7 +5,8 @@
 #[allow(dead_code)]
 pub mod palette;
 
-use nexus_core::settings::{AppTheme, TerminalThemeMode};
+use gpui::{App, SharedString};
+use nexus_core::settings::{AppTheme, DEFAULT_INTERFACE_FONT, TerminalThemeMode};
 use nexus_core::terminal::theme::{TerminalColors, builtin_colors};
 
 use palette::AppPalette;
@@ -31,6 +32,64 @@ impl Theme {
     }
 }
 
+/// The `interface_font` setting names no font: `Courier` is the default
+/// and means the font the interface has without a setting.
+fn is_default_interface_font(setting: &str) -> bool {
+    setting.trim().eq_ignore_ascii_case(DEFAULT_INTERFACE_FONT)
+}
+
+/// The font the interface is drawn in for the `interface_font` setting:
+/// the installed font of that name, in its installed spelling. `None` for
+/// the default and for a name that is not installed: the interface then
+/// keeps the font it has.
+pub fn interface_font_family(setting: &str, installed: &[String]) -> Option<String> {
+    let name = setting.trim();
+    if is_default_interface_font(name) {
+        return None;
+    }
+    installed.iter().find(|family| family.eq_ignore_ascii_case(name)).cloned()
+}
+
+/// The font of the interface, as a gpui global: the `interface_font`
+/// setting the root last drew with, and the installed font it names.
+/// Everything under the root inherits that font; what is drawn outside the
+/// root's tree (tooltips) asks here.
+#[derive(Default)]
+pub struct InterfaceFont {
+    setting: String,
+    family: Option<SharedString>,
+}
+
+impl gpui::Global for InterfaceFont {}
+
+impl InterfaceFont {
+    /// `installed` lists the fonts of the PC. It is asked only for a
+    /// setting that can name one: listing them is slow.
+    fn for_setting(setting: &str, installed: impl FnOnce() -> Vec<String>) -> Self {
+        let listed = if is_default_interface_font(setting) { Vec::new() } else { installed() };
+        InterfaceFont { setting: setting.to_string(), family: interface_font_family(setting, &listed).map(SharedString::from) }
+    }
+
+    /// The font for `setting`, looked up only when the setting is another
+    /// than at the last call. The root calls this as it draws.
+    pub fn resolve(setting: &str, installed: impl FnOnce() -> Vec<String>, cx: &mut App) -> Option<SharedString> {
+        if cx.try_global::<Self>().is_none_or(|font| font.setting != setting) {
+            cx.set_global(Self::for_setting(setting, installed));
+        }
+        Self::family(cx)
+    }
+
+    /// The installed font the settings name, if any.
+    pub fn family(cx: &App) -> Option<SharedString> {
+        cx.try_global::<Self>().and_then(|font| font.family.clone())
+    }
+
+    #[cfg(test)]
+    pub fn setting(cx: &App) -> String {
+        cx.try_global::<Self>().map(|font| font.setting.clone()).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +107,37 @@ mod tests {
     fn hsla_of_opaque_white() {
         let h = Rgba8::WHITE.hsla();
         assert!((h.l - 1.0).abs() < 1e-6 && (h.a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_interface_font_is_an_installed_one_or_none() {
+        let installed = ["Courier".to_string(), "Segoe UI".to_string(), "Tahoma".to_string()];
+        // `Courier` is the default: the interface keeps the font it has.
+        assert_eq!(interface_font_family("Courier", &installed), None);
+        assert_eq!(interface_font_family("courier", &installed), None);
+        // The installed spelling, whatever the case typed.
+        assert_eq!(interface_font_family("segoe ui", &installed).as_deref(), Some("Segoe UI"));
+        assert_eq!(interface_font_family("  Tahoma ", &installed).as_deref(), Some("Tahoma"));
+        assert_eq!(interface_font_family("Nope", &installed), None);
+        assert_eq!(interface_font_family("", &installed), None);
+        assert_eq!(interface_font_family("Tahoma", &[]), None);
+    }
+
+    #[test]
+    fn the_fonts_are_listed_only_for_a_name_that_can_be_one() {
+        use std::cell::Cell;
+        let asked = Cell::new(0);
+        let installed = || {
+            asked.set(asked.get() + 1);
+            vec!["Segoe UI".to_string(), "Tahoma".to_string()]
+        };
+        let family = |font: &InterfaceFont| font.family.as_ref().map(|f| f.to_string());
+        // The default names no font, and nothing is listed for it.
+        let font = InterfaceFont::for_setting("Courier", installed);
+        assert_eq!((font.setting.as_str(), family(&font), asked.get()), ("Courier", None, 0));
+        let font = InterfaceFont::for_setting("tahoma", installed);
+        assert_eq!((font.setting.as_str(), family(&font), asked.get()), ("tahoma", Some("Tahoma".to_string()), 1));
+        let font = InterfaceFont::for_setting("Nope", installed);
+        assert_eq!((font.setting.as_str(), family(&font), asked.get()), ("Nope", None, 2));
     }
 }

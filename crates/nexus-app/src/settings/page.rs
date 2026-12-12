@@ -5,12 +5,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, svg,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, svg,
 };
+use gpui_component::input::{InputEvent, InputState};
 use nexus_core::settings::{
     AppTheme, STATUS_BAR_FONT_SIZE_MAX, STATUS_BAR_FONT_SIZE_MIN, Settings, SettingsStore, TAB_WIDTH_CHOICES, TabStyle,
-    TerminalFontFamily, TerminalThemeMode,
+    TerminalFontFamily, TerminalThemeMode, clean_interface_font,
 };
 use nexus_core::workspace::Workspace;
 
@@ -24,7 +25,7 @@ use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
 use crate::theme::Theme;
 use crate::theme::palette::AppPalette;
-use crate::widgets::field::checkbox;
+use crate::widgets::field::{checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
 
 /// What the page asks of the root.
@@ -185,10 +186,24 @@ pub struct SettingsPage {
     font_size: Entity<FuzzyDropdown<f64>>,
     tab_style: Entity<FuzzyDropdown<TabStyle>>,
     tab_width: Entity<FuzzyDropdown<i64>>,
+    interface_font: Entity<InputState>,
+    /// The name being written, from Enter or the loss of the focus. Enter
+    /// brings the loss of the focus with it, and that is one save.
+    font_in_flight: Option<String>,
+    #[cfg(test)]
+    font_saves: usize,
+    /// The text fields are to take the stored text. That needs a window,
+    /// which `sync_from_store` has not: it is done as the page draws.
+    fields_stale: bool,
+    /// Where the focus goes from a text field: a click on the page that
+    /// hits no control, and Enter in the field (Flutter's fields give the
+    /// focus up on both, and a field is saved when it loses the focus).
+    focus: FocusHandle,
     /// The fonts of this PC, for the sample of the terminal font.
     installed_fonts: Vec<String>,
     /// The theme can change elsewhere (the palette, a retried import).
     _theme: Subscription,
+    _fields: Vec<Subscription>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -199,6 +214,18 @@ impl SettingsPage {
         let app = cx.global::<Theme>().app;
         let this = cx.weak_entity();
         let theme = cx.observe_global::<Theme>(|page, cx| page.sync_from_store(cx));
+        let interface_font = cx.new(|cx| {
+            InputState::new(window, cx).default_value(stored.interface_font.clone()).placeholder("Installed font name, Enter to apply")
+        });
+        // `onSubmitted`, and the listener of `_interfaceFontFocus`.
+        let font_events = cx.subscribe_in(&interface_font, window, |page: &mut Self, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                page.commit_interface_font(cx);
+                window.focus(&page.focus, cx);
+            }
+            InputEvent::Blur => page.commit_interface_font(cx),
+            _ => {}
+        });
         SettingsPage {
             app_theme: dropdown(AppTheme::ALL, |t| theme_name(*t).to_string(), &app, &this, Self::pick_app_theme, cx),
             terminal_theme: dropdown(
@@ -227,10 +254,17 @@ impl SettingsPage {
             ),
             tab_style: dropdown(TabStyle::ALL, |s| s.label().to_string(), &stored.nexus_tab_style, &this, Self::pick_tab_style, cx),
             tab_width: dropdown(&tab_widths(), tab_width_label, &stored.nexus_tab_width, &this, Self::pick_tab_width, cx),
+            interface_font,
+            font_in_flight: None,
+            #[cfg(test)]
+            font_saves: 0,
+            fields_stale: false,
+            focus: cx.focus_handle(),
             installed_fonts: window.text_system().all_font_names(),
             workspace,
             stored,
             _theme: theme,
+            _fields: vec![font_events],
         }
     }
 
@@ -284,7 +318,40 @@ impl SettingsPage {
         self.font_size.update(cx, |d, cx| d.set_items(sizes, at, cx));
         select(&self.tab_style, TabStyle::ALL, &s.nexus_tab_style, cx);
         select(&self.tab_width, &tab_widths(), &s.nexus_tab_width, cx);
+        self.fields_stale = true;
         cx.notify();
+    }
+
+    /// `_onSettingsChanged`: a text field that is not being typed in shows
+    /// the stored text.
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stored = self.stored.interface_font.clone();
+        self.interface_font.update(cx, |field, cx| {
+            if !field.focus_handle(cx).is_focused(window) && field.value() != stored {
+                field.set_value(stored, window, cx);
+            }
+        });
+    }
+
+    /// `_commitInterfaceFont` (`setInterfaceFont`): the name as it is
+    /// stored. Nothing is written when it is the stored one already.
+    fn commit_interface_font(&mut self, cx: &mut Context<Self>) {
+        let name = clean_interface_font(self.interface_font.read(cx).value().as_ref());
+        if self.font_in_flight.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        if name == self.stored.interface_font {
+            // The field may hold another spelling of it.
+            self.fields_stale = true;
+            cx.notify();
+            return;
+        }
+        self.font_in_flight = Some(name.clone());
+        #[cfg(test)]
+        {
+            self.font_saves += 1;
+        }
+        self.save_then(move |s| s.interface_font = name.clone(), |page, _, _| page.font_in_flight = None, cx);
     }
 
     /// `setAppTheme`. The root owns the theme of the window; it takes the
@@ -447,6 +514,7 @@ impl SettingsPage {
         let size = self.stored.status_bar_font_size;
         let (dec, inc) = (cx.weak_entity(), cx.weak_entity());
         div()
+            .debug_selector(|| "settings_status_bar_font_size_row".to_string())
             .flex()
             .flex_row()
             .items_center()
@@ -523,8 +591,11 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
+        if std::mem::take(&mut self.fields_stale) {
+            self.sync_fields(window, cx);
+        }
         let content = div()
             .p(px(24.0))
             .flex()
@@ -550,6 +621,18 @@ impl Render for SettingsPage {
             .child(self.render_font_size_row(p, cx))
             .child(space(12.0))
             .children(Stepper::ALL.map(|stepper| self.render_stepper(stepper, p, cx)))
+            // Dart's field is 42 px high: an 18 px line and the theme's
+            // 16 px `contentPadding` each way, less the 8 px Flutter's
+            // compact density takes off a field on Windows. Its text starts
+            // 16 px in. The library's input is 32 px high and pads 10 px
+            // itself, and the 1.5 px outline is drawn over the padding.
+            .child(control_row(
+                "Interface Font:",
+                "settings_interface_font",
+                text_field(&self.interface_font).padding(4.5, 3.5).text_size(12.0),
+                p,
+            ))
+            .child(space(8.0))
             // In Dart this row closes the tab beacon section, which is not
             // here.
             .child(self.render_status_bar_font_size_row(p, cx))
@@ -571,6 +654,7 @@ impl Render for SettingsPage {
         div()
             .debug_selector(|| "settings_page".to_string())
             .id("settings-page")
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -583,6 +667,7 @@ impl Render for SettingsPage {
 mod tests {
     use super::*;
     use crate::palette::items::PaletteEntry;
+    use crate::theme::InterfaceFont;
     use crate::shell::root::Root;
     use crate::shell::root::test_support::{modal_count, press_and_release, root_window_with};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
@@ -1283,5 +1368,167 @@ mod tests {
         assert!(toast(&root, cx).is_some());
         assert_eq!(stored(&root, cx).status_bar_font_size, 18.0);
         assert_eq!(page.read_with(cx, |p, _| status_bar_font_size_text(&p.stored)), "18.0 pt");
+    }
+
+    /// Clicks into the Interface Font field and types `text` over what it
+    /// holds; an empty `text` empties it.
+    fn type_font(text: &str, cx: &mut VisualTestContext) {
+        // gpui tells of a loss of the focus only in an active window, and
+        // a test window is none until it is asked to be.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        click("settings_interface_font", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        if text.is_empty() {
+            cx.simulate_keystrokes("backspace");
+        } else {
+            cx.simulate_input(text);
+        }
+        cx.run_until_parked();
+    }
+
+    /// A click on a part of the page that is no control.
+    fn click_elsewhere(cx: &mut VisualTestContext) {
+        click("settings_section:Session Tabs", cx);
+    }
+
+    fn font_field(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> String {
+        page.read_with(cx, |p, cx| p.interface_font.read(cx).value().to_string())
+    }
+
+    fn font_field_focused(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> bool {
+        let focus = page.read_with(cx, |p, cx| p.interface_font.read(cx).focus_handle(cx));
+        cx.update(|window, _| focus.is_focused(window))
+    }
+
+    /// The setting the window last drew with, and the font it names.
+    fn interface_font(cx: &mut VisualTestContext) -> (String, Option<String>) {
+        cx.update(|_, cx| (InterfaceFont::setting(cx), InterfaceFont::family(cx).map(|f| f.to_string())))
+    }
+
+    #[gpui::test]
+    fn enter_saves_the_typed_font_and_the_window_uses_it(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert_eq!(font_field(&page, cx), "Courier");
+        assert_eq!(interface_font(cx), ("Courier".to_string(), None));
+        // The field is 280 x 42 px after the 140 px label, 8 px under
+        // Scroll Speed and 8 px over Status Bar Font Size.
+        let (field, page_bounds) = (cx.debug_bounds("settings_interface_font").unwrap(), cx.debug_bounds("settings_page").unwrap());
+        assert_eq!((field.size.width, field.size.height), (px(280.0), px(42.0)));
+        assert_eq!(field.left() - page_bounds.left(), px(24.0 + 140.0));
+        assert_eq!(field.top() - cx.debug_bounds("settings_scroll_speed_plus").unwrap().bottom(), px(8.0));
+        assert_eq!(cx.debug_bounds("settings_status_bar_font_size_row").unwrap().top() - field.bottom(), px(8.0));
+
+        // A font of this PC (the test platform may list none).
+        let installed = cx.update(|window, _| window.text_system().all_font_names());
+        let plain = |n: &&String| n.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') && !n.eq_ignore_ascii_case("Courier");
+        let name = installed.iter().find(plain).cloned();
+        let typed = name.clone().unwrap_or_else(|| "Segoe UI".to_string());
+        type_font(&typed, cx);
+        assert!(font_field_focused(&page, cx));
+        assert_eq!(stored(&root, cx).interface_font, "Courier", "typing alone saves nothing");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).interface_font, typed);
+        assert!(file(&root, cx).contains(&format!("interface_font: \"{typed}\"\n")), "{}", file(&root, cx));
+        // Enter ends the typing, as in Flutter: the field gives the focus up.
+        assert!(!font_field_focused(&page, cx));
+        assert_eq!(font_field(&page, cx), typed);
+        // The window read the name when it drew, and uses the font when
+        // this PC has it.
+        assert_eq!(interface_font(cx), (typed, name));
+        assert_eq!(toast(&root, cx), None);
+        // The shortcuts of the window work from where the focus went.
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+    }
+
+    #[gpui::test]
+    fn leaving_the_field_saves_too(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_font("Consolas", cx);
+        assert!(font_field_focused(&page, cx));
+        click_elsewhere(cx);
+        assert!(!font_field_focused(&page, cx));
+        assert_eq!(stored(&root, cx).interface_font, "Consolas");
+        assert_eq!(font_field(&page, cx), "Consolas");
+
+        // A click on another control leaves the field as well.
+        type_font("Tahoma", cx);
+        click("settings_line_height_plus", cx);
+        assert_eq!(stored(&root, cx).interface_font, "Tahoma");
+        assert_eq!(stored(&root, cx).nexus_terminal_line_height, 1.3);
+    }
+
+    #[gpui::test]
+    fn an_empty_name_goes_back_to_courier(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_font("Consolas", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).interface_font, "Consolas");
+
+        type_font("", cx);
+        assert_eq!(font_field(&page, cx), "");
+        click_elsewhere(cx);
+        assert_eq!(stored(&root, cx).interface_font, "Courier");
+        assert!(file(&root, cx).contains("interface_font: \"Courier\"\n"));
+        // Without the focus the field shows the stored name.
+        assert_eq!(font_field(&page, cx), "Courier");
+        assert_eq!(interface_font(cx), ("Courier".to_string(), None));
+    }
+
+    #[gpui::test]
+    fn quotes_and_backslashes_are_dropped(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        type_font("  \"Fira\\Code\" ", cx);
+        assert_eq!(font_field(&page, cx), "  \"Fira\\Code\" ");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).interface_font, "FiraCode");
+        assert!(file(&root, cx).contains("interface_font: \"FiraCode\"\n"));
+        // The field shows what was stored, not what was typed.
+        assert_eq!(font_field(&page, cx), "FiraCode");
+
+        // The stored name typed again in another shape is no save, and the
+        // field goes back to the stored spelling.
+        let saves = page.read_with(cx, |p, _| p.font_saves);
+        type_font(" \"FiraCode\" ", cx);
+        click_elsewhere(cx);
+        assert_eq!(font_field(&page, cx), "FiraCode");
+        assert_eq!(page.read_with(cx, |p, _| p.font_saves), saves);
+    }
+
+    #[gpui::test]
+    fn a_field_without_the_focus_shows_the_stored_name(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| s.interface_font = "Tahoma".into());
+        assert_eq!(font_field(&page, cx), "Tahoma");
+
+        // While it is typed in, it is left alone.
+        type_font("Ari", cx);
+        store_and_sync(&root, &page, cx, |s| s.interface_font = "Verdana".into());
+        assert_eq!(font_field(&page, cx), "Ari");
+        // Leaving it saves what it holds, as Dart does.
+        click_elsewhere(cx);
+        assert_eq!(stored(&root, cx).interface_font, "Ari");
+        assert_eq!(font_field(&page, cx), "Ari");
+    }
+
+    #[gpui::test]
+    fn a_font_the_disk_refuses_is_told_once_and_the_field_goes_back(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        refuse_writes(&root, cx);
+        type_font("Consolas", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let told = toast(&root, cx).expect("a toast");
+        assert!(told.starts_with("Settings were not saved: settings file i/o failed"), "{told}");
+        assert_eq!(stored(&root, cx).interface_font, "Courier");
+        assert_eq!(font_field(&page, cx), "Courier");
+        assert_eq!(interface_font(cx), ("Courier".to_string(), None));
+        // Enter and the loss of the focus it brings are one save, not two.
+        assert_eq!(page.read_with(cx, |p, _| p.font_saves), 1);
     }
 }

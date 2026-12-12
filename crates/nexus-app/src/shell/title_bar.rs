@@ -11,7 +11,7 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::assets::IconName;
 use crate::shell::root::Root;
-use crate::theme::Theme;
+use crate::theme::{InterfaceFont, Theme};
 use crate::theme::palette::{AppPalette, Rgba8};
 
 pub const HEIGHT: f32 = 38.0;
@@ -55,7 +55,14 @@ pub fn dart_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut 
         } else {
             (Rgba8::WHITE.with_alpha(0.9), Rgba8::BLACK)
         };
-        Tooltip::new(text.clone())
+        // A tooltip is drawn outside the root's tree and so does not
+        // inherit the root's font.
+        let tooltip = Tooltip::new(text.clone());
+        let tooltip = match InterfaceFont::family(cx) {
+            Some(family) => tooltip.font_family(family),
+            None => tooltip,
+        };
+        tooltip
             .bg(bg.hsla())
             .text_color(fg.hsla())
             .border_0()

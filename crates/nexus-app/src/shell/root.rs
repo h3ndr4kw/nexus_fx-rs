@@ -28,7 +28,7 @@ use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
-use crate::theme::Theme;
+use crate::theme::{InterfaceFont, Theme};
 use crate::theme::palette::Rgba8;
 use crate::assets::IconName;
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
@@ -849,6 +849,13 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
+        // `AppTheme.interfaceFont`: everything in the window is drawn in
+        // it unless it names a font of its own (terminals, the status bar,
+        // monospace fields).
+        let interface_font = {
+            let setting = self.workspace.settings().lock().unwrap_or_else(|e| e.into_inner()).get().interface_font.clone();
+            InterfaceFont::resolve(&setting, || window.text_system().all_font_names(), cx)
+        };
         if let Some(focus) = self.modals.take_focus_request() {
             window.focus(&focus, cx);
         } else if self.sidebar_focus_pending && !self.modals.is_open() {
@@ -928,6 +935,7 @@ impl Render for Root {
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key_capture(e, window, cx)))
             .bg(p.background.hsla())
             .text_color(p.text.hsla())
+            .when_some(interface_font, |d, family| d.font_family(family))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_mouse_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)

@@ -98,3 +98,39 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 - Status Bar Font Size with a tab open: the bar grows and shrinks.
 - A window narrower than the font size row (about 780 px with the sidebar shown): the sample
   box is cut at the edge.
+
+## Task 5: the interface font
+
+**Built from** `settings_screen.dart` (lines 42–47, 65–79, 393–416), `setInterfaceFont`
+(`settings_service.dart` 1070–1077) and `AppTheme.interfaceFont` (`app_theme.dart` 555–679).
+
+- **Interface Font**: a 280 px text field after Scroll Speed, 42 px high, with the hint
+  `Installed font name, Enter to apply`.
+- Enter saves the name and the field gives the focus up. A click anywhere else saves it too,
+  and so does a shortcut that opens a dialog or the palette.
+- The stored name is the typed one without `"` and `\` and without spaces around it; an empty
+  field stores `Courier`. A field that is not being typed in shows the stored name.
+- When the name is an installed font, everything in the window is drawn in it: the title bar,
+  the sidebar, the pages, dialogs, menus, toasts and tooltips. The terminal, the status bar,
+  monospace fields and the overlay at the end of a session keep their own fonts, as in Dart.
+
+**Differs because**
+
+- `Courier`, the default, and a name that is not installed leave the interface in the font it
+  has today (decision 3 of the design). In Dart `Courier` is a font like any other.
+- The name is matched to the installed fonts without regard to case (`segoe ui` is Segoe UI).
+- A write the disk refuses is told in a toast and the field goes back to the stored name.
+- The text in the field is 14 px where Dart's is 12 px: the library's input sets its own text
+  size. The same holds for every text field of the Rust app (see the Stage 1b ledger).
+
+**To check**
+
+- Type `Tahoma` (or any installed font), press Enter: the whole window changes font at once,
+  the terminal and the status bar do not. Hover a button: the tooltip is in the new font.
+- Type a name that is not installed: nothing changes, and no error is shown (as in Dart).
+- Empty the field and click elsewhere: it shows `Courier` and the interface is back to the
+  font it had.
+- The field next to Dart's: height (42 px), the 16 px from the outline to the text, the
+  outline turning to the accent colour while it is typed in.
+- With a wide font chosen: the labels of the 140 px column (`Status Bar Font Size:`) may wrap
+  into two lines, as they would in Dart.
