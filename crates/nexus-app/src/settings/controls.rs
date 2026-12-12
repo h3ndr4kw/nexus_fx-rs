@@ -1,10 +1,11 @@
 //! The parts the rows of the Settings page are made of.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::settings::TabStyle;
 
@@ -146,25 +147,71 @@ fn icon_button(
         .child(svg().path(icon.path()).size(px(14.0)).text_color(colour.hsla()))
 }
 
+/// How far the mouse may be let go from where it went down
+/// (`kTouchSlop`).
+const TAP_SLOP: f32 = 18.0;
+
+/// Flutter's tap, for the Material buttons of the page: the mouse let go
+/// within [`TAP_SLOP`] of where it went down on the button, wherever the
+/// button is by then. gpui's click wants the button under the pointer at
+/// both ends, and a button can move during the press: the press takes the
+/// focus from a text field, the field is saved, and `Use Default` comes
+/// or goes beside `Browse…`.
+#[derive(Clone, Default)]
+pub struct Taps(Rc<Cell<Option<Press>>>);
+
+/// The button the mouse went down on, and where.
+type Press = (&'static str, Point<Pixels>);
+
+impl Taps {
+    fn down(&self, id: &'static str, at: Point<Pixels>) {
+        self.0.set(Some((id, at)));
+    }
+
+    /// The mouse was let go at `at`: whether that ends a tap on `id`.
+    fn up(&self, id: &'static str, at: Point<Pixels>) -> bool {
+        match self.0.get() {
+            Some((pressed, down)) if pressed == id => {
+                self.0.set(None);
+                let (dx, dy) = (f32::from(at.x - down.x), f32::from(at.y - down.y));
+                dx * dx + dy * dy <= TAP_SLOP * TAP_SLOP
+            }
+            _ => false,
+        }
+    }
+
+    /// The mouse went down: a press left over from before is none. The
+    /// page calls it before the buttons hear of the press.
+    pub fn forget(&self) {
+        self.0.set(None);
+    }
+}
+
 /// Material's `ColorScheme.outline` as the app's scheme leaves it: it
-/// falls back to `onSurface`, which is white on the dark themes and the
-/// title colour on the light one.
+/// falls back to `onBackground`, which the app does not set: black with
+/// `ColorScheme.light`, white with `ColorScheme.dark`.
 fn button_outline(p: &AppPalette) -> Rgba8 {
-    if p.is_light { p.title } else { Rgba8::WHITE }
+    if p.is_light { Rgba8::BLACK } else { Rgba8::WHITE }
 }
 
 /// What Material 3's text and outlined buttons share at Windows' compact
 /// density with the theme's 6 px corners: at least 56 x 32 px, an 11 px
 /// medium label in the accent colour, 8 % of that colour laid over the
-/// button under the pointer, and a 14 px icon with 8 px after it.
+/// button under the pointer and 10 % while it is pressed, and a 14 px
+/// icon with 8 px after it. The content is `<id>_content`. It is pressed
+/// by a tap ([`Taps`]).
 fn material_button(
     id: &'static str,
     icon: Option<IconName>,
     label: &'static str,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
     p: &AppPalette,
 ) -> Stateful<Div> {
-    let hover = p.primary.with_alpha(0.08);
+    let (hover, pressed) = (p.primary.with_alpha(0.08), p.primary.with_alpha(0.1));
+    let (down, up, up_out) = (taps.clone(), taps.clone(), taps.clone());
+    let press = Rc::new(on_press);
+    let press_out = press.clone();
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -181,33 +228,62 @@ fn material_button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.primary.hsla())
         .hover(move |s| s.bg(hover.hsla()))
-        .on_click(move |_: &ClickEvent, window, cx| on_press(window, cx))
-        .when_some(icon, |d, icon| {
-            d.child(svg().path(icon.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla()))
-                .child(div().w(px(8.0)).flex_shrink_0())
+        .active(move |s| s.bg(pressed.hsla()))
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, _| down.down(id, event.position))
+        // The mouse is let go on the button, or off it.
+        .on_mouse_up(MouseButton::Left, move |event: &MouseUpEvent, window, cx| {
+            if up.up(id, event.position) {
+                press(window, cx);
+            }
         })
-        .child(label)
+        .on_mouse_up_out(MouseButton::Left, move |event: &MouseUpEvent, window, cx| {
+            if up_out.up(id, event.position) {
+                press_out(window, cx);
+            }
+        })
+        .child(
+            div()
+                .debug_selector(move || format!("{id}_content"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .when_some(icon, |d, icon| {
+                    d.child(svg().path(icon.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla()))
+                        .child(div().w(px(8.0)).flex_shrink_0())
+                })
+                .child(label),
+        )
 }
 
 /// `OutlinedButton` and `OutlinedButton.icon`: a 1 px outline; 16 px
 /// before an icon and 24 px after the label, 24 px each side without one.
+/// Flutter paints the outline over the button and measures the padding
+/// from the edge of the box: here the outline's 1 px comes off the
+/// padding.
 pub fn outlined_button(
     id: &'static str,
     icon: Option<IconName>,
     label: &'static str,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
     p: &AppPalette,
 ) -> Stateful<Div> {
-    material_button(id, icon, label, on_press, p)
-        .pl(px(if icon.is_some() { 16.0 } else { 24.0 }))
-        .pr(px(24.0))
+    material_button(id, icon, label, on_press, taps, p)
+        .pl(px(if icon.is_some() { 15.0 } else { 23.0 }))
+        .pr(px(23.0))
         .border_1()
         .border_color(button_outline(p).hsla())
 }
 
 /// `TextButton`: no outline, 12 px each side.
-pub fn text_button(id: &'static str, label: &'static str, on_press: impl Fn(&mut Window, &mut App) + 'static, p: &AppPalette) -> Stateful<Div> {
-    material_button(id, None, label, on_press, p).px(px(12.0))
+pub fn text_button(
+    id: &'static str,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    material_button(id, None, label, on_press, taps, p).px(px(12.0))
 }
 
 /// What a `_stepperRow` shows.
@@ -363,12 +439,39 @@ mod tests {
     }
 
     #[test]
-    fn the_outline_of_a_button_is_material_s_on_surface() {
+    fn the_outline_of_a_button_is_material_s_on_background() {
         use crate::theme::palette::{Rgba8, palette};
         use nexus_core::settings::AppTheme;
-        for theme in AppTheme::ALL {
-            let p = palette(*theme);
-            assert_eq!(button_outline(p), if p.is_light { p.title } else { Rgba8::WHITE }, "{theme:?}");
+        for light in [AppTheme::Light, AppTheme::Light2026, AppTheme::LightModern] {
+            assert_eq!(button_outline(palette(light)), Rgba8::rgb(0, 0, 0), "{light:?}");
         }
+        for dark in [AppTheme::Dracula, AppTheme::DarkModern, AppTheme::Nord] {
+            assert_eq!(button_outline(palette(dark)), Rgba8::rgb(255, 255, 255), "{dark:?}");
+        }
+    }
+
+    #[test]
+    fn a_tap_ends_within_the_slop_of_where_it_began() {
+        use gpui::point;
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let taps = Taps::default();
+        // No press: no tap.
+        assert!(!taps.up("a", at(10.0, 10.0)));
+        taps.down("a", at(10.0, 10.0));
+        // Another button hears the mouse let go: the press stays.
+        assert!(!taps.up("b", at(10.0, 10.0)));
+        // 18 px away is a tap (`kTouchSlop`), and it is one tap.
+        assert!(taps.up("a", at(28.0, 10.0)));
+        assert!(!taps.up("a", at(28.0, 10.0)));
+        // Further is none, in any direction.
+        for far in [at(29.0, 10.0), at(10.0, -9.0), at(23.0, 23.0)] {
+            taps.down("a", at(10.0, 10.0));
+            assert!(!taps.up("a", far), "{far:?}");
+            assert!(!taps.up("a", at(10.0, 10.0)), "the press ended");
+        }
+        // A press forgotten (the mouse went down elsewhere since).
+        taps.down("a", at(10.0, 10.0));
+        taps.forget();
+        assert!(!taps.up("a", at(10.0, 10.0)));
     }
 }

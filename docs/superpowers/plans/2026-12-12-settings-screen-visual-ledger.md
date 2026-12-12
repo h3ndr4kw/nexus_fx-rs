@@ -170,9 +170,15 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   (design 8.1).
 - The folder icon is `folder_open`, which the app already has; Dart names
   `folder_open_outlined`. The two are drawn alike.
-- The outline of `Browse…` is white on the dark themes and the title colour on the light one:
-  that is what Material's `outline` falls back to with the app's colour scheme. Not measured
-  on screen.
+- The outline of `Browse…` is white on the dark themes and black on the light ones: that is
+  what Material's `outline` falls back to (`onBackground`) with the app's colour scheme. Read
+  from the SDK, not measured on screen.
+- The labels of the buttons have no letter spacing; Material's have 0.1 px.
+- `Browse…` and `Use Default` are pressed as Flutter presses them: the mouse let go within
+  18 px of where it went down, also when the button has moved in between (type a shell, then
+  press `Browse…`: the field is saved and `Use Default` comes up beside it).
+- A picker that cannot be opened is told in a toast (`The picker could not be opened: …`);
+  Dart shows nothing.
 - A path that is a folder counts as not found, as in Dart (`File.existsSync`).
 - The note is worked out when the setting changes and when the page is shown, not on every
   frame: a shell that appears on disk later shows as found the next time the page is opened.
@@ -181,8 +187,8 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
 
 - The row next to Dart's: the field's height against the buttons (30 px against 32 px), the
   8 px gaps, `Use Default` appearing and going.
-- `Browse…`: the outline colour on a dark and on the light theme, the highlight under the
-  pointer, the icon.
+- `Browse…`: the outline colour on a dark and on a light theme, the highlight under the
+  pointer and the stronger one while pressed, the icon.
 - Type `wsl.exe`, Enter: the note reads `New local tabs start wsl.exe`; open a local tab: it
   starts WSL.
 - Type a path that does not exist: the note turns to the error colour.

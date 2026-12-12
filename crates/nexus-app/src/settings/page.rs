@@ -2,6 +2,8 @@
 //! written at once, and a control shows what the file holds: a write that
 //! was refused is told in a toast and the control goes back.
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
@@ -20,7 +22,7 @@ use nexus_core::workspace::Workspace;
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    StepRow, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    StepRow, Taps, can_step_down, can_step_up, control_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
     section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button,
 };
 use crate::shell::toast::ToastKind;
@@ -237,6 +239,9 @@ fn dropdown<T: Clone + PartialEq + 'static>(
     })
 }
 
+/// A change of the settings, and what hears whether it was written.
+type Write = (Box<dyn Fn(&mut Settings) + Send>, Box<dyn FnOnce(&mut SettingsPage, bool, &mut Context<SettingsPage>)>);
+
 /// Makes `dropdown` show `value`.
 fn select<T: Clone + PartialEq + 'static>(dropdown: &Entity<FuzzyDropdown<T>>, items: &[T], value: &T, cx: &mut App) {
     let at = items.iter().position(|item| item == value);
@@ -255,8 +260,15 @@ pub struct SettingsPage {
     tab_width: Entity<FuzzyDropdown<i64>>,
     interface_font: TypedField,
     local_shell: TypedField,
-    /// What new local tabs will start, as of the last `sync_from_store`.
+    /// What new local tabs will start: worked out for another shell and
+    /// when the page comes up, as it asks the disk.
     shell_note: ShellNote,
+    /// The press of a Material button under way.
+    taps: Taps,
+    /// The writes asked for and not begun, oldest first. One runs at a
+    /// time, so the file ends on the one asked for last.
+    writes: VecDeque<Write>,
+    writing: bool,
     /// The text fields are to take the stored text. That needs a window,
     /// which `sync_from_store` has not: it is done as the page draws.
     fields_stale: bool,
@@ -329,6 +341,9 @@ impl SettingsPage {
             interface_font,
             local_shell,
             shell_note: shell_note_for(&stored.local_shell),
+            taps: Taps::default(),
+            writes: VecDeque::new(),
+            writing: false,
             fields_stale: false,
             focus: cx.focus_handle(),
             installed_fonts: window.text_system().all_font_names(),
@@ -347,12 +362,30 @@ impl SettingsPage {
     /// refused write is told in a toast. Either way every control then
     /// shows what the file holds, and every window is drawn again: tabs,
     /// terminals and the status bar read the settings as they draw.
+    ///
+    /// The writes run one at a time, in the order they were asked for: a
+    /// field saved as it loses the focus to a button is written before
+    /// what the button does.
     pub(crate) fn save_then(
         &mut self,
         change: impl Fn(&mut Settings) + Send + 'static,
         after: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.writes.push_back((Box::new(change), Box::new(after)));
+        if !self.writing {
+            self.write_next(cx);
+        }
+    }
+
+    /// Begins the oldest write asked for. The one after it begins when
+    /// this one has ended.
+    fn write_next(&mut self, cx: &mut Context<Self>) {
+        let Some((change, after)) = self.writes.pop_front() else {
+            self.writing = false;
+            return;
+        };
+        self.writing = true;
         let store = self.workspace.settings();
         cx.spawn(async move |this, cx| {
             let written = cx.background_executor().spawn(async move { SettingsStore::update_blocking(&store, change) }).await;
@@ -368,15 +401,47 @@ impl SettingsPage {
                 after(page, saved, cx);
                 page.sync_from_store(cx);
                 cx.refresh_windows();
+                page.write_next(cx);
             });
         })
         .detach();
     }
 
+    /// The page comes up. Other parts of the app write the settings file
+    /// too, and the shell may have come or gone on disk.
+    pub(crate) fn shown(&mut self, cx: &mut Context<Self>) {
+        self.sync_from_store(cx);
+        self.shell_note = shell_note_for(&self.stored.local_shell);
+    }
+
+    /// What a picker gave: the first path, or nothing for a cancelled one.
+    /// A picker that could not be shown is told in a toast. (The outer
+    /// error is the picker dropped before it answered.)
+    fn picked<E: std::fmt::Display, Dropped>(
+        &mut self,
+        outcome: Result<Result<Option<Vec<PathBuf>>, E>, Dropped>,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        match outcome {
+            Ok(Ok(paths)) => paths?.into_iter().next(),
+            Ok(Err(error)) => {
+                cx.emit(SettingsEvent::Toast(
+                    format!("The picker could not be opened: {error}").into(),
+                    ToastKind::Error,
+                    Duration::from_secs(4),
+                ));
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Makes every control show the stored value. The app theme is the one
     /// on screen: the palette shows a theme before it is written.
     pub(crate) fn sync_from_store(&mut self, cx: &mut Context<Self>) {
-        self.stored = self.workspace.settings().lock().unwrap_or_else(|e| e.into_inner()).get().clone();
+        let stored = self.workspace.settings().lock().unwrap_or_else(|e| e.into_inner()).get().clone();
+        let another_shell = stored.local_shell != self.stored.local_shell;
+        self.stored = stored;
         let s = &self.stored;
         let app = cx.global::<Theme>().app;
         select(&self.app_theme, AppTheme::ALL, &app, cx);
@@ -388,7 +453,9 @@ impl SettingsPage {
         self.font_size.update(cx, |d, cx| d.set_items(sizes, at, cx));
         select(&self.tab_style, TabStyle::ALL, &s.nexus_tab_style, cx);
         select(&self.tab_width, &tab_widths(), &s.nexus_tab_width, cx);
-        self.shell_note = shell_note_for(&s.local_shell);
+        if another_shell {
+            self.shell_note = shell_note_for(&s.local_shell);
+        }
         self.fields_stale = true;
         cx.notify();
     }
@@ -465,11 +532,12 @@ impl SettingsPage {
         let picked =
             cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use This Shell".into()) });
         cx.spawn(async move |this, cx| {
-            // Cancelled, or the picker could not be shown: nothing changes.
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let shell = path.display().to_string().trim().to_string();
-            let _ = this.update(cx, |page, cx| page.save(move |s| s.local_shell = shell.clone(), cx));
+            let outcome = picked.await;
+            let _ = this.update(cx, |page, cx| {
+                let Some(path) = page.picked(outcome, cx) else { return };
+                let shell = path.display().to_string().trim().to_string();
+                page.save(move |s| s.local_shell = shell.clone(), cx);
+            });
         })
         .detach();
     }
@@ -716,6 +784,7 @@ impl SettingsPage {
                         move |_, cx| {
                             let _ = browse.update(cx, |page, cx| page.browse_shell(cx));
                         },
+                        &self.taps,
                         p,
                     ))
                     .when(!is_default, |d| {
@@ -725,6 +794,7 @@ impl SettingsPage {
                             move |_, cx| {
                                 let _ = reset.update(cx, |page, cx| page.reset_shell(cx));
                             },
+                            &self.taps,
                             p,
                         ))
                     }),
@@ -842,6 +912,11 @@ impl Render for SettingsPage {
             .debug_selector(|| "settings_page".to_string())
             .id("settings-page")
             .track_focus(&self.focus)
+            // Before a button hears of the press.
+            .capture_any_mouse_down({
+                let taps = self.taps.clone();
+                move |_, _, _| taps.forget()
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -1977,5 +2052,135 @@ mod tests {
         assert_eq!(stored(&root, cx).local_shell, "");
         assert_eq!(shell_field(&page, cx), "");
         assert_eq!(page.read_with(cx, |p, _| p.local_shell.saves), 1);
+    }
+
+    // The test executor runs what waits in the background in an order of
+    // its own, another one each time.
+    #[gpui::test(iterations = 30)]
+    fn writes_land_in_the_order_they_were_asked_for(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        page.update(cx, |p, cx| {
+            p.save(|s| s.local_shell = "first.exe".into(), cx);
+            p.save(|s| s.local_shell = "second.exe".into(), cx);
+            p.save(|s| s.local_shell = "last.exe".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).local_shell, "last.exe");
+        assert!(file(&root, cx).contains("local_shell: 'last.exe'\n"), "{}", file(&root, cx));
+    }
+
+    #[gpui::test]
+    fn the_buttons_keep_material_s_padding(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        store_and_sync(&root, &page, cx, |s| s.local_shell = "wsl.exe".into());
+        let insets = |button: &'static str, content: &'static str, cx: &mut VisualTestContext| {
+            let (b, c) = (cx.debug_bounds(button).unwrap(), cx.debug_bounds(content).unwrap());
+            (c.left() - b.left(), b.right() - c.right(), b.size.height)
+        };
+        // `OutlinedButton.icon`: 16 px before the icon and 24 px after the
+        // label, from the edge of the box; the outline is inside it.
+        assert_eq!(
+            insets("settings_local_shell_browse", "settings_local_shell_browse_content", cx),
+            (px(16.0), px(24.0), px(32.0))
+        );
+        // `TextButton`: 12 px each side.
+        assert_eq!(
+            insets("settings_local_shell_reset", "settings_local_shell_reset_content", cx),
+            (px(12.0), px(12.0), px(32.0))
+        );
+    }
+
+    #[gpui::test]
+    fn browse_after_typing_keeps_the_file_picked(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let shell = a_program(&root, "picked.exe", cx);
+        type_shell("typed.exe", cx);
+        // The click takes the focus from the field: the typed text is
+        // saved, and the file after it.
+        click("settings_local_shell_browse", cx);
+        let picked = shell.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+        cx.run_until_parked();
+        let text = shell.display().to_string();
+        assert_eq!(stored(&root, cx).local_shell, text);
+        assert_eq!(shell_field(&page, cx), text);
+        assert_eq!(page.read_with(cx, |p, _| p.local_shell.saves), 1, "the typed text was one save");
+    }
+
+    #[gpui::test]
+    fn a_picker_that_fails_is_told_and_changes_nothing(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let before = file(&root, cx);
+        let picked = page.update(cx, |p, cx| {
+            (
+                // Cancelled; nothing picked; the picker went away.
+                p.picked(Ok::<_, ()>(Ok::<_, String>(None)), cx),
+                p.picked(Ok::<_, ()>(Ok::<_, String>(Some(Vec::new()))), cx),
+                p.picked(Err::<Result<_, String>, _>(()), cx),
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!((picked, toast(&root, cx)), ((None, None, None), None));
+
+        let failed = page.update(cx, |p, cx| p.picked(Ok::<_, ()>(Err("no such interface".to_string())), cx));
+        cx.run_until_parked();
+        assert_eq!(failed, None);
+        assert_eq!(toast(&root, cx), label("The picker could not be opened: no such interface"));
+        assert_eq!(file(&root, cx), before);
+
+        let one = std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        let got = page.update(cx, |p, cx| p.picked(Ok::<_, ()>(Ok::<_, String>(Some(vec![one.clone(), "D:\\other".into()]))), cx));
+        assert_eq!(got, Some(one));
+    }
+
+    #[gpui::test]
+    fn the_note_looks_at_the_disk_again_when_the_page_comes_up(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let shell = settings_file(&root, cx).parent().unwrap().join("later.exe");
+        let text = shell.display().to_string();
+        let setting = text.clone();
+        store_and_sync(&root, &page, cx, move |s| s.local_shell = setting.clone());
+        let missing = (format!("Not found: {text}. New local tabs fall back to the default."), true);
+        assert_eq!(shell_note(&page, cx), missing);
+
+        a_program(&root, "later.exe", cx);
+        // Another setting written: the disk is not asked again.
+        click("settings_font_weight_plus", cx);
+        assert_eq!(stored(&root, cx).nexus_terminal_font_weight, 500);
+        assert_eq!(shell_note(&page, cx), missing);
+        // The page hidden and shown.
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        assert_eq!(shell_note(&page, cx), (format!("New local tabs start {text}"), false));
+    }
+
+    #[gpui::test]
+    fn a_press_dragged_away_is_no_tap(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point};
+        let (root, _page, cx) = shown(cx);
+        let browse = cx.debug_bounds("settings_local_shell_browse").unwrap();
+        let down = browse.center();
+        // Let go 19 px from the press, still on the button: Flutter's tap
+        // is given up past 18 px.
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(down.x + px(19.0), down.y), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        // Let go off the button, close to the press: a tap.
+        let edge = point(browse.left() + px(2.0), down.y);
+        cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(edge.x - px(6.0), edge.y), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        // A press that began off the button and ends on it is none.
+        cx.simulate_mouse_down(point(edge.x - px(6.0), edge.y), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        assert_eq!(toast(&root, cx), None);
     }
 }

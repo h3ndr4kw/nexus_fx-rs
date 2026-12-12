@@ -410,7 +410,7 @@ impl Root {
     /// it comes up.
     fn page_shown(&mut self, cx: &mut Context<Self>) {
         if self.nav.page == Page::Settings {
-            self.settings_page.update(cx, |page, cx| page.sync_from_store(cx));
+            self.settings_page.update(cx, |page, cx| page.shown(cx));
         }
     }
 
