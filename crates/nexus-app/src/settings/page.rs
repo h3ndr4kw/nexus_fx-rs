@@ -22,7 +22,7 @@ use nexus_core::workspace::Workspace;
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    FolderRow, StepRow, Taps, TileFont, TileLines, can_step_down, can_step_up, control_row, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    FolderRow, StepRow, Taps, TileFont, TileLines, accent_outlined_button, can_step_down, can_step_up, control_row, filled_button, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
     section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button, tile_lines,
 };
 use crate::shell::toast::ToastKind;
@@ -223,6 +223,9 @@ impl TextSetting {
         }
     }
 }
+
+/// The name the save dialog of the export offers (`suggestedName`).
+const EXPORT_NAME: &str = "nexus_fx_sessions.json";
 
 /// The two folders of the Logs section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +463,60 @@ impl SettingsPage {
     pub(crate) fn shown(&mut self, cx: &mut Context<Self>) {
         self.sync_from_store(cx);
         self.shell_note = shell_note_for(&self.stored.local_shell);
+    }
+
+    /// A toast of 4 s, as a `SnackBar` stays.
+    fn tell(&mut self, text: String, kind: ToastKind, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Toast(text.into(), kind, Duration::from_secs(4)));
+    }
+
+    /// `Export Sessions to JSON`: the save dialog, in the Documents folder
+    /// with the name [`EXPORT_NAME`], then every folder and session into
+    /// the file picked, as it was named. The file holds what the session
+    /// files hold, passwords too.
+    fn export_sessions(&mut self, cx: &mut Context<Self>) {
+        let directory = self.workspace.paths().documents().to_path_buf();
+        let picked = cx.prompt_for_new_path(&directory, Some(EXPORT_NAME));
+        let sessions = self.workspace.sessions();
+        cx.spawn(async move |this, cx| {
+            let outcome = picked.await.map(|picked| picked.map(|path| path.map(|path| vec![path])));
+            let Ok(Some(path)) = this.update(cx, |page, cx| page.picked(outcome, cx)) else { return };
+            let to = path.clone();
+            let written = cx
+                .background_executor()
+                .spawn(async move { sessions.lock().unwrap_or_else(|e| e.into_inner()).export_to_file(&to) })
+                .await;
+            let _ = this.update(cx, |page, cx| match written {
+                Ok(()) => page.tell(format!("Exported to {}", path.display()), ToastKind::Success, cx),
+                Err(error) => page.tell(error.to_string(), ToastKind::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// `Import Sessions from JSON` (`importFromFile`, `merge: true`):
+    /// folders and sessions whose id is new are added; an id the app has
+    /// keeps the app's copy.
+    fn import_sessions(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let sessions = self.workspace.sessions();
+        cx.spawn(async move |this, cx| {
+            let outcome = picked.await;
+            let Ok(Some(path)) = this.update(cx, |page, cx| page.picked(outcome, cx)) else { return };
+            let from = path.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { sessions.lock().unwrap_or_else(|e| e.into_inner()).import_from_file(&from, true) })
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                match read {
+                    Ok(()) => page.tell(format!("Imported sessions from {}", path.display()), ToastKind::Success, cx),
+                    Err(error) => page.tell(error.to_string(), ToastKind::Error, cx),
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
     }
 
     /// What a picker gave: the first path, or nothing for a cancelled one.
@@ -960,6 +1017,37 @@ impl SettingsPage {
         )
     }
 
+    /// The two buttons of the last section, 12 px apart.
+    fn render_export_import(&self, p: &AppPalette, cx: &mut Context<Self>) -> Div {
+        let (export, import) = (cx.weak_entity(), cx.weak_entity());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .child(filled_button(
+                "settings_export_sessions",
+                IconName::FileUploadOutlined,
+                "Export Sessions to JSON",
+                move |_, cx| {
+                    let _ = export.update(cx, |page, cx| page.export_sessions(cx));
+                },
+                &self.taps,
+                p,
+            ))
+            .child(div().w(px(12.0)).flex_shrink_0())
+            .child(accent_outlined_button(
+                "settings_import_sessions",
+                IconName::FileDownloadOutlined,
+                "Import Sessions from JSON",
+                move |_, cx| {
+                    let _ = import.update(cx, |page, cx| page.import_sessions(cx));
+                },
+                &self.taps,
+                p,
+            ))
+    }
+
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
     fn render_startup_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.global::<Theme>().palette();
@@ -968,6 +1056,7 @@ impl SettingsPage {
         let box_this = this.clone();
         div()
             .id("settings-startup-tile")
+            .debug_selector(|| "settings_startup_tile".to_string())
             .py(px(8.0))
             .flex()
             .flex_row()
@@ -1069,7 +1158,10 @@ impl Render for SettingsPage {
             .child(space(24.0))
             .child(section_title("Startup & Sessions", p))
             .child(self.render_startup_tile(cx))
-            .child(space(24.0));
+            .child(space(24.0))
+            .child(section_title("Export / Import Sessions", p))
+            .child(space(8.0))
+            .child(self.render_export_import(p, cx));
         // `SingleChildScrollView`.
         div()
             .debug_selector(|| "settings_page".to_string())
@@ -2826,5 +2918,255 @@ mod tests {
         // Nothing is moved: the old file is as it was, the folder empty.
         assert_eq!(std::fs::read(&legacy).unwrap(), before);
         assert_eq!(tree(&other), Vec::new());
+    }
+
+    fn toast_kind(root: &Entity<Root>, cx: &mut VisualTestContext) -> Option<ToastKind> {
+        root.read_with(cx, |r, _| r.toast_kind())
+    }
+
+    /// Scrolls the page as far down as it goes.
+    fn scroll_to_end(cx: &mut VisualTestContext) {
+        use gpui::{ScrollDelta, ScrollEvent, point};
+        let page = cx.debug_bounds("settings_page").unwrap();
+        cx.simulate_event(ScrollEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// An export of other sessions: `id`, and a local profile under
+    /// another name than this app's.
+    fn an_export(root: &Entity<Root>, id: &str, cx: &mut VisualTestContext) -> PathBuf {
+        use nexus_core::sessions::manager::SessionManager;
+        let folder = a_sessions_folder(root, "theirs", id, cx);
+        let mut m = SessionManager::open_storage(folder.clone(), folder.join("no-legacy.json"));
+        let mut local = m.sessions().iter().find(|s| s.id != id).expect("the seeded local profile").clone();
+        local.name = "Their local".into();
+        m.update_session(local).unwrap();
+        let file = a_folder(root, "exports", cx).join("theirs.json");
+        m.export_to_file(&file).unwrap();
+        file
+    }
+
+    fn session_names(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let m = sessions.lock().unwrap();
+        let mut names: Vec<_> = m.sessions().iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+        names.sort();
+        names
+    }
+
+    /// Presses `Import Sessions from JSON` and answers its picker.
+    fn import(file: Option<&std::path::Path>, cx: &mut VisualTestContext) {
+        click("settings_import_sessions", cx);
+        assert!(cx.did_prompt_for_paths());
+        let file = file.map(|f| f.to_path_buf());
+        cx.simulate_path_prompt_response(move |options| {
+            // One file, under the picker's own button.
+            assert!(options.files && !options.directories && !options.multiple);
+            assert_eq!(options.prompt, None);
+            file.map(|f| vec![f])
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_page_has_exactly_the_six_sections(cx: &mut TestAppContext) {
+        let (_root, _page, cx) = shown(cx);
+        let tops: Vec<_> = [
+            "settings_section:Theme & Font",
+            "settings_section:Session Tabs",
+            "settings_section:Local Terminal",
+            "settings_section:Logs",
+            "settings_section:Startup & Sessions",
+            "settings_section:Export / Import Sessions",
+        ]
+        .into_iter()
+        .map(|section| cx.debug_bounds(section).unwrap_or_else(|| panic!("{section}")).top())
+        .collect();
+        assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+        // The sections of Dart's screen whose features this app has not.
+        for absent in [
+            "settings_section:Tab Beacon Indicator",
+            "settings_section:Runbooks",
+            "settings_section:Notebook Typography",
+            "settings_section:File Transfers",
+            "settings_section:Keyboard Shortcuts",
+        ] {
+            assert!(cx.debug_bounds(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_export_section_is_laid_out_as_dart_lays_it(cx: &mut TestAppContext) {
+        let (_root, _page, cx) = shown(cx);
+        // A window the page does not fit in.
+        cx.simulate_resize(gpui::size(px(1000.0), px(420.0)));
+        cx.run_until_parked();
+        scroll_to_end(cx);
+        let b = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+        };
+        let (page, title) = (b("settings_page", cx), b("settings_section:Export / Import Sessions", cx));
+        let (export, import) = (b("settings_export_sessions", cx), b("settings_import_sessions", cx));
+        // 24 px under the tile of the section before, 8 px to the buttons.
+        assert_eq!(title.top() - b("settings_startup_tile", cx).bottom(), px(24.0));
+        assert_eq!((export.top() - title.bottom(), import.top()), (px(8.0), export.top()));
+        // A row from the left, 12 px between the two.
+        assert_eq!((export.left() - page.left(), import.left() - export.right()), (px(24.0), px(12.0)));
+        assert_eq!((export.size.height, import.size.height), (px(32.0), px(32.0)));
+        // `.icon` buttons: 16 px before the icon, 24 px after the label.
+        for (button, content) in [(export, "settings_export_sessions_content"), (import, "settings_import_sessions_content")] {
+            let content = b(content, cx);
+            assert_eq!((content.left() - button.left(), button.right() - content.right()), (px(16.0), px(24.0)));
+        }
+        // The page ends with its 24 px of padding, and nothing more.
+        assert_eq!(page.bottom() - export.bottom(), px(24.0));
+    }
+
+    #[gpui::test]
+    fn the_page_scrolls_in_a_short_window(cx: &mut TestAppContext) {
+        let (_root, _page, cx) = shown(cx);
+        cx.simulate_resize(gpui::size(px(1000.0), px(420.0)));
+        cx.run_until_parked();
+        let page = cx.debug_bounds("settings_page").unwrap();
+        let first = cx.debug_bounds("settings_app_theme").unwrap();
+        let last = cx.debug_bounds("settings_export_sessions").unwrap();
+        assert!(first.top() > page.top() && first.bottom() < page.bottom(), "the top of the page is in view");
+        assert!(last.top() > page.bottom(), "the end of the page is under the window");
+
+        scroll_to_end(cx);
+        let first = cx.debug_bounds("settings_app_theme").unwrap();
+        let last = cx.debug_bounds("settings_export_sessions").unwrap();
+        assert!(first.bottom() < page.top(), "the top of the page went up and out");
+        assert_eq!(page.bottom() - last.bottom(), px(24.0));
+        // What came into view can be pressed.
+        click("settings_export_sessions", cx);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn export_writes_the_sessions_to_the_picked_file(cx: &mut TestAppContext) {
+        use nexus_core::sessions::manager::SessionManager;
+        let (root, _page, cx) = shown(cx);
+        assert_eq!(EXPORT_NAME, "nexus_fx_sessions.json");
+        let documents = root.read_with(cx, |r, _| r.workspace().paths().documents().to_path_buf());
+        let target = a_folder(&root, "exports", cx).join("my sessions.json");
+
+        click("settings_export_sessions", cx);
+        assert!(cx.did_prompt_for_new_path());
+        let to = target.clone();
+        cx.simulate_new_path_selection(move |directory| {
+            // The save dialog opens in the Documents folder.
+            assert_eq!(directory, documents);
+            Some(to)
+        });
+        cx.run_until_parked();
+        assert_eq!(toast(&root, cx), label(&format!("Exported to {}", target.display())));
+        assert_eq!(toast_kind(&root, cx), Some(ToastKind::Success));
+
+        // The file reads back as the sessions of the app.
+        let elsewhere = a_folder(&root, "elsewhere", cx);
+        let mut other = SessionManager::open_storage(elsewhere.clone(), elsewhere.join("no-legacy.json"));
+        other.import_from_file(&target, false).unwrap();
+        let mut read: Vec<_> = other.sessions().iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+        read.sort();
+        assert_eq!(read, session_names(&root, cx));
+        assert!(!read.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_cancelled_export_writes_nothing_and_says_nothing(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let documents = root.read_with(cx, |r, _| r.workspace().paths().documents().to_path_buf());
+        let before = tree(&documents);
+        click("settings_export_sessions", cx);
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert_eq!((toast(&root, cx), tree(&documents)), (None, before));
+    }
+
+    #[gpui::test]
+    fn import_adds_the_new_sessions_and_keeps_the_local_ones(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let before = session_names(&root, cx);
+        let (folder, _) = storage(&root, cx);
+        let files_before = tree(&folder).len();
+        let file = an_export(&root, "sess_theirs", cx);
+
+        import(Some(&file), cx);
+        assert_eq!(toast(&root, cx), label(&format!("Imported sessions from {}", file.display())));
+        assert_eq!(toast_kind(&root, cx), Some(ToastKind::Success));
+        // The new id came in; the id this app has kept its own name.
+        let mut expected = before.clone();
+        expected.push(("sess_theirs".into(), "sess_theirs".into()));
+        expected.sort();
+        assert_eq!(session_names(&root, cx), expected);
+        assert!(before.iter().all(|(_, name)| name != "Their local"));
+        // It is written to the sessions folder.
+        assert_eq!(tree(&folder).len(), files_before + 1);
+    }
+
+    #[gpui::test]
+    fn importing_a_file_that_is_not_a_sessions_export_changes_nothing(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let (folder, _) = storage(&root, cx);
+        let before = (session_names(&root, cx), tree(&folder));
+        let file = a_folder(&root, "exports", cx).join("notes.json");
+        std::fs::write(&file, b"these are not sessions").unwrap();
+
+        import(Some(&file), cx);
+        let told = toast(&root, cx).unwrap_or_default();
+        assert!(!told.is_empty() && !told.starts_with("Imported"), "{told}");
+        assert_eq!(toast_kind(&root, cx), Some(ToastKind::Error));
+        assert_eq!((session_names(&root, cx), tree(&folder)), before);
+        assert_eq!(std::fs::read(&file).unwrap(), b"these are not sessions");
+    }
+
+    #[gpui::test]
+    fn importing_while_the_sessions_list_is_read_only_is_refused(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        let export = an_export(&root, "sess_theirs", cx);
+        let export_before = std::fs::read(&export).unwrap();
+        // A sessions folder that is a file: the list is read-only.
+        let not_a_folder = a_folder(&root, "stuff", cx).join("not-a-folder.txt");
+        std::fs::write(&not_a_folder, b"keep me").unwrap();
+        let setting = not_a_folder.display().to_string();
+        store_and_sync(&root, &page, cx, move |s| s.sessions_folder = setting.clone());
+        root.read_with(cx, |r, _| r.workspace().reopen_sessions());
+        assert!(storage(&root, cx).1.is_some());
+
+        import(Some(&export), cx);
+        assert_eq!(toast_kind(&root, cx), Some(ToastKind::Error), "{:?}", toast(&root, cx));
+        assert_eq!(session_names(&root, cx), Vec::new());
+        assert_eq!(std::fs::read(&not_a_folder).unwrap(), b"keep me");
+
+        // And nothing is exported from a list that could not be read: an
+        // empty export would look like one of no sessions.
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(toast(&root, cx), None, "the first toast is over");
+        let target = a_folder(&root, "exports", cx).join("empty.json");
+        click("settings_export_sessions", cx);
+        let to = target.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        cx.run_until_parked();
+        assert_eq!(toast_kind(&root, cx), Some(ToastKind::Error), "{:?}", toast(&root, cx));
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&export).unwrap(), export_before);
+    }
+
+    #[gpui::test]
+    fn a_cancelled_import_changes_nothing(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let (folder, _) = storage(&root, cx);
+        let before = (session_names(&root, cx), tree(&folder));
+        import(None, cx);
+        assert_eq!((session_names(&root, cx), tree(&folder)), before);
+        assert_eq!(toast(&root, cx), None);
     }
 }

@@ -244,3 +244,49 @@ compare side by side with the Dart app (commit `eec7d17`, `lib/screens/settings_
   `<folder>\nexus\<date>\`.
 - With a tab open, choose another Sessions folder, end the tab's session (`exit`) and press
   Restart: the tab connects again though its session is not in the new folder.
+
+## Task 8: Export / Import Sessions
+
+**Built from** `settings_screen.dart` lines 719–775, `exportToFile` / `importFromFile`
+(`session_manager_service.dart` 920–960) and Material 3's `ElevatedButton.icon` and
+`OutlinedButton.icon` (Flutter SDK `elevated_button.dart`, `outlined_button.dart`).
+
+- The last section, **Export / Import Sessions**, 24 px under the Startup & Sessions tile:
+  8 px under its title a row of two buttons, 12 px apart, from the left edge.
+- `Export Sessions to JSON`: filled with the accent colour, white label and icon (upload
+  arrow), a light shadow. `Import Sessions from JSON`: outlined in the accent colour, label
+  and icon (download arrow) in that colour. Both 32 px high with 4 px corners, a 14 px medium
+  label, a 16 px icon, 16 px before the icon and 24 px after the label.
+- Export opens the save dialog in the Documents folder with the name
+  `nexus_fx_sessions.json`, writes every folder and session to the file picked, and says
+  `Exported to <path>` in a green toast.
+- Import opens the file picker and adds the folders and sessions whose id the app has not;
+  an id the app has keeps the app's copy. It says `Imported sessions from <path>` in a green
+  toast.
+- A failure (the file is not a sessions export, the sessions list is read-only, the disk
+  refuses) is told in a red toast with the reason, and nothing changes.
+- The page ends 24 px under the buttons; in a short window it scrolls.
+
+**Differs because**
+
+- The save dialog and the file picker list every file: gpui cannot filter them to `*.json`
+  (design 8.1). The name typed is used as it is; no `.json` is added (Dart's dialog adds none
+  either).
+- The save dialog opens in Documents; Dart's opens where Windows last left it (gpui wants a
+  folder).
+- Dart tells nothing when the export or the import fails; here a toast tells why.
+- The exported file is not byte for byte Dart's (it has no `exportedAt`), but each app reads
+  the other's.
+- The shadow of the filled button is Material 3's first elevation as two box shadows; Flutter
+  draws it from a light source. The stronger shadow under the pointer is not drawn.
+- The labels have no letter spacing (Material's have 0.1 px).
+
+**To check**
+
+- The two buttons next to Dart's: height, corners, the icons, the white on the accent colour
+  in a dark and a light theme, the shadow under the filled one, the highlight under the
+  pointer.
+- Export, then import the file into the Dart app (and the other way round): the sessions
+  come over with their folders. The file holds the sessions as the session files hold them,
+  passwords included (`enc:v1:` values).
+- Import a file twice: the second time adds nothing.

@@ -113,6 +113,8 @@ icons! {
     HelpOutline => "help_outline.svg",
     Logout => "logout.svg",
     WarningAmberRounded => "warning_amber_rounded.svg",
+    FileUploadOutlined => "file_upload_outlined.svg",
+    FileDownloadOutlined => "file_download_outlined.svg",
 }
 
 pub struct Assets;

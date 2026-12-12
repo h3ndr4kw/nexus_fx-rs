@@ -4,14 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    App, BoxShadow, ClickEvent, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
 use crate::shell::title_bar::dart_tooltip;
-use crate::theme::palette::{AppPalette, Rgba8};
+use crate::theme::palette::{AppPalette, Cf, Rgba8};
 
 /// Width of a row's label (`SizedBox(width: 140)`).
 pub const LABEL_WIDTH: f32 = 140.0;
@@ -206,21 +206,57 @@ fn button_outline(p: &AppPalette) -> Rgba8 {
     if p.is_light { Rgba8::BLACK } else { Rgba8::WHITE }
 }
 
-/// What Material 3's text and outlined buttons share at Windows' compact
-/// density with the theme's 6 px corners: at least 56 x 32 px, an 11 px
-/// medium label in the accent colour, 8 % of that colour laid over the
-/// button under the pointer and 10 % while it is pressed, and a 14 px
-/// icon with 8 px after it. The content is `<id>_content`. It is pressed
-/// by a tap ([`Taps`]).
+/// How a Material button draws.
+#[derive(Clone, Copy)]
+struct Look {
+    /// The size of the label.
+    text: f32,
+    /// The size of the icon.
+    icon: f32,
+    radius: f32,
+    /// The colour of the label, of the icon and of the overlays.
+    foreground: Rgba8,
+    /// The fill of an elevated button.
+    fill: Option<Rgba8>,
+}
+
+impl Look {
+    /// A label of `TextStyle(fontSize: 11)` and a 14 px icon in the accent
+    /// colour, with the theme's 6 px corners.
+    fn small(p: &AppPalette) -> Look {
+        Look { text: 11.0, icon: 14.0, radius: 6.0, foreground: p.primary, fill: None }
+    }
+
+    /// A label of the button's own style (`labelLarge`, 14 px) and a 16 px
+    /// icon, with 4 px corners.
+    fn large(foreground: Rgba8, fill: Option<Rgba8>) -> Look {
+        Look { text: 14.0, icon: 16.0, radius: 4.0, foreground, fill }
+    }
+
+    /// The background at rest, under the pointer and while pressed: the
+    /// foreground at 8 % and at 10 %, laid over the fill when there is one.
+    fn backgrounds(self) -> (Option<Rgba8>, Rgba8, Rgba8) {
+        let overlay = |alpha: f32| match self.fill {
+            Some(fill) => Cf::from(self.foreground).with_alpha(f64::from(alpha)).over(fill.into()).to_rgba8(),
+            None => self.foreground.with_alpha(alpha),
+        };
+        (self.fill, overlay(0.08), overlay(0.1))
+    }
+}
+
+/// What Material 3's buttons share at Windows' compact density: at least
+/// 56 x 32 px, a medium label, the overlays of [`Look::backgrounds`], and
+/// 8 px after an icon. The content is `<id>_content`. It is pressed by a
+/// tap ([`Taps`]).
 fn material_button(
     id: &'static str,
     icon: Option<IconName>,
     label: &'static str,
+    look: Look,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
-    p: &AppPalette,
 ) -> Stateful<Div> {
-    let (hover, pressed) = (p.primary.with_alpha(0.08), p.primary.with_alpha(0.1));
+    let (fill, hover, pressed) = look.backgrounds();
     let (down, up, up_out) = (taps.clone(), taps.clone(), taps.clone());
     let press = Rc::new(on_press);
     let press_out = press.clone();
@@ -234,11 +270,12 @@ fn material_button(
         .flex_row()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
+        .rounded(px(look.radius))
         .cursor_pointer()
-        .text_size(px(11.0))
+        .text_size(px(look.text))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.primary.hsla())
+        .text_color(look.foreground.hsla())
+        .when_some(fill, |d, fill| d.bg(fill.hsla()))
         .hover(move |s| s.bg(hover.hsla()))
         .active(move |s| s.bg(pressed.hsla()))
         .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, _| down.down(id, event.position))
@@ -260,7 +297,7 @@ fn material_button(
                 .flex_row()
                 .items_center()
                 .when_some(icon, |d, icon| {
-                    d.child(svg().path(icon.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla()))
+                    d.child(svg().path(icon.path()).size(px(look.icon)).flex_shrink_0().text_color(look.foreground.hsla()))
                         .child(div().w(px(8.0)).flex_shrink_0())
                 })
                 .child(label),
@@ -280,11 +317,53 @@ pub fn outlined_button(
     taps: &Taps,
     p: &AppPalette,
 ) -> Stateful<Div> {
-    material_button(id, icon, label, on_press, taps, p)
+    material_button(id, icon, label, Look::small(p), on_press, taps)
         .pl(px(if icon.is_some() { 15.0 } else { 23.0 }))
         .pr(px(23.0))
         .border_1()
         .border_color(button_outline(p).hsla())
+}
+
+/// `OutlinedButton.icon` styled in the accent colour: its outline too,
+/// with 4 px corners and the button's own 14 px label.
+pub fn accent_outlined_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    material_button(id, Some(icon), label, Look::large(p.primary, None), on_press, taps)
+        .pl(px(15.0))
+        .pr(px(23.0))
+        .border_1()
+        .border_color(p.primary.hsla())
+}
+
+/// `ElevatedButton.icon` filled with the accent colour, with a white label
+/// and 4 px corners: 16 px before the icon and 24 px after the label, and
+/// the shadow of Material 3's first elevation.
+pub fn filled_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    let shadow = |alpha: u8, blur: f32, spread: f32| BoxShadow {
+        color: Rgba8 { r: 0, g: 0, b: 0, a: alpha }.hsla(),
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    material_button(id, Some(icon), label, Look::large(Rgba8::WHITE, Some(p.primary)), on_press, taps)
+        .pl(px(16.0))
+        .pr(px(24.0))
+        // 30 % and 15 % of black.
+        .shadow(vec![shadow(0x4D, 2.0, 0.0), shadow(0x26, 3.0, 1.0)])
 }
 
 /// `TextButton`: no outline, 12 px each side.
@@ -295,7 +374,7 @@ pub fn text_button(
     taps: &Taps,
     p: &AppPalette,
 ) -> Stateful<Div> {
-    material_button(id, None, label, on_press, taps, p).px(px(12.0))
+    material_button(id, None, label, Look::small(p), on_press, taps).px(px(12.0))
 }
 
 /// What a `_buildFolderRow` shows.
@@ -656,5 +735,25 @@ mod tests {
         // Lines that do not overlap stay on 32 and 48 px.
         let apart = tile_lines(TileFont { ratio: 0.9, title: (12.0, 3.0), folder: (11.0, 2.75) });
         assert!((apart.title - 18.5).abs() < 0.001 && (apart.folder - 36.01).abs() < 0.001, "{apart:?}");
+    }
+
+    #[test]
+    fn the_overlays_of_a_button_are_the_foreground_over_its_fill() {
+        use crate::theme::palette::{Rgba8, palette};
+        use nexus_core::settings::AppTheme;
+        let p = palette(AppTheme::Dracula);
+        // No fill: the foreground at 8 % and 10 %.
+        let plain = Look::small(p);
+        assert_eq!(plain.backgrounds(), (None, p.primary.with_alpha(0.08), p.primary.with_alpha(0.1)));
+        // A fill: white at 8 % and 10 % laid over it, opaque.
+        let filled = Look::large(Rgba8::WHITE, Some(Rgba8::rgb(12, 101, 202)));
+        assert_eq!(
+            filled.backgrounds(),
+            (Some(Rgba8::rgb(12, 101, 202)), Rgba8::rgb(31, 113, 206), Rgba8::rgb(36, 116, 207))
+        );
+        // `TextStyle(fontSize: 11)` with a 14 px icon and the theme's
+        // corners; `labelLarge` with a 16 px icon and 4 px corners.
+        assert_eq!((plain.text, plain.icon, plain.radius), (11.0, 14.0, 6.0));
+        assert_eq!((filled.text, filled.icon, filled.radius), (14.0, 16.0, 4.0));
     }
 }
