@@ -43,6 +43,66 @@ pub struct ServerOptions {
     /// Delay before the PTY request is answered (to open a window in which
     /// the client has read its size but is not yet connected).
     pub pty_delay: Option<Duration>,
+    /// How a command run without a shell is answered.
+    pub exec: Exec,
+    /// Whether the `sftp` subsystem is there.
+    pub sftp: bool,
+    /// The folders SFTP and `ls` show.
+    pub files: Arc<FakeFiles>,
+}
+
+/// The answer to a command run without a shell.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Exec {
+    /// A shell that runs it: the probe echo and `ls -la '<dir>'`.
+    #[default]
+    Bash,
+    /// An F5: everything is a `Syntax Error:` but `run util bash -c "..."`,
+    /// and that too when `bash` is false.
+    Tmsh { bash: bool },
+    /// The request is refused.
+    Refused,
+}
+
+#[derive(Clone)]
+pub struct FakeFile {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: u32,
+    /// What a symbolic link points at.
+    pub link: Option<String>,
+}
+
+impl FakeFile {
+    pub fn file(name: &str, size: u64, mtime: u32) -> FakeFile {
+        FakeFile { name: name.into(), is_dir: false, size, mtime, link: None }
+    }
+    pub fn dir(name: &str, mtime: u32) -> FakeFile {
+        FakeFile { name: name.into(), is_dir: true, size: 4096, mtime, link: None }
+    }
+    pub fn link(name: &str, target: &str) -> FakeFile {
+        FakeFile { name: name.into(), is_dir: false, size: target.len() as u64, mtime: 0, link: Some(target.into()) }
+    }
+}
+
+/// The folders of the server. A folder that is not in `dirs` is not there.
+#[derive(Clone, Default)]
+pub struct FakeFiles {
+    pub dirs: std::collections::BTreeMap<String, Vec<FakeFile>>,
+    /// Folders SFTP refuses (the shell still lists them).
+    pub sftp_denied: Vec<String>,
+    /// Folders nobody may read.
+    pub denied: Vec<String>,
+    /// Folders whose listing never comes.
+    pub hang: Vec<String>,
+}
+
+impl FakeFiles {
+    pub fn with(mut self, dir: &str, files: Vec<FakeFile>) -> FakeFiles {
+        self.dirs.insert(dir.to_string(), files);
+        self
+    }
 }
 
 impl Default for ServerOptions {
@@ -56,6 +116,9 @@ impl Default for ServerOptions {
             window_size: None,
             packet_size: None,
             pty_delay: None,
+            exec: Exec::Bash,
+            sftp: false,
+            files: Arc::new(FakeFiles::default()),
         }
     }
 }
@@ -86,6 +149,10 @@ pub struct Recorded {
     pub received: Mutex<Vec<u8>>,
     pub channel_closed: Mutex<bool>,
     pub shell: Mutex<Shell>,
+    /// Every command run without a shell, in order.
+    pub commands: Mutex<Vec<String>>,
+    /// How many times SFTP was started.
+    pub sftp_started: std::sync::atomic::AtomicUsize,
 }
 
 pub struct TestServer {
@@ -168,6 +235,14 @@ impl TestServer {
 
     pub fn forwards(&self) -> Vec<String> {
         self.recorded.forwards.lock().unwrap().clone()
+    }
+
+    pub fn commands(&self) -> Vec<String> {
+        self.recorded.commands.lock().unwrap().clone()
+    }
+
+    pub fn sftp_started(&self) -> usize {
+        self.recorded.sftp_started.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn received(&self) -> Vec<u8> {
@@ -257,6 +332,7 @@ impl server::Server for Factory {
         Conn { options: self.options.clone(), recorded: self.recorded.clone(),
             user: String::new(),
             forwarded: Default::default(),
+            fresh: Default::default(),
         }
     }
 }
@@ -267,6 +343,9 @@ struct Conn {
     user: String,
     /// direct-tcpip channels: their bytes belong to the forwarded stream.
     forwarded: std::collections::HashSet<ChannelId>,
+    /// Session channels nothing was asked of yet. SFTP needs the channel
+    /// itself; a shell or a command lets it go, as before.
+    fresh: std::collections::HashMap<ChannelId, Channel<Msg>>,
 }
 
 impl Drop for Conn {
@@ -348,6 +427,7 @@ impl server::Handler for Conn {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         *self.recorded.shell.lock().unwrap() = Some((session.handle(), channel.id()));
+        self.fresh.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -389,6 +469,7 @@ impl server::Handler for Conn {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.fresh.remove(&channel);
         self.recorded.pty_requests.lock().unwrap().push((term.to_string(), col_width, row_height));
         if let Some(delay) = self.options.pty_delay {
             tokio::time::sleep(delay).await;
@@ -396,11 +477,59 @@ impl server::Handler for Conn {
         session.channel_success(channel)
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.fresh.remove(&channel);
+        let command = String::from_utf8_lossy(data).into_owned();
+        self.recorded.commands.lock().unwrap().push(command.clone());
+        if self.options.exec == Exec::Refused {
+            return session.channel_failure(channel);
+        }
+        session.channel_success(channel)?;
+        // A folder that hangs: the command is taken and never answered.
+        let Some((out, err, status)) = answer(&self.options, &command) else { return Ok(()) };
+        if !out.is_empty() {
+            session.data(channel, out.into_bytes())?;
+        }
+        if !err.is_empty() {
+            session.extended_data(channel, 1, err.into_bytes())?;
+        }
+        session.exit_status_request(channel, status)?;
+        session.eof(channel)?;
+        session.close(channel)
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(stream) = self.fresh.remove(&channel) else {
+            return session.channel_failure(channel);
+        };
+        if name != "sftp" || !self.options.sftp {
+            return session.channel_failure(channel);
+        }
+        session.channel_success(channel)?;
+        // Its bytes are SFTP's: not the shell's to echo.
+        self.forwarded.insert(channel);
+        self.recorded.sftp_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sftp = Sftp { files: self.options.files.clone(), open: Default::default(), next: 0 };
+        russh_sftp::server::run(stream.into_stream(), sftp).await;
+        Ok(())
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.fresh.remove(&channel);
         session.channel_success(channel)?;
         session.data(channel, b"READY\r\n".to_vec())
     }
@@ -438,5 +567,140 @@ impl server::Handler for Conn {
     ) -> Result<(), Self::Error> {
         *self.recorded.channel_closed.lock().unwrap() = true;
         Ok(())
+    }
+}
+
+/// What a command prints (stdout, stderr) and its status; `None` when it
+/// never answers.
+fn answer(options: &ServerOptions, command: &str) -> Option<(String, String, u32)> {
+    match options.exec {
+        Exec::Bash | Exec::Refused => bash(&options.files, command),
+        Exec::Tmsh { bash: allowed } => {
+            let inner = command.strip_prefix("run util bash -c \"").and_then(|c| c.strip_suffix('"'));
+            let Some(inner) = inner else {
+                let word = command.split_whitespace().next().unwrap_or("");
+                return Some((format!("Syntax Error: unexpected argument \"{word}\"\n"), String::new(), 0));
+            };
+            if !allowed {
+                return Some(("Syntax Error: \"bash\" is not available to this user\n".to_string(), String::new(), 0));
+            }
+            match inner.strip_prefix("echo ").and_then(|c| c.strip_suffix(" | base64 -d | bash")) {
+                Some(encoded) => {
+                    use base64::Engine;
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).expect("base64 from the client");
+                    bash(&options.files, &String::from_utf8(bytes).expect("utf-8 from the client"))
+                }
+                None => bash(&options.files, inner),
+            }
+        }
+    }
+}
+
+fn bash(files: &FakeFiles, command: &str) -> Option<(String, String, u32)> {
+    if let Some(text) = command.strip_prefix("echo ") {
+        return Some((format!("{text}\n"), String::new(), 0));
+    }
+    let Some(dir) = command.strip_prefix("ls -la '").and_then(|c| c.strip_suffix('\'')) else {
+        return Some((String::new(), format!("bash: {command}: command not found\n"), 127));
+    };
+    let dir = dir.replace(r"'\''", "'");
+    if files.hang.contains(&dir) {
+        return None;
+    }
+    if files.denied.contains(&dir) {
+        return Some((String::new(), format!("ls: cannot open directory '{dir}': Permission denied\n"), 2));
+    }
+    let Some(list) = files.dirs.get(&dir) else {
+        return Some((String::new(), format!("ls: cannot access '{dir}': No such file or directory\n"), 2));
+    };
+    let mut out = format!("total {}\n", list.len() * 4);
+    out.push_str("drwxr-xr-x  2 root root 4096 Dec 12 14:30 .\n");
+    out.push_str("drwxr-xr-x 20 root root 4096 Dec 12 14:30 ..\n");
+    for f in list {
+        let (mode, name) = match (&f.link, f.is_dir) {
+            (Some(target), _) => ("lrwxrwxrwx", format!("{} -> {target}", f.name)),
+            (None, true) => ("drwxr-xr-x", f.name.clone()),
+            (None, false) => ("-rw-r--r--", f.name.clone()),
+        };
+        out.push_str(&format!("{mode}  1 root root {:>6} Dec 12 14:30 {name}\n", f.size));
+    }
+    Some((out, String::new(), 0))
+}
+
+/// SFTP over the same folders: opendir, readdir (a hundred names at a
+/// time, `.` and `..` first), close, realpath.
+struct Sftp {
+    files: Arc<FakeFiles>,
+    open: std::collections::HashMap<String, (String, usize)>,
+    next: usize,
+}
+
+fn attrs(f: &FakeFile) -> russh_sftp::protocol::FileAttributes {
+    let mut a = russh_sftp::protocol::FileAttributes::empty();
+    a.size = Some(f.size);
+    a.mtime = Some(f.mtime);
+    a.permissions = Some(match (&f.link, f.is_dir) {
+        (Some(_), _) => 0o120777,
+        (None, true) => 0o040755,
+        (None, false) => 0o100644,
+    });
+    a
+}
+
+impl russh_sftp::server::Handler for Sftp {
+    type Error = russh_sftp::protocol::StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        russh_sftp::protocol::StatusCode::OpUnsupported
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Handle, Self::Error> {
+        use russh_sftp::protocol::StatusCode;
+        if self.files.hang.contains(&path) {
+            std::future::pending::<()>().await;
+        }
+        if self.files.sftp_denied.contains(&path) || self.files.denied.contains(&path) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        if !self.files.dirs.contains_key(&path) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        self.next += 1;
+        let handle = format!("h{}", self.next);
+        self.open.insert(handle.clone(), (path, 0));
+        Ok(russh_sftp::protocol::Handle { id, handle })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Name, Self::Error> {
+        use russh_sftp::protocol::{File, Name, StatusCode};
+        let Some((path, at)) = self.open.get_mut(&handle) else { return Err(StatusCode::Failure) };
+        let list = &self.files.dirs[path.as_str()];
+        if *at > list.len() {
+            return Err(StatusCode::Eof);
+        }
+        let mut files = Vec::new();
+        if *at == 0 {
+            files.push(File::new(".", attrs(&FakeFile::dir(".", 0))));
+            files.push(File::new("..", attrs(&FakeFile::dir("..", 0))));
+        }
+        let end = (*at + 100).min(list.len());
+        files.extend(list[*at..end].iter().map(|f| File::new(f.name.clone(), attrs(f))));
+        // One past the end says the last names were given.
+        *at = if end == list.len() { end + 1 } else { end };
+        Ok(Name { id, files })
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        self.open.remove(&handle);
+        Ok(russh_sftp::protocol::Status {
+            id,
+            status_code: russh_sftp::protocol::StatusCode::Ok,
+            error_message: "Ok".to_string(),
+            language_tag: "en-US".to_string(),
+        })
+    }
+
+    async fn realpath(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Name, Self::Error> {
+        Ok(russh_sftp::protocol::Name { id, files: vec![russh_sftp::protocol::File::dummy(path)] })
     }
 }

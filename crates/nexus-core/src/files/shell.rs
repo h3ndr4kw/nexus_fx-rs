@@ -1,0 +1,192 @@
+//! The shell road to a remote folder, for a server without SFTP: the
+//! `ls -la` listing and what an F5 (whose login shell is tmsh) needs
+//! (`lib/services/remote_session.dart`, the fallback of
+//! `file_explorer_service.dart`). Text only; no connection here.
+
+use std::sync::OnceLock;
+
+use base64::Engine;
+use regex::Regex;
+
+use crate::files::entry::FileEntry;
+use crate::files::local::remote_child;
+
+/// What the probe command prints on a shell that runs commands.
+pub const SHELL_MARKER: &str = "__NEXUS_SHELL_OK__";
+
+/// The probe of a new connection.
+pub fn probe_command() -> String {
+    format!("echo {SHELL_MARKER}")
+}
+
+fn syntax_error() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^\s*Syntax Error:").expect("valid regex"))
+}
+
+/// `detectTmshShell`: what the probe printed is tmsh's when the marker is
+/// not in it and a line begins `Syntax Error:`.
+pub fn looks_like_tmsh(output: &str) -> bool {
+    !output.contains(SHELL_MARKER) && syntax_error().is_match(output)
+}
+
+/// Whether tmsh refused the command it was given.
+pub fn tmsh_refused(output: &str) -> bool {
+    syntax_error().is_match(output)
+}
+
+/// The probe of bash through tmsh.
+pub fn tmsh_probe_command() -> String {
+    format!("run util bash -c \"echo {SHELL_MARKER}\"")
+}
+
+/// `command` as tmsh takes it: handed to bash in base64, so that nothing
+/// in it is tmsh's to read.
+pub fn tmsh_wrap(command: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(command.as_bytes());
+    format!("run util bash -c \"echo {encoded} | base64 -d | bash\"")
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
+}
+
+/// The error of a tmsh user who may not run bash.
+pub fn bash_denied(output: &str) -> String {
+    let line = first_line(output);
+    format!(
+        "Bash access denied on this node: the tmsh user is not allowed to run \"run util bash\" ({}). \
+         File transfer needs bash or SFTP access.",
+        if line.is_empty() { "no output" } else { line }
+    )
+}
+
+/// The error of a command tmsh refused after bash was allowed.
+pub fn tmsh_rejected(output: &str) -> String {
+    format!("tmsh shell rejected \"run util bash\" (bash access required): {}", first_line(output))
+}
+
+/// `text` as one word of a POSIX shell.
+///
+/// Dart writes `ls -la "<dir>"`, which lets a folder called `$(reboot)`
+/// run on the server when it is opened. Single quotes let nothing through.
+pub fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The listing command for `dir`.
+pub fn ls_command(dir: &str) -> String {
+    format!("ls -la {}", shell_quote(dir))
+}
+
+/// The entries in what `ls -la` printed for `dir`
+/// (`file_explorer_service.dart:340-377`): a line is trimmed and split at
+/// runs of spaces; with fewer than nine parts it is no entry (`total 12`).
+/// The first letter `d` makes a folder, the fifth part is the size, the
+/// sixth to eighth the time as printed, and the rest the name, so the
+/// name of a link carries ` -> target`, as in Dart. `.` and `..` are left
+/// out.
+pub fn parse_ls(output: &str, dir: &str) -> Vec<FileEntry> {
+    let mut entries = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 9 {
+            continue;
+        }
+        let name = parts[8..].join(" ");
+        if name == "." || name == ".." {
+            continue;
+        }
+        let is_dir = parts[0].starts_with('d');
+        entries.push(FileEntry {
+            path: remote_child(dir, &name),
+            name,
+            is_dir,
+            size: if is_dir { 0 } else { parts[4].parse().unwrap_or(0) },
+            modified: None,
+            modified_text: Some(format!("{} {} {}", parts[5], parts[6], parts[7])),
+        });
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmsh_is_known_by_a_syntax_error_and_no_marker() {
+        assert!(looks_like_tmsh("Syntax Error: unexpected argument \"echo\"\n"));
+        assert!(looks_like_tmsh("Last login: today\n   Syntax Error: \"echo\" unknown property\n"));
+        assert!(!looks_like_tmsh("__NEXUS_SHELL_OK__\n"));
+        // A banner that says the words and a shell that still ran the echo.
+        assert!(!looks_like_tmsh("Syntax Error: see motd\n__NEXUS_SHELL_OK__\n"));
+        // Not at the start of a line; and nothing at all.
+        assert!(!looks_like_tmsh("bash: Syntax Error: no\n"));
+        assert!(!looks_like_tmsh(""));
+        assert_eq!(probe_command(), "echo __NEXUS_SHELL_OK__");
+    }
+
+    #[test]
+    fn a_command_goes_to_bash_through_tmsh_in_base64() {
+        assert_eq!(tmsh_probe_command(), "run util bash -c \"echo __NEXUS_SHELL_OK__\"");
+        // base64 of `ls -la '/var/log'`
+        assert_eq!(tmsh_wrap("ls -la '/var/log'"), "run util bash -c \"echo bHMgLWxhICcvdmFyL2xvZyc= | base64 -d | bash\"");
+        assert!(tmsh_refused("Syntax Error: \"bash\" is not allowed\n"));
+        assert!(!tmsh_refused("total 0\n"));
+    }
+
+    #[test]
+    fn the_two_errors_of_tmsh_are_darts() {
+        assert_eq!(
+            bash_denied("\nSyntax Error: unexpected argument \"bash\"\nmore\n"),
+            "Bash access denied on this node: the tmsh user is not allowed to run \"run util bash\" \
+             (Syntax Error: unexpected argument \"bash\"). File transfer needs bash or SFTP access."
+        );
+        assert_eq!(
+            bash_denied("  \n"),
+            "Bash access denied on this node: the tmsh user is not allowed to run \"run util bash\" \
+             (no output). File transfer needs bash or SFTP access."
+        );
+        assert_eq!(
+            tmsh_rejected("Syntax Error: no\nx"),
+            "tmsh shell rejected \"run util bash\" (bash access required): Syntax Error: no"
+        );
+    }
+
+    #[test]
+    fn a_folder_name_is_one_word_of_the_shell_whatever_is_in_it() {
+        assert_eq!(ls_command("/var/log"), "ls -la '/var/log'");
+        assert_eq!(ls_command("/a b/$(reboot)/\"x\"/`id`"), "ls -la '/a b/$(reboot)/\"x\"/`id`'");
+        assert_eq!(ls_command("/it's"), r"ls -la '/it'\''s'");
+    }
+
+    #[test]
+    fn ls_lines_are_read_as_dart_reads_them() {
+        let output = "total 24\n\
+            drwxr-xr-x  5 root root 4096 Dec 12 14:30 .\n\
+            drwxr-xr-x 20 root root 4096 Dec  1 09:00 ..\n\
+            drwxr-xr-x  2 root root 4096 Dec  5 09:03 conf.d\n\
+            -rw-r--r--  1 root root  512 Jan  3  2025 my notes.txt\r\n\
+            lrwxrwxrwx  1 root root   11 Dec 12 14:30 current -> /opt/v2\n\
+            -rw-------  1 root root    x Dec 12 14:31 odd\n\
+            ls: cannot open directory\n";
+        let entries = parse_ls(output, "/etc");
+        let seen: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.path.as_str(), e.is_dir, e.size, e.modified_text.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("conf.d", "/etc/conf.d", true, 0, "Dec 5 09:03"),
+                ("my notes.txt", "/etc/my notes.txt", false, 512, "Jan 3 2025"),
+                ("current -> /opt/v2", "/etc/current -> /opt/v2", false, 11, "Dec 12 14:30"),
+                ("odd", "/etc/odd", false, 0, "Dec 12 14:31"),
+            ]
+        );
+        assert!(entries.iter().all(|e| e.modified.is_none()));
+        assert_eq!(parse_ls("-rw-r--r-- 1 r r 1 Dec 1 09:00 f\n", "/")[0].path, "/f");
+        assert!(parse_ls("", "/").is_empty());
+    }
+}

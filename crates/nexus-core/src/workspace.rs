@@ -12,6 +12,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::connection::local::spawn_local;
 use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
+use crate::files::links::LinkCache;
+use crate::files::{FileEntry, FilesError, NodeTarget};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
 use crate::paths::{AppPaths, FirstRunImport};
 use crate::session_log::{LogFailure, SessionLogger, marker_stamp, session_log_path};
@@ -203,6 +205,8 @@ struct Inner {
     subscribers: Mutex<Vec<UnboundedSender<WorkspaceEvent>>>,
     open: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     next_id: AtomicU64,
+    /// The File Explorer's connections.
+    links: LinkCache,
 }
 
 impl Inner {
@@ -230,6 +234,25 @@ impl Inner {
 
     /// Forgets the session, closes its connection and emits `Closed` once.
     /// The terminal and the log are finished by `finish`.
+    async fn list_dir(&self, target: &NodeTarget, dir: &str) -> Result<Vec<FileEntry>, FilesError> {
+        if target.is_local() {
+            let dir = dir.to_string();
+            return tokio::task::spawn_blocking(move || crate::files::list_local(&dir))
+                .await
+                .unwrap_or_else(|_| Err(FilesError::new("The listing was stopped")));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        match link.list(dir).await {
+            // The connection had gone and nobody knew: once more, on a
+            // new one.
+            Err(_) if link.is_closed() => {
+                drop(link);
+                self.links.get(target, &self.verifier).await?.list(dir).await
+            }
+            listed => listed,
+        }
+    }
+
     fn detach(&self, id: SessionId) -> Option<Arc<Session>> {
         let session = lock(&self.open).remove(&id)?;
         session.generation.fetch_add(1, Ordering::AcqRel);
@@ -382,6 +405,7 @@ impl Workspace {
                 subscribers: Mutex::new(Vec::new()),
                 open: Mutex::new(BTreeMap::new()),
                 next_id: AtomicU64::new(1),
+                links: LinkCache::default(),
             }),
         }
     }
@@ -613,6 +637,7 @@ impl Workspace {
     /// Closes every open session and waits (bounded, as
     /// `close_session_and_flush`) until all their logs are flushed.
     pub async fn close_all_and_flush(&self) {
+        self.close_explorer_links().await;
         let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
         let tasks: Vec<_> = ids
             .into_iter()
@@ -628,6 +653,9 @@ impl Workspace {
     /// all (Dart `_quitNow`): what is not flushed by then is left to the
     /// tasks still running, which the caller may cut short by exiting.
     pub async fn close_all_and_flush_within(&self, limit: std::time::Duration) {
+        // The explorer's goodbyes take no part of the logs' time.
+        let inner = self.inner.clone();
+        self.inner.runtime.spawn(async move { inner.links.close_all().await });
         let ids: Vec<SessionId> = lock(&self.inner.open).keys().copied().collect();
         let tasks: Vec<_> = ids
             .into_iter()
@@ -647,6 +675,73 @@ impl Workspace {
                 .await;
             })
             .await;
+    }
+
+    // ---- the File Explorer ----
+
+    /// What a pane may point at: this computer, then every saved SSH
+    /// session in the session manager's order.
+    pub fn explorer_nodes(&self) -> Vec<NodeTarget> {
+        let manager = lock(&self.inner.sessions);
+        let mut nodes = vec![NodeTarget::Local];
+        nodes.extend(manager.sessions().iter().filter(|s| !s.is_local()).map(|s| self.node_of(&manager, s)));
+        nodes
+    }
+
+    /// The node of a saved session; none for one that is not there or is
+    /// this computer's shell.
+    pub fn node_for_session(&self, session_id: &str) -> Option<NodeTarget> {
+        let manager = lock(&self.inner.sessions);
+        let session = manager.session(session_id).filter(|s| !s.is_local())?;
+        Some(self.node_of(&manager, session))
+    }
+
+    /// A session as a node. A jump chain that cannot be followed (a
+    /// circle) is left out and the host reached directly, as Dart's
+    /// picker does.
+    fn node_of(&self, manager: &SessionManager, session: &crate::sessions::model::SessionProfile) -> NodeTarget {
+        let route = manager.resolve_route(session).unwrap_or_else(|_| ResolvedRoute::direct(session.clone()));
+        NodeTarget::session(&session.name, &session.id, SshSpec::from_route(&route, self.inner.paths.home()))
+    }
+
+    /// `Custom SSH...`: a host typed in.
+    pub fn custom_node(&self, host: &str, port: Option<u16>, username: &str, password: &str) -> NodeTarget {
+        NodeTarget::custom(host, port, username, password, self.inner.paths.home())
+    }
+
+    /// Where a local pane begins.
+    pub fn default_local_dir(&self) -> String {
+        self.inner.paths.home().to_string_lossy().into_owned()
+    }
+
+    /// What the folder `dir` of `target` holds. A remote node is
+    /// connected to when it is not yet, with the host-key question a tab
+    /// would ask; every pane on the node shares the connection.
+    ///
+    /// The work is done on the workspace's runtime. Dropping the future
+    /// stops it, and withdraws a host-key question nobody else waits on.
+    pub async fn list_dir(&self, target: &NodeTarget, dir: &str) -> Result<Vec<FileEntry>, FilesError> {
+        struct StopOnDrop<T>(tokio::task::JoinHandle<T>);
+        impl<T> Drop for StopOnDrop<T> {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let (inner, target, dir) = (self.inner.clone(), target.clone(), dir.to_string());
+        let mut task = StopOnDrop(self.inner.runtime.spawn(async move { inner.list_dir(&target, &dir).await }));
+        (&mut task.0).await.unwrap_or_else(|_| Err(FilesError::new("The listing was stopped")))
+    }
+
+    /// Lets the node's connection go, so that the next listing connects
+    /// anew (Retry, other credentials).
+    pub fn forget_remote(&self, target: &NodeTarget) {
+        self.inner.links.forget(target);
+    }
+
+    /// Says goodbye on the File Explorer's connections.
+    pub async fn close_explorer_links(&self) {
+        let inner = self.inner.clone();
+        let _ = self.inner.runtime.spawn(async move { inner.links.close_all().await }).await;
     }
 
     /// Closes the session and returns at once; the log is flushed in the

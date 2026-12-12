@@ -55,7 +55,8 @@ impl PaneState {
         self.apply_filter();
     }
 
-    /// Another order. The cursor stays on the entry it was on.
+    /// Another order. The cursor stays on the entry it was on (design
+    /// 5.2; in Dart it stays on its row and so lands on another entry).
     pub fn resort(&mut self, key: SortKey, descending: bool) {
         let at = self.cursor.and_then(|i| self.shown.get(i)).map(|e| e.path.clone());
         self.sort = (key, descending);
@@ -652,12 +653,13 @@ mod tests {
     // ---- order, footer ----
 
     #[test]
-    fn another_order_keeps_the_cursor_on_its_entry() {
+    fn another_order_keeps_the_cursor_and_the_marks_on_their_entries() {
         let mut pane = pane();
-        pane.focus_name("a");
+        pane.toggle_select(1);
         pane.resort(SortKey::Name, true);
         assert_eq!(names(&pane), ["..", "d", "c", "b", "a"]);
         assert_eq!(pane.cursor(), Some(4));
+        assert_eq!(selected(&pane), ["a"]);
         assert_eq!(pane.sort(), (SortKey::Name, true));
     }
 

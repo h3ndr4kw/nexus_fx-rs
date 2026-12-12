@@ -67,12 +67,18 @@ pub fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if b < KB * KB {
-        format!("{:.1} KB", b / KB)
+        format!("{} KB", one_decimal(b / KB))
     } else if b < KB * KB * KB {
-        format!("{:.1} MB", b / (KB * KB))
+        format!("{} MB", one_decimal(b / (KB * KB)))
     } else {
-        format!("{:.1} GB", b / (KB * KB * KB))
+        format!("{} GB", one_decimal(b / (KB * KB * KB)))
     }
+}
+
+/// Dart's `toStringAsFixed(1)`: a half goes away from zero (1.25 is
+/// `1.3`), where `{:.1}` sends it to the even digit.
+fn one_decimal(value: f64) -> String {
+    format!("{:.1}", (value * 10.0).round() / 10.0)
 }
 
 /// `formatDateTime` in `zone`: `Oct  5 09:03`. The day is padded with a
@@ -211,6 +217,12 @@ mod tests {
         assert_eq!(format_size(1023), "1023 B");
         assert_eq!(format_size(1024), "1.0 KB");
         assert_eq!(format_size(1536), "1.5 KB");
+        // A half goes up, as in Dart: 1.25, 2.25, 1.75.
+        assert_eq!(format_size(1280), "1.3 KB");
+        assert_eq!(format_size(2304), "2.3 KB");
+        assert_eq!(format_size(1792), "1.8 KB");
+        assert_eq!(format_size(4300), "4.2 KB");
+        assert_eq!(format_size(1280 * 1024), "1.3 MB");
         assert_eq!(format_size(1024 * 1024), "1.0 MB");
         assert_eq!(format_size(1024 * 1024 * 1024), "1.0 GB");
         assert_eq!(format_size(1500 * 1024 * 1024 * 1024), "1500.0 GB");

@@ -3,11 +3,14 @@
 //! are an earlier port that the app does not use.
 
 pub mod entry;
+pub(crate) mod links;
 pub mod local;
 pub mod models;
 pub mod pane;
 pub mod prefs;
+pub mod remote;
 pub mod service;
+pub mod shell;
 
 pub use entry::{FileEntry, SortKey, format_modified_in, format_size, sort_entries};
 pub use local::{
@@ -15,4 +18,5 @@ pub use local::{
     normalize_remote_dir, remote_child, remote_parent, validate_typed_path,
 };
 pub use pane::PaneState;
+pub use remote::{LIST_TIMEOUT, NodeTarget, REMOTE_START_DIR, RemoteLink};
 pub use prefs::{Density, ExplorerFont, IconTheme, StatusBarStyle};
