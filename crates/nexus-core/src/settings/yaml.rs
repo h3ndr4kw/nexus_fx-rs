@@ -112,6 +112,16 @@ fn num_into(map: &serde_yaml::Mapping, key: &str, lo: f64, hi: f64, out: &mut f6
     }
 }
 
+/// As `choice_into`, for a value Dart compares with the name as it is
+/// written (after a trim).
+fn exact_into(map: &serde_yaml::Mapping, key: &str, c: &Choices, out: &mut String) {
+    if let Some(value) = text(map, key)
+        && let Some(name) = c.names.iter().find(|n| **n == value.trim())
+    {
+        *out = name.to_string();
+    }
+}
+
 fn choice_into(map: &serde_yaml::Mapping, key: &str, c: &Choices, out: &mut String) {
     if let Some(name) = text(map, key).and_then(|v| choose(c, &v)) {
         *out = name.to_string();
@@ -262,8 +272,9 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     choice_into(m, "file_explorer_font_family", &FE_FONT, &mut s.file_explorer_font_family);
     choice_into(m, "file_explorer_icon_theme", &FE_ICONS, &mut s.file_explorer_icon_theme);
     choice_into(m, "file_explorer_status_bar", &FE_STATUS, &mut s.file_explorer_status_bar);
-    choice_into(m, "file_explorer_archive_format", &FE_ARCHIVE, &mut s.file_explorer_archive_format);
-    choice_into(m, "file_explorer_sort_key", &FE_SORT, &mut s.file_explorer_sort_key);
+    // These two Dart reads by the exact name (`tarGz`, `size`).
+    exact_into(m, "file_explorer_archive_format", &FE_ARCHIVE, &mut s.file_explorer_archive_format);
+    exact_into(m, "file_explorer_sort_key", &FE_SORT, &mut s.file_explorer_sort_key);
     if let Some(v) = text(m, "file_explorer_sort_descending") {
         s.file_explorer_sort_descending = v.trim() == "true";
     }

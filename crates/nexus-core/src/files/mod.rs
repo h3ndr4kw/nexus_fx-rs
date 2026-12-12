@@ -1,2 +1,18 @@
+//! Files for the File Explorer. `entry`, `prefs` and what follows them are
+//! the parity port of the Dart app at `eec7d17`; `models` and `service`
+//! are an earlier port that the app does not use.
+
+pub mod entry;
+pub mod local;
 pub mod models;
+pub mod pane;
+pub mod prefs;
 pub mod service;
+
+pub use entry::{FileEntry, SortKey, format_modified_in, format_size, sort_entries};
+pub use local::{
+    Crumb, FilesError, TYPED_PATH_POSIX, TYPED_PATH_WINDOWS, crumbs, default_local_dir, list_local, local_parent,
+    normalize_remote_dir, remote_child, remote_parent, validate_typed_path,
+};
+pub use pane::PaneState;
+pub use prefs::{Density, ExplorerFont, IconTheme, StatusBarStyle};
