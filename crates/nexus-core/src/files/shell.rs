@@ -82,13 +82,27 @@ pub fn ls_command(dir: &str) -> String {
     format!("ls -la {}", shell_quote(&format!("{dir}/")))
 }
 
+/// What follows the first `count` fields of `line` and the one space after
+/// them: a file name, with its own spaces as they are.
+fn after_fields(line: &str, count: usize) -> Option<&str> {
+    let mut rest = line;
+    for _ in 0..count {
+        rest = rest.trim_start_matches([' ', '\t']);
+        rest = &rest[rest.find([' ', '\t'])?..];
+    }
+    rest.get(1..).filter(|name| !name.is_empty())
+}
+
 /// The entries in what `ls -la` printed for `dir`
-/// (`file_explorer_service.dart:340-377`): a line is trimmed and split at
-/// runs of spaces; with fewer than nine parts it is no entry (`total 12`).
-/// The first letter `d` makes a folder, the fifth part is the size, the
-/// sixth to eighth the time as printed, and the rest the name, so the
-/// name of a link carries ` -> target`, as in Dart. `.` and `..` are left
-/// out.
+/// (`file_explorer_service.dart:340-377`): a line is split at runs of
+/// spaces; with fewer than nine parts it is no entry (`total 12`). The
+/// first letter `d` makes a folder, the fifth part is the size, the sixth
+/// to eighth the time as printed, and the rest the name. `.` and `..` are
+/// left out.
+///
+/// The name of a link is shown with ` -> target`, as in Dart; its path is
+/// the link's own. Spaces in a name are kept (Dart makes one of several),
+/// so that a path never names another file than the row shows.
 pub fn parse_ls(output: &str, dir: &str) -> Vec<FileEntry> {
     let mut entries = Vec::new();
     for line in output.lines() {
@@ -96,18 +110,24 @@ pub fn parse_ls(output: &str, dir: &str) -> Vec<FileEntry> {
         if parts.len() < 9 {
             continue;
         }
-        let name = parts[8..].join(" ");
+        // A device has two numbers where a file has its size.
+        let extra = usize::from(parts[0].starts_with(['c', 'b']) && parts[4].ends_with(','));
+        let Some(name) = after_fields(line.trim_end_matches('\r'), 8 + extra) else { continue };
         if name == "." || name == ".." {
             continue;
         }
         let is_dir = parts[0].starts_with('d');
+        let real = match name.split_once(" -> ") {
+            Some((real, _)) if parts[0].starts_with('l') => real,
+            _ => name,
+        };
         entries.push(FileEntry {
-            path: remote_child(dir, &name),
-            name,
+            path: remote_child(dir, real),
+            name: name.to_string(),
             is_dir,
-            size: if is_dir { 0 } else { parts[4].parse().unwrap_or(0) },
+            size: if is_dir || extra == 1 { 0 } else { parts[4].parse().unwrap_or(0) },
             modified: None,
-            modified_text: Some(format!("{} {} {}", parts[5], parts[6], parts[7])),
+            modified_text: Some(format!("{} {} {}", parts[5 + extra], parts[6 + extra], parts[7 + extra])),
         });
     }
     entries
@@ -128,6 +148,20 @@ mod tests {
         assert!(!looks_like_tmsh("bash: Syntax Error: no\n"));
         assert!(!looks_like_tmsh(""));
         assert_eq!(probe_command(), "echo __NEXUS_SHELL_OK__");
+    }
+
+    #[test]
+    fn the_path_of_a_listed_name_is_the_files_own() {
+        let out = "total 8\n\
+            -rw-r--r--  1 root root   12 Dec 12  2024 a  b \n\
+            lrwxrwxrwx  1 root root    7 Dec 12 14:30 current -> /opt/v2\n\
+            -rw-r--r--  1 root root    1 Dec 12 14:30 not -> a link\n\
+            crw-rw-rw-  1 root root 1,   3 Dec 12 14:30 null\n";
+        let entries = parse_ls(out, "/w");
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/w/a  b ", "/w/current", "/w/not -> a link", "/w/null"]);
+        assert_eq!(entries[1].name, "current -> /opt/v2");
+        assert_eq!(entries[3].modified_text.as_deref(), Some("Dec 12 14:30"));
     }
 
     #[test]
@@ -186,7 +220,7 @@ mod tests {
             [
                 ("conf.d", "/etc/conf.d", true, 0, "Dec 5 09:03"),
                 ("my notes.txt", "/etc/my notes.txt", false, 512, "Jan 3 2025"),
-                ("current -> /opt/v2", "/etc/current -> /opt/v2", false, 11, "Dec 12 14:30"),
+                ("current -> /opt/v2", "/etc/current", false, 11, "Dec 12 14:30"),
                 ("odd", "/etc/odd", false, 0, "Dec 12 14:31"),
             ]
         );
