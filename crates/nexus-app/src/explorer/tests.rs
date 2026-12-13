@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use nexus_core::files::{Density, NodeTarget, SortKey, TYPED_PATH_WINDOWS};
 
-use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDialog, HelpDialog, PathDialog};
+use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDialog, HelpDialog, PromptDialog};
 use crate::explorer::model::{Body, Prefs, Side, stored_password};
 use crate::explorer::page::ExplorerPage;
 use crate::explorer::picker::NodePicker;
@@ -469,13 +469,13 @@ fn the_dialogs_open_and_a_dialog_keeps_the_keys(cx: &mut TestAppContext) {
 fn a_typed_path_must_be_absolute(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);
     click(cx, "fe-type-path-left");
-    let dialog = top_modal::<PathDialog>(&root, cx).expect("the path dialog");
-    dialog.update_in(cx, |d, window, cx| d.type_path("work", window, cx));
+    let dialog = top_modal::<PromptDialog>(&root, cx).expect("the path dialog");
+    dialog.update_in(cx, |d, window, cx| d.type_value("work", window, cx));
     assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some(TYPED_PATH_WINDOWS));
     assert_eq!(modal_count(&root, cx), 1);
     assert!(cx.debug_bounds("fe-dialog-error").is_some());
     let dir = home.join("work").to_string_lossy().into_owned();
-    dialog.update_in(cx, |d, window, cx| d.type_path(&format!("  {dir} "), window, cx));
+    dialog.update_in(cx, |d, window, cx| d.type_value(&format!("  {dir} "), window, cx));
     assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), None);
     cx.run_until_parked();
     assert_eq!(modal_count(&root, cx), 0);
@@ -668,4 +668,132 @@ fn a_typed_remote_path_loses_the_slash_at_its_end(cx: &mut TestAppContext) {
     page.update(cx, |p, cx| p.path_typed(tab, Side::Right, "/var/log/".into(), cx));
     assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Right).path.clone()), "/var/log");
     wait(cx, &page, "the refusal", loaded);
+}
+
+// ---- operations on files ----
+
+/// Types `text` into the prompt and confirms it; the error it shows, if any.
+fn answer(root: &Entity<Root>, cx: &mut VisualTestContext, text: &str) -> Option<&'static str> {
+    let prompt = top_modal::<PromptDialog>(root, cx).expect("a prompt is open");
+    let error = cx.update(|window, cx| {
+        prompt.update(cx, |p, cx| {
+            p.type_value(text, window, cx);
+            p.submit_for_test(window, cx)
+        })
+    });
+    cx.run_until_parked();
+    error
+}
+
+fn status(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> String {
+    page.read_with(cx, |p, _| p.status.as_ref().map(|(text, _)| text.to_string()).unwrap_or_default())
+}
+
+fn finished(cx: &mut VisualTestContext, page: &Entity<ExplorerPage>, said: &str) {
+    wait(cx, page, said, |p| p.status.as_ref().is_some_and(|(text, _)| text.as_ref() == said) && loaded(p));
+}
+
+#[gpui::test]
+fn keys_make_rename_and_delete(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+
+    cx.simulate_keystrokes("shift-n");
+    assert_eq!(answer(&root, cx, "a/b"), Some("A name cannot contain / or \\."));
+    assert_eq!(modal_count(&root, cx), 1);
+    assert_eq!(answer(&root, cx, "delta"), None);
+    finished(cx, &page, "Created directory 'delta'.");
+    assert!(dir.join("delta").is_dir());
+    assert_eq!(names(&page, cx), ["..", "alpha", "delta", "beta.txt", "gamma.log"]);
+    assert_eq!(cursor(&page, cx), Some(2));
+
+    cx.simulate_keystrokes("n");
+    assert_eq!(answer(&root, cx, "new.txt"), None);
+    finished(cx, &page, "Created file 'new.txt'.");
+    assert!(dir.join("new.txt").is_file());
+
+    cx.simulate_keystrokes("r");
+    assert_eq!(answer(&root, cx, "zeta.txt"), None);
+    finished(cx, &page, "Renamed to 'zeta.txt'.");
+    assert!(dir.join("zeta.txt").is_file() && !dir.join("new.txt").exists());
+    assert_eq!(cursor(&page, cx), Some(5));
+
+    // A taken name is refused and nothing is changed.
+    cx.simulate_keystrokes("r");
+    assert_eq!(answer(&root, cx, "beta.txt"), None);
+    finished(cx, &page, "Rename failed: 'beta.txt' already exists.");
+    assert!(dir.join("zeta.txt").is_file());
+}
+
+#[gpui::test]
+fn delete_asks_first_and_takes_the_marked_rows(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+
+    // On `..` there is nothing to delete or rename.
+    cx.simulate_keystrokes("d");
+    assert_eq!(status(&page, cx), "No item selected to delete.");
+    cx.simulate_keystrokes("r");
+    assert_eq!(status(&page, cx), "No item selected to rename.");
+    assert_eq!(modal_count(&root, cx), 0);
+
+    // Cancel has the focus, so Enter keeps everything; so does `n`.
+    cx.simulate_keystrokes("j delete");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(modal_count(&root, cx), 1, "keys reach the page after a dialog");
+    cx.simulate_keystrokes("n");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(dir.join("alpha").is_dir());
+
+    // Two marked: the cursor row is not the third.
+    cx.simulate_keystrokes("j shift-down");
+    cx.simulate_keystrokes("r");
+    assert_eq!(status(&page, cx), "Select one item to rename.");
+    cx.simulate_keystrokes("d y");
+    finished(cx, &page, "Successfully deleted 2 item(s).");
+    assert!(dir.join("alpha").is_dir());
+    assert!(!dir.join("beta.txt").exists() && !dir.join("gamma.log").exists());
+    assert_eq!(names(&page, cx), ["..", "alpha"]);
+    page.read_with(cx, |p, _| assert_eq!(p.tab().pane(Side::Left).state.selected_count(), 0));
+}
+
+#[gpui::test]
+fn a_change_is_seen_by_every_pane_on_that_folder(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let dir = home.join("work").to_string_lossy().into_owned();
+    in_work(&page, &home, cx);
+    page.update(cx, |p, cx| p.go_to(Side::Right, dir.clone(), cx));
+    wait(cx, &page, "work on the right", loaded);
+    cx.simulate_keystrokes("shift-n");
+    assert_eq!(answer(&root, cx, "both"), None);
+    finished(cx, &page, "Created directory 'both'.");
+    page.read_with(cx, |p, _| assert!(p.names(Side::Right).contains(&"both".to_string())));
+}
+
+#[gpui::test]
+fn the_menus_offer_the_operations(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let at = point(px(200.0), px(200.0));
+    cx.update(|window, cx| page.update(cx, |p, cx| p.row_menu(Side::Left, 2, at, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| page.update(cx, |p, cx| p.blank_menu(Side::Left, at, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    // The paths of what is marked, one to a line.
+    cx.simulate_keystrokes("home j j shift-down");
+    let paths: Vec<String> = page.read_with(cx, |p, _| p.targets(Side::Left).into_iter().map(|e| e.path).collect());
+    page.update(cx, |p, cx| p.copy_paths(paths, cx));
+    assert_eq!(status(&page, cx), "2 paths copied to clipboard.");
+    let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let dir = home.join("work");
+    assert_eq!(text, [dir.join("beta.txt"), dir.join("gamma.log")].map(|p| p.to_string_lossy().into_owned()).join("\n"));
 }

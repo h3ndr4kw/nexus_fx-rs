@@ -18,7 +18,7 @@ use nexus_core::settings::SettingsStore;
 use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
-use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, HelpDialog, PathDialog};
+use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, HelpDialog, PromptDialog};
 use crate::explorer::model::{Pane, Prefs, Side, Tab, dual_widths, long_label, share_after_drag, stored_password, top_for, wheel_rows};
 use crate::explorer::picker::NodePicker;
 use crate::shell::root::{Page, Root};
@@ -114,7 +114,7 @@ impl ExplorerPage {
         &mut self.tabs[self.active]
     }
 
-    fn tab_by_id(&mut self, id: u64) -> Option<&mut Tab> {
+    pub(super) fn tab_by_id(&mut self, id: u64) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
@@ -129,6 +129,8 @@ impl ExplorerPage {
         });
         let path = target.start_dir(&self.workspace.default_local_dir());
         Pane {
+            busy: false,
+            focus_name: None,
             announce: !target.is_local(),
             target,
             path,
@@ -374,6 +376,7 @@ impl ExplorerPage {
 
     fn loaded(&mut self, tab: u64, side: Side, seq: u64, result: Result<Vec<FileEntry>, FilesError>, cx: &mut Context<Self>) {
         let (key, descending) = self.prefs.sort;
+        let row = self.prefs.density.row_height();
         let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
         if pane.seq != seq {
             return;
@@ -384,6 +387,13 @@ impl ExplorerPage {
             Ok(entries) => {
                 pane.state.set_entries(entries, key, descending);
                 pane.error = None;
+                if let Some((wanted, name)) = pane.focus_name.take()
+                    && wanted == seq
+                {
+                    pane.state.move_to_name(&name);
+                    let rows = (pane.body_height.get() / row).floor() as usize;
+                    pane.top = top_for(pane.top, pane.state.cursor(), rows, pane.state.shown().len());
+                }
                 if std::mem::take(&mut pane.announce) {
                     let text = format!("Connected to {}", pane.target.label());
                     self.set_status(text, Tone::Success, cx);
@@ -670,7 +680,7 @@ impl ExplorerPage {
     fn menu_item(
         &self,
         cx: &mut Context<Self>,
-        label: &'static str,
+        label: impl Into<SharedString>,
         icon: Option<IconName>,
         shortcut: Option<&'static str>,
         enabled: bool,
@@ -707,12 +717,33 @@ impl ExplorerPage {
             }));
         }
         if !entry.is_parent() {
+            let targets = self.targets(side);
+            let suffix = if targets.len() > 1 { format!(" ({} items)", targets.len()) } else { String::new() };
+            let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
+            items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
+                this.copy_paths(paths.clone(), cx)
+            }));
+            let one = targets.len() == 1;
+            items.push(self.menu_item(cx, "Rename", Some(IconName::EditOutlined), Some("R"), one, move |this, window, cx| {
+                this.ask_rename(side, window, cx)
+            }));
             let label = if marked { "Unmark" } else { "Mark" };
             items.push(self.menu_item(cx, label, Some(IconName::Check), Some("Space"), true, move |this, _, cx| {
                 this.tab_mut().pane_mut(side).state.toggle_select(index);
                 cx.notify();
             }));
+            let mut delete = self.menu_item(cx, format!("Delete{suffix}"), Some(IconName::DeleteOutline), Some("Del"), true, move |this, window, cx| {
+                this.ask_delete(side, window, cx)
+            });
+            if let MenuItem::Action { danger, .. } = &mut delete {
+                *danger = true;
+            }
+            items.push(delete);
         }
+        if !items.is_empty() {
+            items.push(MenuItem::Divider);
+        }
+        items.extend(self.new_items(side, cx));
         items.push(self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)));
         cx.notify();
         show_popup_menu(window, cx, at, items);
@@ -723,7 +754,13 @@ impl ExplorerPage {
         self.blank_down(side, window, cx);
         let any = self.tab().pane(side).state.has_selectable();
         let dual = self.tab().dual;
-        let items = vec![
+        let dir = self.tab().pane(side).path.clone();
+        let mut items = Vec::from(self.new_items(side, cx));
+        items.extend([
+            self.menu_item(cx, "Copy Path", Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
+                this.copy_paths(vec![dir.clone()], cx)
+            }),
+            MenuItem::Divider,
             self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)),
             self.menu_item(cx, "Select All", None, Some("Ctrl+A"), any, move |this, _, cx| {
                 this.tab_mut().pane_mut(side).state.toggle_select_all();
@@ -732,6 +769,7 @@ impl ExplorerPage {
             self.menu_item(cx, "Filter", Some(IconName::Search), Some("/"), any, move |this, window, cx| {
                 this.open_filter(side, window, cx)
             }),
+            MenuItem::Divider,
             self.menu_item(cx, "Go to Path...", Some(IconName::EditOutlined), None, true, move |this, window, cx| {
                 this.ask_path(side, window, cx)
             }),
@@ -750,8 +788,20 @@ impl ExplorerPage {
                 true,
                 |this, _, cx| this.toggle_dual(cx),
             ),
-        ];
+        ]);
         show_popup_menu(window, cx, at, items);
+    }
+
+    /// `New File` and `New Folder`, in both menus.
+    fn new_items(&self, side: Side, cx: &mut Context<Self>) -> [MenuItem; 2] {
+        [
+            self.menu_item(cx, "New File", Some(IconName::InsertDriveFileOutlined), Some("N"), true, move |this, window, cx| {
+                this.ask_new(side, false, window, cx)
+            }),
+            self.menu_item(cx, "New Folder", Some(IconName::CreateNewFolderOutlined), Some("Shift+N"), true, move |this, window, cx| {
+                this.ask_new(side, true, window, cx)
+            }),
+        ]
     }
 
     // ---- dialogs ----
@@ -788,7 +838,7 @@ impl ExplorerPage {
         let (path, local) = (pane.path.clone(), pane.target.is_local());
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            PathDialog::open(window, cx, path, local, move |path, _, cx| {
+            PromptDialog::open_path(window, cx, path, local, move |path, _, cx| {
                 let _ = this.update(cx, |this, cx| this.path_typed(tab, side, path, cx));
             });
         });
@@ -893,6 +943,21 @@ impl ExplorerPage {
             "tab" => {
                 if !e.is_held {
                     self.activate(side.other(), cx);
+                }
+            }
+            "delete" | "d" if !m.shift => {
+                if !e.is_held {
+                    self.ask_delete(side, window, cx);
+                }
+            }
+            "r" if !m.shift => {
+                if !e.is_held {
+                    self.ask_rename(side, window, cx);
+                }
+            }
+            "n" => {
+                if !e.is_held {
+                    self.ask_new(side, m.shift, window, cx);
                 }
             }
             "f2" => self.pick_for_pane(side, window, cx),

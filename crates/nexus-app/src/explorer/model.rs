@@ -83,6 +83,10 @@ pub struct Pane {
     pub seq: u64,
     /// The load under way. Replacing it stops the old one.
     pub load: Option<Task<()>>,
+    /// An operation on this folder's files is under way.
+    pub busy: bool,
+    /// The name the cursor goes to when the listing of this number comes.
+    pub focus_name: Option<(u64, String)>,
     /// The first listing of a node says `Connected to ...` when it comes.
     pub announce: bool,
     /// The first row drawn. Only the rows in sight are drawn: a folder

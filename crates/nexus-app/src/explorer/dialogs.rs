@@ -103,25 +103,61 @@ pub fn display_title(title: &str) -> String {
 
 // ---- the typed path ----
 
-/// `FileExplorerPromptDialog` as `CHANGE DIRECTORY`.
-type OnPath = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// `FileExplorerPromptDialog`: one line of text, asked for.
+type OnText = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// The text to use, or why it will not do.
+type Validator = Rc<dyn Fn(&str) -> Result<String, &'static str>>;
 type OnCredentials = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 type OnCustomSsh = Rc<dyn Fn(String, u16, String, String, &mut Window, &mut App)>;
 
-pub struct PathDialog {
+/// What a prompt is for; `title` in capitals, as Dart writes it.
+pub struct PromptSpec {
+    pub title: &'static str,
+    pub icon: IconName,
+    pub label: &'static str,
+    pub value: String,
+}
+
+pub struct PromptDialog {
     input: Entity<InputState>,
-    local: bool,
+    title: &'static str,
+    icon: IconName,
+    label: &'static str,
+    validate: Validator,
     error: Option<&'static str>,
-    on_ok: OnPath,
+    on_ok: OnText,
     _changes: Subscription,
 }
 
-impl PathDialog {
-    pub fn open(window: &mut Window, cx: &mut App, path: String, local: bool, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(path));
+impl PromptDialog {
+    /// `CHANGE DIRECTORY`: a path typed instead of clicked.
+    pub fn open_path(window: &mut Window, cx: &mut App, path: String, local: bool, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
+        let spec = PromptSpec { title: "CHANGE DIRECTORY", icon: IconName::EditOutlined, label: "Enter absolute path:", value: path };
+        let validate = move |value: &str| {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err("This field cannot be empty.");
+            }
+            match validate_typed_path(value, local, true).err() {
+                Some(error) => Err(error),
+                None => Ok(value.to_string()),
+            }
+        };
+        Self::open(window, cx, spec, validate, on_ok);
+    }
+
+    pub fn open(
+        window: &mut Window,
+        cx: &mut App,
+        spec: PromptSpec,
+        validate: impl Fn(&str) -> Result<String, &'static str> + 'static,
+        on_ok: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) {
+        let PromptSpec { title, icon, label, value } = spec;
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
         let focus = input.read(cx).focus_handle(cx);
         let view = cx.new(|cx| {
-            let changes = cx.subscribe_in(&input, window, |this: &mut PathDialog, _, event: &InputEvent, window, cx| match event {
+            let changes = cx.subscribe_in(&input, window, |this: &mut PromptDialog, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     if this.error.take().is_some() {
                         cx.notify();
@@ -130,30 +166,37 @@ impl PathDialog {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
                 _ => {}
             });
-            PathDialog { input, local, error: None, on_ok: Rc::new(on_ok), _changes: changes }
+            PromptDialog {
+                input,
+                title,
+                icon,
+                label,
+                validate: Rc::new(validate),
+                error: None,
+                on_ok: Rc::new(on_ok),
+                _changes: changes,
+            }
         });
         open_modal(window, cx, view, focus);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.input.read(cx).value().trim().to_string();
-        let error = if value.is_empty() {
-            Some("This field cannot be empty.")
-        } else {
-            validate_typed_path(&value, self.local, true).err()
+        let value = match (self.validate)(&self.input.read(cx).value()) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
         };
-        self.error = error;
-        if error.is_some() {
-            cx.notify();
-            return;
-        }
+        self.error = None;
         let view: AnyView = cx.entity().into();
         close_modal_view(window, cx, &view);
         (self.on_ok)(value, window, cx);
     }
 
     #[cfg(test)]
-    pub(crate) fn type_path(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn type_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
         self.input.update(cx, |s, cx| s.set_value(text, window, cx));
     }
@@ -165,11 +208,11 @@ impl PathDialog {
     }
 }
 
-impl Render for PathDialog {
+impl Render for PromptDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
         let mut rows = vec![
-            div().text_size(px(12.0)).text_color(p.text.hsla()).child("Enter absolute path:").into_any_element(),
+            div().text_size(px(12.0)).text_color(p.text.hsla()).child(self.label).into_any_element(),
             gap(8.0),
             text_field(&self.input).dialog_style().error(self.error.is_some()).padding(12.0, 10.0).text_size(13.0).into_any_element(),
         ];
@@ -180,7 +223,7 @@ impl Render for PathDialog {
         let cancel = app_button("fe-path-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
         let this = cx.entity();
         let ok = app_button("fe-path-ok", "OK", move |window, cx| this.update(cx, |d, cx| d.submit(window, cx))).primary();
-        let header = AppDialogSpec { title: display_title("CHANGE DIRECTORY").into(), icon: IconName::EditOutlined, danger: false, width: DIALOG_WIDTH };
+        let header = AppDialogSpec { title: display_title(self.title).into(), icon: self.icon, danger: false, width: DIALOG_WIDTH };
         dialog_layer(dialog_shell(header, form(rows), vec![cancel.into_any_element(), ok.into_any_element()], None, cx))
     }
 }
@@ -675,7 +718,7 @@ impl Render for AppearanceDialog {
 // ---- help ----
 
 /// The shortcuts that work, with Dart's words, in its two columns.
-pub const HELP_LEFT: [(&str, &str); 7] = [
+pub const HELP_LEFT: [(&str, &str); 9] = [
     ("Tab", "Switch Pane"),
     ("Ctrl+h/l", "Focus Left/Right"),
     ("Ctrl+t", "New Tab"),
@@ -683,13 +726,16 @@ pub const HELP_LEFT: [(&str, &str); 7] = [
     ("Ctrl+Tab", "Next Tab"),
     ("j/k", "Move Down/Up"),
     ("Space", "Select/Unselect"),
+    ("d/Del", "Delete Selected"),
+    ("r", "Rename Active"),
 ];
-pub const HELP_RIGHT: [(&str, &str); 6] = [
+pub const HELP_RIGHT: [(&str, &str); 7] = [
     ("Ctrl+d", "Dual Pane"),
     ("Ctrl+Shift+S", "Appearance/Font"),
     ("Ctrl +/-", "Zoom In / Out"),
     ("/", "Filter List"),
     ("Ctrl+Space", "Browse Dest/Target"),
+    ("n/N", "New File/Dir"),
     ("q", "Exit Explorer (Esc only clears selection)"),
 ];
 
@@ -794,9 +840,9 @@ mod tests {
     #[test]
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
-        for later in ["c", "Ctrl+c", "d/Del", "r", "Ctrl+j", "=", "m", "Ctrl+v", "n/N", "o/v", "z", "x"] {
+        for later in ["c", "Ctrl+c", "Ctrl+j", "=", "m", "Ctrl+v", "o/v", "z", "x"] {
             assert!(!keys.contains(&later), "{later} is not built yet");
         }
-        assert_eq!(keys.len(), 13);
+        assert_eq!(keys.len(), 16);
     }
 }

@@ -171,6 +171,23 @@ impl PaneState {
         self.shown.iter().position(|e| e.name == name)
     }
 
+    /// Takes the mark off `path`: what was there has gone.
+    pub fn unmark(&mut self, path: &str) {
+        self.selected.remove(path);
+    }
+
+    /// The cursor on the entry whose own name is `name`, the marks as
+    /// they are. A link read with `ls` shows more than its name.
+    pub fn move_to_name(&mut self, name: &str) {
+        let at = self.shown.iter().position(|e| {
+            !e.is_parent() && (e.name == name || e.path.strip_suffix(name).is_some_and(|dir| dir.ends_with(['/', '\\'])))
+        });
+        if let Some(index) = at {
+            self.cursor = Some(index);
+            self.anchor = Some(index);
+        }
+    }
+
     /// `focusIndex`: the cursor on `index` alone.
     pub fn focus_index(&mut self, index: usize) {
         if !self.in_range(index) {

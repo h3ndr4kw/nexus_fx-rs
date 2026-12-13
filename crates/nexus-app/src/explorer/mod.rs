@@ -4,6 +4,7 @@
 pub mod dialogs;
 pub mod icons;
 pub mod model;
+pub mod ops;
 pub mod page;
 pub mod picker;
 pub mod view;

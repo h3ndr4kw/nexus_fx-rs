@@ -328,6 +328,8 @@ pub struct ConfirmSpec {
     /// The confirm button is red and Cancel takes the initial focus.
     pub danger: bool,
     pub icon: Option<IconName>,
+    /// `y` confirms and `n` cancels.
+    pub letters: bool,
 }
 
 impl ConfirmSpec {
@@ -340,6 +342,7 @@ impl ConfirmSpec {
             cancel_label: "Cancel".into(),
             danger: false,
             icon: None,
+            letters: false,
         }
     }
 
@@ -360,6 +363,11 @@ impl ConfirmSpec {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    pub fn letters(mut self) -> Self {
+        self.letters = true;
         self
     }
 
@@ -421,11 +429,18 @@ impl Render for ConfirmDialog {
         let header =
             AppDialogSpec { title: spec.title.clone(), icon: spec.header_icon(), danger: spec.danger, width: DIALOG_WIDTH };
         let (first, second) = (self.cancel.clone(), self.confirm.clone());
+        let (letters, by_letter) = (spec.letters, self.answer.clone());
+        let by_letter_view: AnyView = cx.entity().into();
         dialog_layer(
             app_dialog(header, content, vec![cancel.into_any_element(), confirm.into_any_element()], None, cx)
                 // Focus traversal between the two buttons.
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                    if matches!(e.keystroke.key.as_str(), "left" | "right" | "tab") {
+                    let key = e.keystroke.key.as_str();
+                    if letters && !e.is_held && !e.keystroke.modifiers.modified() && matches!(key, "y" | "n") {
+                        cx.stop_propagation();
+                        close_modal_view(window, cx, &by_letter_view);
+                        by_letter(key == "y", window, cx);
+                    } else if matches!(key, "left" | "right" | "tab") {
                         let next = if first.is_focused(window) { &second } else { &first };
                         window.focus(next, cx);
                         cx.stop_propagation();
