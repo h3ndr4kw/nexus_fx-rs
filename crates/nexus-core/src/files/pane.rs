@@ -51,6 +51,8 @@ impl PaneState {
     /// What a load brought, shown in the order of `sort`.
     pub fn set_entries(&mut self, entries: Vec<FileEntry>, key: SortKey, descending: bool) {
         self.entries = entries;
+        let entries = &self.entries;
+        self.selected.retain(|path| entries.iter().any(|e| &e.path == path));
         self.sort = (key, descending);
         self.apply_filter();
     }

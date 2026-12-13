@@ -3,6 +3,8 @@
 //! (`lib/services/remote_session.dart`, the fallback of
 //! `file_explorer_service.dart`). Text only; no connection here.
 
+use std::collections::HashSet;
+
 use std::sync::OnceLock;
 
 use base64::Engine;
@@ -77,9 +79,55 @@ pub fn shell_quote(text: &str) -> String {
 /// The listing command for `dir`. The `/` at the end makes `ls` list
 /// the folder a link leads to (`/var/run`), where Dart lists the one
 /// line of the link itself.
+///
+/// GNU `ls` is asked to escape the names (`-b`): printed raw, a name with a
+/// line break in it reads as another file's. An `ls` without `-b` (busybox)
+/// lists them as they are.
 pub fn ls_command(dir: &str) -> String {
     let dir = dir.trim_end_matches('/');
-    format!("ls -la {}", shell_quote(&format!("{dir}/")))
+    let dir = shell_quote(&format!("{dir}/"));
+    format!(
+        "if ls -db / >/dev/null 2>&1; then echo {ESCAPED}; LC_ALL=C TIME_STYLE=locale ls -lab {dir}; else ls -la {dir}; fi"
+    )
+}
+
+/// The line that says the names below it are escaped.
+const ESCAPED: &str = "__NEXUS_LSB__";
+
+/// A name as `ls -b` wrote it, back to what it is. `ls` writes a byte it
+/// will not print as three octal digits.
+fn unescape(text: &str) -> String {
+    let mut out = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let Some(next) = bytes.next() else {
+            out.push(byte);
+            break;
+        };
+        out.push(match next {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b'0'..=b'7' => {
+                let mut value = u32::from(next - b'0');
+                for _ in 0..2 {
+                    let Some(digit) = bytes.next_if(|b| (b'0'..=b'7').contains(b)) else { break };
+                    value = value * 8 + u32::from(digit - b'0');
+                }
+                value as u8
+            }
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// What follows the first `count` fields of `line` and the one space after
@@ -105,7 +153,15 @@ fn after_fields(line: &str, count: usize) -> Option<&str> {
 /// so that a path never names another file than the row shows.
 pub fn parse_ls(output: &str, dir: &str) -> Vec<FileEntry> {
     let mut entries = Vec::new();
+    let mut escaped = false;
+    // One path, one row: a second row for it would be a name that is not
+    // really there.
+    let mut seen = HashSet::new();
     for line in output.lines() {
+        if line.trim() == ESCAPED {
+            escaped = true;
+            continue;
+        }
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 9 {
             continue;
@@ -117,13 +173,23 @@ pub fn parse_ls(output: &str, dir: &str) -> Vec<FileEntry> {
             continue;
         }
         let is_dir = parts[0].starts_with('d');
-        let real = match name.split_once(" -> ") {
-            Some((real, _)) if parts[0].starts_with('l') => real,
-            _ => name,
+        let (real, target) = match name.split_once(" -> ") {
+            Some((real, target)) if parts[0].starts_with('l') => (real, Some(target)),
+            _ => (name, None),
+        };
+        let read = |text: &str| if escaped { unescape(text) } else { text.to_string() };
+        let real = read(real);
+        let path = remote_child(dir, &real);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let name = match target {
+            Some(target) => format!("{real} -> {}", read(target)),
+            None => real,
         };
         entries.push(FileEntry {
-            path: remote_child(dir, real),
-            name: name.to_string(),
+            path,
+            name,
             is_dir,
             size: if is_dir || extra == 1 { 0 } else { parts[4].parse().unwrap_or(0) },
             modified: None,
@@ -148,6 +214,29 @@ mod tests {
         assert!(!looks_like_tmsh("bash: Syntax Error: no\n"));
         assert!(!looks_like_tmsh(""));
         assert_eq!(probe_command(), "echo __NEXUS_SHELL_OK__");
+    }
+
+    #[test]
+    fn an_escaped_name_is_the_name_it_stands_for() {
+        let out = "__NEXUS_LSB__\n\
+            -rw-r--r-- 1 r r 1 Dec 12 14:30 app.conf\n\
+            -rw-r--r-- 1 r r 1 Dec 12 14:30 app.conf\\nbackup\n\
+            -rw-r--r-- 1 r r 1 Dec 12 14:30 a\\r\n\
+            -rw-r--r-- 1 r r 1 Dec 12 14:30 \\ x\\ \n\
+            -rw-r--r-- 1 r r 1 Dec 12 14:30 caf\\303\\251\\\\n\n\
+            lrwxrwxrwx 1 r r 1 Dec 12 14:30 x\\ ->\\ y -> z\\ w\n";
+        let entries = parse_ls(out, "/w");
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/w/app.conf", "/w/app.conf\nbackup", "/w/a\r", "/w/ x ", "/w/caf\u{e9}\\n", "/w/x -> y"]);
+        assert_eq!(entries[5].name, "x -> y -> z w");
+    }
+
+    #[test]
+    fn a_path_is_listed_once() {
+        // Without `-b` a line break in a name makes a second `app.conf`.
+        let out = "-rw-r--r-- 1 r r 1 Dec 12 14:30 app.conf\n\
+            -rw-r--r-- 1 r r 9 Dec 12 14:30 app.conf\nbackup\n";
+        assert_eq!(parse_ls(out, "/w").len(), 1);
     }
 
     #[test]
@@ -193,11 +282,18 @@ mod tests {
 
     #[test]
     fn a_folder_name_is_one_word_of_the_shell_whatever_is_in_it() {
-        assert_eq!(ls_command("/var/log"), "ls -la '/var/log/'");
-        assert_eq!(ls_command("/var/log/"), "ls -la '/var/log/'");
-        assert_eq!(ls_command("/"), "ls -la '/'");
-        assert_eq!(ls_command("/a b/$(reboot)/\"x\"/`id`"), "ls -la '/a b/$(reboot)/\"x\"/`id`/'");
-        assert_eq!(ls_command("/it's"), r"ls -la '/it'\''s/'");
+        let listed = |dir: &str| {
+            let command = ls_command(dir);
+            let (escaped, plain) = command.split_once("; else ls -la ").unwrap();
+            let plain = plain.strip_suffix("; fi").unwrap();
+            assert!(escaped.ends_with(&format!("ls -lab {plain}")), "{command}");
+            plain.to_string()
+        };
+        assert_eq!(listed("/var/log"), "'/var/log/'");
+        assert_eq!(listed("/var/log/"), "'/var/log/'");
+        assert_eq!(listed("/"), "'/'");
+        assert_eq!(listed("/a b/$(reboot)/\"x\"/`id`"), "'/a b/$(reboot)/\"x\"/`id`/'");
+        assert_eq!(listed("/it's"), r"'/it'\''s/'");
     }
 
     #[test]

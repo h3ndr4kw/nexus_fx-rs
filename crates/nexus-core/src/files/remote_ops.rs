@@ -125,14 +125,15 @@ impl RemoteLink {
         }
         if is_dir {
             if self.shell {
-                return self.do_in_shell(&format!("rm -rf -- {}", shell_quote(path))).await;
+                return self.do_in_shell(&format!("rm -r -- {}", shell_quote(path))).await;
             }
             let Some(sftp) = self.sftp() else {
                 return Err(FilesError(format!("{} has neither a shell nor SFTP", self.host())));
             };
             return remove_tree(sftp, path).await;
         }
-        let command = format!("rm -f -- {}", shell_quote(path));
+        // No `-f`: a path the shell does not have is a failure, not a success.
+        let command = format!("rm -- {}", shell_quote(path));
         match self.sftp() {
             Some(sftp) => self.or_shell(sftp.remove_file(path).await, &command).await,
             None => self.do_in_shell(&command).await,
@@ -144,6 +145,11 @@ impl RemoteLink {
 /// not entered: a listing says what a link is, not what it leads to.
 async fn remove_tree(sftp: &SftpSession, root: &str) -> Result<(), FilesError> {
     let failed = |path: &str, e: SftpError| FilesError(format!("Cannot delete {path}: {e}"));
+    // The row may be older than what is there now.
+    let now = sftp.symlink_metadata(root).await.map_err(|e| failed(root, e))?;
+    if now.file_type().is_symlink() {
+        return sftp.remove_file(root).await.map_err(|e| failed(root, e));
+    }
     // A folder is met twice: to be emptied, and then to be removed.
     let mut stack = vec![(root.to_string(), false)];
     while let Some((path, emptied)) = stack.pop() {

@@ -3,6 +3,7 @@
 
 mod support;
 
+use nexus_core::files::shell::ls_command;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -142,7 +143,7 @@ async fn a_folder_sftp_refuses_is_asked_of_the_shell() {
     let entries = link.list("/fenced").await.unwrap();
     assert_eq!(names(&entries), ["..", "only by ls.txt"]);
     assert_eq!(entries[1].modified_text.as_deref(), Some("Dec 12 14:30"));
-    assert_eq!(server.commands().last().unwrap(), "ls -la '/fenced/'");
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/fenced"));
     // SFTP is still the road for the others.
     assert_eq!(names(&link.list("/home").await.unwrap()).len(), 6);
     assert_eq!(server.commands().len(), 2);
@@ -157,7 +158,7 @@ async fn a_folder_that_is_not_there_is_an_error_and_no_row() {
     let error = link.list("/nope").await.unwrap_err().to_string();
     assert!(error.starts_with("Cannot open /nope: "), "{error}");
     assert!(error.contains("No such file"), "{error}");
-    assert_eq!(server.commands().last().unwrap(), "ls -la '/nope/'");
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/nope"));
     // The connection is none the worse.
     assert!(!link.is_closed());
     assert!(link.list("/home").await.is_ok());
@@ -189,7 +190,7 @@ async fn without_sftp_the_shell_lists_and_its_errors_are_errors() {
     );
     // A name the shell would read is one word.
     assert_eq!(names(&link.list("/it's $(x)").await.unwrap()), ["..", "f"]);
-    assert_eq!(server.commands().last().unwrap(), r"ls -la '/it'\''s $(x)/'");
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/it's $(x)"));
 }
 
 #[tokio::test]
@@ -640,8 +641,20 @@ mod changes {
         assert_eq!(there(&lab, "/w").await, [name]);
         lab.ws.delete_entry(&lab.node, &format!("/w/{name}"), true).await.unwrap();
         let commands = lab.server.commands();
-        let removal = commands.iter().find(|c| c.contains("rm -rf")).unwrap();
-        assert!(removal.starts_with(r#"{ rm -rf -- '/w/-rf it'\''s $(reboot) `id` "q"'; }"#), "{removal}");
+        let removal = commands.iter().find(|c| c.contains("rm -r ")).unwrap();
+        assert!(removal.starts_with(r#"{ rm -r -- '/w/-rf it'\''s $(reboot) `id` "q"'; }"#), "{removal}");
+    }
+
+    #[tokio::test]
+    async fn a_line_break_in_a_name_does_not_reach_another_file() {
+        let files = FakeFiles::default()
+            .with("/", vec![FakeFile::dir("w", 1)])
+            .with("/w", vec![FakeFile::file("app.conf", 1, 1), FakeFile::file("app.conf\nbackup", 1, 1)]);
+        let lab = lab(Exec::Tmsh { bash: true }, false, files).await;
+        let entries = lab.ws.list_dir(&lab.node, "/w").await.unwrap();
+        let odd = entries.iter().find(|e| e.name.contains("backup")).unwrap();
+        lab.ws.delete_entry(&lab.node, &odd.path, false).await.unwrap();
+        assert_eq!(there(&lab, "/w").await, ["app.conf"]);
     }
 
     #[tokio::test]

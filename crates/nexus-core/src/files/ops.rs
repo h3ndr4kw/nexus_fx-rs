@@ -5,7 +5,7 @@
 //! Blocking: call these off the UI thread.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::files::local::FilesError;
 
@@ -38,9 +38,41 @@ fn there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-fn child(dir: &str, name: &str) -> Result<PathBuf, FilesError> {
+/// Windows drops a dot or a space at the end of a name in a path, so such
+/// a path names another file than it says.
+fn addressable(path: &Path) -> Result<(), FilesError> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let bad = path.components().any(|part| match part {
+        Component::Normal(part) => part.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    });
+    if bad {
+        return Err(FilesError(format!(
+            "Windows cannot safely reach a name ending in a dot or a space: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// A typed name that stays one name in the folder it is given to.
+fn local_name(name: &str) -> Result<String, FilesError> {
     let name = validate_new_name(name).map_err(FilesError::new)?;
-    Ok(Path::new(dir).join(name))
+    // `C:x` leaves the folder, `a:b` writes a stream of `a`.
+    if cfg!(windows) && (name.contains([':', '*', '?', '"', '<', '>', '|']) || name.contains(|c: char| c < ' ')) {
+        return Err(FilesError::new("A name cannot contain : * ? \" < > | or control characters."));
+    }
+    if cfg!(windows) && name.ends_with('.') {
+        return Err(FilesError::new("A name cannot end with a dot."));
+    }
+    Ok(name)
+}
+
+fn child(dir: &str, name: &str) -> Result<PathBuf, FilesError> {
+    addressable(Path::new(dir))?;
+    Ok(Path::new(dir).join(local_name(name)?))
 }
 
 pub fn local_create_file(dir: &str, name: &str) -> Result<(), FilesError> {
@@ -64,22 +96,29 @@ pub fn local_create_dir(dir: &str, name: &str) -> Result<(), FilesError> {
 /// `path` under another name in the same folder. A name that is taken is
 /// refused; a change of the capitals alone is not.
 pub fn local_rename(path: &str, new_name: &str) -> Result<(), FilesError> {
-    let new_name = validate_new_name(new_name).map_err(FilesError::new)?;
+    let new_name = local_name(new_name)?;
     let from = Path::new(path);
+    addressable(from)?;
     let (Some(parent), Some(old_name)) = (from.parent(), from.file_name()) else {
         return Err(FilesError(format!("Cannot rename {path}")));
     };
     let old_name = old_name.to_string_lossy();
-    if old_name == new_name {
-        return Ok(());
-    }
     if !there(from) {
         return Err(no_longer_exists(&old_name));
+    }
+    if old_name == new_name {
+        return Ok(());
     }
     let to = parent.join(&new_name);
     // Windows finds the file itself under its name in other capitals.
     let only_capitals = cfg!(windows) && old_name.to_lowercase() == new_name.to_lowercase();
-    if !only_capitals && there(&to) {
+    // A folder may be told to keep capitals apart: then both can be there.
+    let taken = if only_capitals {
+        fs::read_dir(parent).is_ok_and(|list| list.flatten().any(|e| e.file_name().to_string_lossy() == new_name.as_str()))
+    } else {
+        there(&to)
+    };
+    if taken {
         return Err(already_exists(&new_name));
     }
     fs::rename(from, &to).map_err(|e| FilesError(format!("Cannot rename {path}: {e}")))
@@ -92,6 +131,7 @@ pub fn local_delete(path: &str) -> Result<(), FilesError> {
     if path.trim().is_empty() || target.parent().is_none() {
         return Err(FilesError(format!("A drive cannot be deleted: {path}")));
     }
+    addressable(target)?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
     let Ok(meta) = fs::symlink_metadata(target) else {
         return Err(no_longer_exists(&name));
@@ -134,6 +174,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_would_read_as_another_is_refused() {
+        let tmp = Temp::new("dots");
+        fs::create_dir(tmp.0.join("foo")).unwrap();
+        fs::write(tmp.0.join("foo").join("kept"), b"x").unwrap();
+        // Made as WSL or an archive would make it, past Win32's trimming.
+        let odd = format!(r"\\?\{}", tmp.path("foo "));
+        fs::write(&odd, b"y").unwrap();
+        for result in [local_delete(&tmp.path("foo ")), local_rename(&tmp.path("foo "), "z"), local_create_file(&tmp.path("foo "), "n")] {
+            assert!(text(result).contains("dot or a space"));
+        }
+        assert!(tmp.0.join("foo").join("kept").is_file());
+        fs::remove_file(&odd).unwrap();
+        for name in ["C:x", "a:s", "what?", "end."] {
+            assert!(local_create_file(&tmp.dir(), name).is_err(), "{name}");
+        }
+        assert!(local_rename(&tmp.path("foo"), "D:x").is_err());
+        assert!(tmp.0.join("foo").is_dir());
     }
 
     fn text(result: Result<(), FilesError>) -> String {

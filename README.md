@@ -14,8 +14,8 @@ app at commit `b9040a3`: sessions as one file each, the shared dialog look, the
 Nexus status bar and the session-end overlay (spec and plan dated 2026-12-09).
 The Settings page followed, from the Dart app at commit `eec7d17` (spec and plan
 dated 2026-12-12); see "Settings" below. The File Explorer is built in four
-parts; the first, browsing, is in (spec and plan dated 2026-12-13); see "File
-Explorer" below.
+parts; the first two, browsing and file operations in place, are in (specs and
+plans dated 2026-12-13); see "File Explorer" below.
 
 ## Layout
 
@@ -111,8 +111,8 @@ included (as `enc:v1:` values).
 
 The File Explorer page (File Explorer in the sidebar, Alt+3, Ctrl+Shift+E)
 browses folders in one or two panes, in tabs. A pane shows this computer or an
-SSH node: a saved SSH session or a host typed in the node picker. So far it
-only browses; it changes no file, here or on a server.
+SSH node: a saved SSH session or a host typed in the node picker. It browses,
+and it deletes, renames and makes files and folders.
 
 | What | How |
 |---|---|
@@ -124,6 +124,9 @@ only browses; it changes no file, here or on a server.
 | Filter | `/` filters the list as it is typed; `Esc` closes it. |
 | Order | A click on Name, Size or Modified; a second click turns it round. Kept in `settings.yaml`, for every pane. |
 | Look | `Ctrl+Shift+S` (or the button in the status bar): density, font, icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
+| Delete | `d` or `Delete`: the marked rows, or the row of the cursor. It asks first (`Cancel` has the focus; `y` / `n`) and cannot be undone: nothing goes to the Recycle Bin. |
+| Rename, new | `r` renames one item; `n` makes a file, `Shift+N` a folder. A name that is taken is refused. |
+| Menus | The right button on a row or below the rows: the same, and `Copy Path`. |
 | Help | `F1` or `?`. |
 | Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
 
@@ -134,11 +137,16 @@ then needs bash access, and is told so when it is missing. Two panes on one
 node share one connection. A folder that takes longer than 30 s is an error
 with `Retry`.
 
-Not there yet, though the Dart app has them: copying, moving, deleting,
-renaming and making files and folders (part 2); uploads and downloads (part
-3); editing, comparing, archives, the terminal beside a pane and "open in the
-other pane" (part 4). Their buttons, menu items and shortcuts are not shown
-until they work. `Enter` on a file does nothing yet.
+On a node these are done over SFTP, or with `mkdir`, `mv` and `rm` where SFTP
+cannot (through `run util bash` on an F5), as the user of the connection. A
+command that fails, or does not say how it ended, is reported as failed. A link
+to a folder is removed or renamed itself; what it leads to stays. A pane takes
+one operation at a time, and every pane showing a changed folder is read again.
+
+Not there yet, though the Dart app has them: copying and moving, and uploads
+and downloads (part 3); editing, comparing, archives, the terminal beside a pane
+and "open in the other pane" (part 4). Their buttons, menu items and shortcuts
+are not shown until they work. `Enter` on a file does nothing yet.
 
 ## Commands
 

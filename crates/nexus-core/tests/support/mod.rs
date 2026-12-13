@@ -731,7 +731,7 @@ fn change(files: &mut FakeFiles, command: &str) -> (String, u32) {
         let paths = words(rest);
         return said("mv", &paths[0], files.rename(&paths[0], &paths[1]));
     }
-    for (prefix, folders) in [("rm -rf -- ", true), ("rm -f -- ", false)] {
+    for (prefix, folders) in [("rm -r -- ", true), ("rm -- ", false)] {
         if let Some(rest) = command.strip_prefix(prefix) {
             let path = &words(rest)[0];
             if !folders && files.dirs.contains_key(path) {
@@ -755,7 +755,12 @@ fn bash(files: &Mutex<FakeFiles>, command: &str) -> Option<(String, String, u32)
     if let Some(text) = command.strip_prefix("echo ") {
         return Some((format!("{text}\n"), String::new(), 0));
     }
-    let Some(dir) = command.strip_prefix("ls -la '").and_then(|c| c.strip_suffix('\'')) else {
+    // A GNU node: `ls -b` is there, so the listing is the escaped one.
+    let escaped = command
+        .strip_prefix("if ls -db / >/dev/null 2>&1; then echo __NEXUS_LSB__; LC_ALL=C TIME_STYLE=locale ls -lab '")
+        .and_then(|c| c.split_once("'; else ls -la "))
+        .map(|(dir, _)| dir);
+    let Some(dir) = escaped else {
         return Some((String::new(), format!("bash: {command}: command not found\n"), 127));
     };
     let dir = dir.replace(r"'\''", "'");
@@ -770,14 +775,15 @@ fn bash(files: &Mutex<FakeFiles>, command: &str) -> Option<(String, String, u32)
     let Some(list) = files.dirs.get(&dir) else {
         return Some((String::new(), format!("ls: cannot access '{dir}': No such file or directory\n"), 2));
     };
-    let mut out = format!("total {}\n", list.len() * 4);
+    let mut out = format!("__NEXUS_LSB__\ntotal {}\n", list.len() * 4);
+    let b = |name: &str| name.replace('\\', r"\\").replace(' ', r"\ ").replace('\n', r"\n").replace('\r', r"\r");
     out.push_str("drwxr-xr-x  2 root root 4096 Dec 12 14:30 .\n");
     out.push_str("drwxr-xr-x 20 root root 4096 Dec 12 14:30 ..\n");
     for f in list {
         let (mode, name) = match (&f.link, f.is_dir) {
-            (Some(target), _) => ("lrwxrwxrwx", format!("{} -> {target}", f.name)),
-            (None, true) => ("drwxr-xr-x", f.name.clone()),
-            (None, false) => ("-rw-r--r--", f.name.clone()),
+            (Some(target), _) => ("lrwxrwxrwx", format!("{} -> {}", b(&f.name), b(target))),
+            (None, true) => ("drwxr-xr-x", b(&f.name)),
+            (None, false) => ("-rw-r--r--", b(&f.name)),
         };
         out.push_str(&format!("{mode}  1 root root {:>6} Dec 12 14:30 {name}\n", f.size));
     }
