@@ -6,6 +6,7 @@ pub mod entry;
 pub(crate) mod links;
 pub mod local;
 pub mod models;
+pub mod ops;
 pub mod pane;
 pub mod prefs;
 pub mod remote;
@@ -17,6 +18,7 @@ pub use local::{
     Crumb, FilesError, TYPED_PATH_POSIX, TYPED_PATH_WINDOWS, crumbs, default_local_dir, list_local, local_parent,
     normalize_remote_dir, remote_child, remote_parent, validate_typed_path,
 };
+pub use ops::validate_new_name;
 pub use pane::PaneState;
 pub use remote::{LIST_TIMEOUT, NodeTarget, REMOTE_START_DIR, RemoteLink};
 pub use prefs::{Density, ExplorerFont, IconTheme, StatusBarStyle};

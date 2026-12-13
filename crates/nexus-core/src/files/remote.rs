@@ -172,6 +172,8 @@ enum Road {
 pub struct RemoteLink {
     client: SshClient,
     road: Road,
+    /// Whether commands can be run: not on an account kept to SFTP.
+    shell: bool,
     /// Whether tmsh lets this user run bash, kept once tmsh has said. A
     /// question that got no answer is asked again by the next command.
     bash: OnceCell<Result<(), String>>,
@@ -191,9 +193,12 @@ impl RemoteLink {
         // cancels the question.
         let (_cancel, cancelled) = watch::channel(false);
         let client = connect_client(spec, verifier, cancelled, Some(login)).await.map_err(FilesError)?;
-        let tmsh = match tokio::time::timeout(PROBE_TIMEOUT, client.exec(&shell::probe_command())).await {
-            Ok(Ok(out)) => shell::looks_like_tmsh(&format!("{}{}", out.stdout, out.stderr)),
-            _ => false,
+        let (tmsh, echoed) = match tokio::time::timeout(PROBE_TIMEOUT, client.exec(&shell::probe_command())).await {
+            Ok(Ok(out)) => (
+                shell::looks_like_tmsh(&format!("{}{}", out.stdout, out.stderr)),
+                out.stdout.contains(shell::SHELL_MARKER),
+            ),
+            _ => (false, false),
         };
         let road = if tmsh {
             Road::Tmsh
@@ -209,7 +214,9 @@ impl RemoteLink {
                 _ => Road::Shell,
             }
         };
-        Ok(RemoteLink { client, road, bash: OnceCell::new() })
+        // Without SFTP the shell is the only road, whatever the probe said.
+        let shell = echoed || !matches!(road, Road::Sftp(_));
+        Ok(RemoteLink { client, road, shell, bash: OnceCell::new() })
     }
 
     /// Whether the login shell is tmsh (an F5).
@@ -331,6 +338,9 @@ impl RemoteLink {
         self.client.close().await;
     }
 }
+
+#[path = "remote_ops.rs"]
+mod ops;
 
 fn arranged(mut entries: Vec<FileEntry>, dir: &str) -> Vec<FileEntry> {
     sort_entries(&mut entries, SortKey::Name, false);

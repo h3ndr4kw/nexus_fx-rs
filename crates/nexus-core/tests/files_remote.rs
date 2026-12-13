@@ -90,7 +90,7 @@ fn files() -> FakeFiles {
 }
 
 fn options(exec: Exec, sftp: bool, files: FakeFiles) -> ServerOptions {
-    ServerOptions { exec, sftp, files: Arc::new(files), ..ServerOptions::password("pw") }
+    ServerOptions { exec, sftp, files: Arc::new(Mutex::new(files)), ..ServerOptions::password("pw") }
 }
 
 fn names(entries: &[FileEntry]) -> Vec<&str> {
@@ -516,5 +516,147 @@ mod through_the_workspace {
         assert_eq!(silent.cancelled.lock().unwrap().len(), 1);
         assert_eq!(server.connections_ended(), 1);
         assert!(server.logins().is_empty());
+    }
+}
+
+// ---- changing what a folder holds ----
+
+mod changes {
+    use super::*;
+    use nexus_core::files::NodeTarget;
+    use nexus_core::paths::AppPaths;
+    use nexus_core::workspace::{Workspace, WorkspaceConfig};
+
+    /// SFTP, the shell alone, and tmsh.
+    fn roads() -> [(Exec, bool); 3] {
+        [(Exec::Bash, true), (Exec::Bash, false), (Exec::Tmsh { bash: true }, false)]
+    }
+
+    fn tree() -> FakeFiles {
+        FakeFiles::default()
+            .with("/", vec![FakeFile::dir("w", 1)])
+            .with("/w", vec![FakeFile::file("a.txt", 1, 1), FakeFile::dir("d", 1), FakeFile::link("to-d", "/w/d")])
+            .with("/w/d", vec![FakeFile::file("inside", 1, 1), FakeFile::dir("deep", 1)])
+            .with("/w/d/deep", vec![FakeFile::file("x", 1, 1)])
+    }
+
+    struct Lab {
+        server: TestServer,
+        ws: Workspace,
+        node: NodeTarget,
+        _tmp: tempfile::TempDir,
+    }
+
+    async fn lab(exec: Exec, sftp: bool, files: FakeFiles) -> Lab {
+        let server = TestServer::start(options(exec, sftp, files)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompter = Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) });
+        let ws = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(tmp.path(), &tmp.path().join("Documents")),
+            prompter,
+            runtime: Some(tokio::runtime::Handle::current()),
+        });
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        Lab { server, ws, node, _tmp: tmp }
+    }
+
+    async fn there(lab: &Lab, dir: &str) -> Vec<String> {
+        let entries = lab.ws.list_dir(&lab.node, dir).await.unwrap();
+        entries.into_iter().map(|e| e.name).filter(|n| n != "..").map(|n| n.split(" -> ").next().unwrap().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn things_are_made_renamed_and_removed_on_every_road() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            ws.create_file(node, "/w", " new.txt ").await.unwrap();
+            ws.create_dir(node, "/w", "sub").await.unwrap();
+            assert_eq!(there(&lab, "/w").await, ["d", "sub", "a.txt", "new.txt", "to-d"], "sftp {sftp}");
+            ws.rename_entry(node, "/w/a.txt", "b.txt").await.unwrap();
+            ws.rename_entry(node, "/w/b.txt", "b.txt").await.unwrap();
+            ws.delete_entry(node, "/w/new.txt", false).await.unwrap();
+            // A link to a folder goes; the folder stays as it was.
+            ws.delete_entry(node, "/w/to-d", false).await.unwrap();
+            assert_eq!(there(&lab, "/w/d").await, ["deep", "inside"]);
+            ws.delete_entry(node, "/w/d", true).await.unwrap();
+            assert_eq!(there(&lab, "/w").await, ["sub", "b.txt"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taken_name_and_a_missing_thing_are_refused() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            let text = |r: Result<(), nexus_core::files::FilesError>| r.unwrap_err().to_string();
+            assert_eq!(text(ws.create_file(node, "/w", "a.txt").await), "'a.txt' already exists.");
+            assert_eq!(text(ws.create_dir(node, "/w", "d").await), "'d' already exists.");
+            assert_eq!(text(ws.rename_entry(node, "/w/a.txt", "d").await), "'d' already exists.");
+            assert_eq!(text(ws.rename_entry(node, "/w/gone", "z").await), "'gone' no longer exists.");
+            assert_eq!(text(ws.delete_entry(node, "/w/gone", false).await), "'gone' no longer exists.");
+            assert_eq!(text(ws.create_file(node, "/w", "a/b").await), "A name cannot contain / or \\.");
+            assert_eq!(there(&lab, "/w").await, ["d", "a.txt", "to-d"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_node_is_an_error_with_its_reason() {
+        for (exec, sftp) in roads() {
+            let mut files = tree();
+            files.read_only.push("/w".into());
+            let lab = lab(exec, sftp, files).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            for result in [
+                ws.create_file(node, "/w", "n").await,
+                ws.create_dir(node, "/w", "n").await,
+                ws.rename_entry(node, "/w/a.txt", "n").await,
+                ws.delete_entry(node, "/w/a.txt", false).await,
+                ws.delete_entry(node, "/w/d", true).await,
+            ] {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Permission denied"), "{error}");
+                assert!(!error.starts_with("rm: ") && !error.contains("__NEXUS"), "{error}");
+            }
+            assert_eq!(there(&lab, "/w").await, ["d", "a.txt", "to-d"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shell_that_does_not_say_how_it_ended_is_not_believed() {
+        let mut files = tree();
+        files.mute = true;
+        let lab = lab(Exec::Tmsh { bash: true }, false, files).await;
+        let error = lab.ws.create_dir(&lab.node, "/w", "n").await.unwrap_err().to_string();
+        assert!(error.contains("did not say how the command ended"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn hostile_names_reach_the_shell_as_one_quoted_word() {
+        let files = FakeFiles::default().with("/", vec![FakeFile::dir("w", 1)]).with("/w", vec![]);
+        let lab = lab(Exec::Bash, false, files).await;
+        let name = "-rf it's $(reboot) `id` \"q\"";
+        lab.ws.create_dir(&lab.node, "/w", name).await.unwrap();
+        assert_eq!(there(&lab, "/w").await, [name]);
+        lab.ws.delete_entry(&lab.node, &format!("/w/{name}"), true).await.unwrap();
+        let commands = lab.server.commands();
+        let removal = commands.iter().find(|c| c.contains("rm -rf")).unwrap();
+        assert!(removal.starts_with(r#"{ rm -rf -- '/w/-rf it'\''s $(reboot) `id` "q"'; }"#), "{removal}");
+    }
+
+    #[tokio::test]
+    async fn without_a_shell_a_folder_is_walked_over_sftp() {
+        let lab = lab(Exec::Refused, true, tree()).await;
+        lab.ws.delete_entry(&lab.node, "/w/d", true).await.unwrap();
+        lab.ws.create_dir(&lab.node, "/w", "n").await.unwrap();
+        assert_eq!(there(&lab, "/w").await, ["n", "a.txt", "to-d"]);
+        assert!(lab.ws.list_dir(&lab.node, "/w/d/deep").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_root_is_not_removed() {
+        let lab = lab(Exec::Bash, false, tree()).await;
+        let error = lab.ws.delete_entry(&lab.node, "/", true).await.unwrap_err().to_string();
+        assert!(!lab.server.commands().iter().any(|c| c.contains("rm ")), "{error}");
     }
 }

@@ -48,7 +48,7 @@ pub struct ServerOptions {
     /// Whether the `sftp` subsystem is there.
     pub sftp: bool,
     /// The folders SFTP and `ls` show.
-    pub files: Arc<FakeFiles>,
+    pub files: Arc<Mutex<FakeFiles>>,
     /// How long a password waits for its answer.
     pub auth_delay: Option<Duration>,
 }
@@ -98,12 +98,89 @@ pub struct FakeFiles {
     pub denied: Vec<String>,
     /// Folders whose listing never comes.
     pub hang: Vec<String>,
+    /// Folders in which nothing may be made, renamed or removed.
+    pub read_only: Vec<String>,
+    /// The shell does not say how a command that changes things ended.
+    pub mute: bool,
 }
 
 impl FakeFiles {
     pub fn with(mut self, dir: &str, files: Vec<FakeFile>) -> FakeFiles {
         self.dirs.insert(dir.to_string(), files);
         self
+    }
+
+    /// The folder `path` is in and its name there.
+    fn split(path: &str) -> (String, String) {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        (if parent.is_empty() { "/".to_string() } else { parent.to_string() }, name.to_string())
+    }
+
+    pub fn find(&self, path: &str) -> Option<&FakeFile> {
+        let (parent, name) = Self::split(path);
+        self.dirs.get(&parent)?.iter().find(|f| f.name == name)
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.dirs.contains_key(path) || self.find(path).is_some()
+    }
+
+    /// Why nothing in the folder of `path` may change.
+    fn locked(&self, path: &str) -> Option<&'static str> {
+        let (parent, _) = Self::split(path);
+        self.read_only.contains(&parent).then_some("Permission denied")
+    }
+
+    pub fn add(&mut self, path: &str, is_dir: bool) -> Result<(), &'static str> {
+        if let Some(why) = self.locked(path) {
+            return Err(why);
+        }
+        if self.exists(path) {
+            return Err("File exists");
+        }
+        let (parent, name) = Self::split(path);
+        let Some(list) = self.dirs.get_mut(&parent) else { return Err("No such file or directory") };
+        list.push(if is_dir { FakeFile::dir(&name, 0) } else { FakeFile::file(&name, 0, 0) });
+        if is_dir {
+            self.dirs.insert(path.to_string(), Vec::new());
+        }
+        Ok(())
+    }
+
+    /// Takes the entry at `path` away, with all under it.
+    pub fn remove(&mut self, path: &str) -> Result<(), &'static str> {
+        if let Some(why) = self.locked(path) {
+            return Err(why);
+        }
+        if !self.exists(path) {
+            return Err("No such file or directory");
+        }
+        let (parent, name) = Self::split(path);
+        if let Some(list) = self.dirs.get_mut(&parent) {
+            list.retain(|f| f.name != name);
+        }
+        let under = format!("{path}/");
+        self.dirs.retain(|dir, _| dir != path && !dir.starts_with(&under));
+        Ok(())
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), &'static str> {
+        if let Some(why) = self.locked(from).or_else(|| self.locked(to)) {
+            return Err(why);
+        }
+        let Some(mut entry) = self.find(from).cloned() else { return Err("No such file or directory") };
+        let (from_parent, from_name) = Self::split(from);
+        let (to_parent, to_name) = Self::split(to);
+        self.dirs.get_mut(&from_parent).expect("found above").retain(|f| f.name != from_name);
+        entry.name = to_name;
+        self.dirs.get_mut(&to_parent).ok_or("No such file or directory")?.push(entry);
+        let under = format!("{from}/");
+        let moved: Vec<String> = self.dirs.keys().filter(|d| *d == from || d.starts_with(&under)).cloned().collect();
+        for dir in moved {
+            let list = self.dirs.remove(&dir).expect("listed above");
+            self.dirs.insert(format!("{to}{}", &dir[from.len()..]), list);
+        }
+        Ok(())
     }
 }
 
@@ -120,7 +197,7 @@ impl Default for ServerOptions {
             pty_delay: None,
             exec: Exec::Bash,
             sftp: false,
-            files: Arc::new(FakeFiles::default()),
+            files: Arc::default(),
             auth_delay: None,
         }
     }
@@ -602,7 +679,79 @@ fn answer(options: &ServerOptions, command: &str) -> Option<(String, String, u32
     }
 }
 
-fn bash(files: &FakeFiles, command: &str) -> Option<(String, String, u32)> {
+/// The quoted words of `text`, as a shell reads `'a' 'b'\''c'`.
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut started) = (false, false);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => (quoted, started) = (!quoted, true),
+            '\\' if !quoted => {
+                word.extend(chars.next());
+                started = true;
+            }
+            ' ' if !quoted => {
+                if std::mem::take(&mut started) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+/// The commands that change the folders: what each says and its status.
+fn change(files: &mut FakeFiles, command: &str) -> (String, u32) {
+    let said = |name: &str, path: &str, result: Result<(), &str>| match result {
+        Ok(()) => (String::new(), 0),
+        Err(why) => (format!("{name}: cannot change '{path}': {why}\n"), 1),
+    };
+    if let Some(rest) = command.strip_prefix("test -e ") {
+        let path = &words(rest)[0];
+        return (String::new(), if files.exists(path) { 0 } else { 1 });
+    }
+    if let Some(rest) = command.strip_prefix("set -C; : > ") {
+        let path = &words(rest)[0];
+        return said("bash", path, files.add(path, false));
+    }
+    if let Some(rest) = command.strip_prefix("mkdir -- ") {
+        let path = &words(rest)[0];
+        return said("mkdir", path, files.add(path, true));
+    }
+    if let Some(rest) = command.strip_prefix("mv -- ") {
+        let paths = words(rest);
+        return said("mv", &paths[0], files.rename(&paths[0], &paths[1]));
+    }
+    for (prefix, folders) in [("rm -rf -- ", true), ("rm -f -- ", false)] {
+        if let Some(rest) = command.strip_prefix(prefix) {
+            let path = &words(rest)[0];
+            if !folders && files.dirs.contains_key(path) {
+                return said("rm", path, Err("Is a directory"));
+            }
+            return said("rm", path, files.remove(path));
+        }
+    }
+    (format!("bash: {command}: command not found\n"), 127)
+}
+
+fn bash(files: &Mutex<FakeFiles>, command: &str) -> Option<(String, String, u32)> {
+    if let Some(inner) = command.strip_prefix("{ ").and_then(|c| c.strip_suffix("; } 2>&1; echo \"__NEXUS_RC__$?\"")) {
+        let mut files = files.lock().unwrap();
+        let (out, status) = change(&mut files, inner);
+        let end = if files.mute { String::new() } else { format!("__NEXUS_RC__{status}\n") };
+        // The status of the channel says nothing, as through tmsh.
+        return Some((format!("{out}{end}"), String::new(), 0));
+    }
+    let files = files.lock().unwrap();
     if let Some(text) = command.strip_prefix("echo ") {
         return Some((format!("{text}\n"), String::new(), 0));
     }
@@ -635,10 +784,28 @@ fn bash(files: &FakeFiles, command: &str) -> Option<(String, String, u32)> {
     Some((out, String::new(), 0))
 }
 
+fn ok(id: u32) -> russh_sftp::protocol::Status {
+    russh_sftp::protocol::Status {
+        id,
+        status_code: russh_sftp::protocol::StatusCode::Ok,
+        error_message: "Ok".to_string(),
+        language_tag: "en-US".to_string(),
+    }
+}
+
+fn sftp_error(why: &str) -> russh_sftp::protocol::StatusCode {
+    use russh_sftp::protocol::StatusCode;
+    match why {
+        "Permission denied" => StatusCode::PermissionDenied,
+        "No such file or directory" => StatusCode::NoSuchFile,
+        _ => StatusCode::Failure,
+    }
+}
+
 /// SFTP over the same folders: opendir, readdir (a hundred names at a
 /// time, `.` and `..` first), close, realpath.
 struct Sftp {
-    files: Arc<FakeFiles>,
+    files: Arc<Mutex<FakeFiles>>,
     open: std::collections::HashMap<String, (String, usize)>,
     next: usize,
 }
@@ -664,14 +831,18 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn opendir(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Handle, Self::Error> {
         use russh_sftp::protocol::StatusCode;
-        if self.files.hang.contains(&path) {
+        let hangs = self.files.lock().unwrap().hang.contains(&path);
+        if hangs {
             std::future::pending::<()>().await;
         }
-        if self.files.sftp_denied.contains(&path) || self.files.denied.contains(&path) {
-            return Err(StatusCode::PermissionDenied);
-        }
-        if !self.files.dirs.contains_key(&path) {
-            return Err(StatusCode::NoSuchFile);
+        {
+            let files = self.files.lock().unwrap();
+            if files.sftp_denied.contains(&path) || files.denied.contains(&path) {
+                return Err(StatusCode::PermissionDenied);
+            }
+            if !files.dirs.contains_key(&path) {
+                return Err(StatusCode::NoSuchFile);
+            }
         }
         self.next += 1;
         let handle = format!("h{}", self.next);
@@ -682,7 +853,8 @@ impl russh_sftp::server::Handler for Sftp {
     async fn readdir(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Name, Self::Error> {
         use russh_sftp::protocol::{File, Name, StatusCode};
         let Some((path, at)) = self.open.get_mut(&handle) else { return Err(StatusCode::Failure) };
-        let list = &self.files.dirs[path.as_str()];
+        let files_now = self.files.lock().unwrap();
+        let list = files_now.dirs.get(path.as_str()).map(Vec::as_slice).unwrap_or_default();
         if *at > list.len() {
             return Err(StatusCode::Eof);
         }
@@ -706,6 +878,63 @@ impl russh_sftp::server::Handler for Sftp {
             error_message: "Ok".to_string(),
             language_tag: "en-US".to_string(),
         })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        use russh_sftp::protocol::{Attrs, StatusCode};
+        let files = self.files.lock().unwrap();
+        if let Some(f) = files.find(&path) {
+            Ok(Attrs { id, attrs: attrs(f) })
+        } else if files.dirs.contains_key(&path) {
+            Ok(Attrs { id, attrs: attrs(&FakeFile::dir(&path, 0)) })
+        } else {
+            Err(StatusCode::NoSuchFile)
+        }
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        _pflags: russh_sftp::protocol::OpenFlags,
+        _attrs: russh_sftp::protocol::FileAttributes,
+    ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
+        self.files.lock().unwrap().add(&filename, false).map_err(sftp_error)?;
+        self.next += 1;
+        Ok(russh_sftp::protocol::Handle { id, handle: format!("h{}", self.next) })
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: String,
+        _attrs: russh_sftp::protocol::FileAttributes,
+    ) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        self.files.lock().unwrap().add(&path, true).map_err(sftp_error)?;
+        Ok(ok(id))
+    }
+
+    async fn rename(&mut self, id: u32, oldpath: String, newpath: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        self.files.lock().unwrap().rename(&oldpath, &newpath).map_err(sftp_error)?;
+        Ok(ok(id))
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        let mut files = self.files.lock().unwrap();
+        if files.dirs.contains_key(&filename) {
+            return Err(russh_sftp::protocol::StatusCode::Failure);
+        }
+        files.remove(&filename).map_err(sftp_error)?;
+        Ok(ok(id))
+    }
+
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        let mut files = self.files.lock().unwrap();
+        if files.dirs.get(&path).is_some_and(|list| !list.is_empty()) {
+            return Err(russh_sftp::protocol::StatusCode::Failure);
+        }
+        files.remove(&path).map_err(sftp_error)?;
+        Ok(ok(id))
     }
 
     async fn realpath(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Name, Self::Error> {

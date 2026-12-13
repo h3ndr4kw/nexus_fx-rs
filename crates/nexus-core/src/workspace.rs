@@ -13,7 +13,8 @@ use crate::connection::local::spawn_local;
 use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::files::links::LinkCache;
-use crate::files::{FileEntry, FilesError, NodeTarget};
+use crate::files::ops::{already_exists, local_create_dir, local_create_file, local_delete, local_rename, no_longer_exists};
+use crate::files::{FileEntry, FilesError, NodeTarget, RemoteLink, remote_child, remote_parent, validate_new_name};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
 use crate::paths::{AppPaths, FirstRunImport};
 use crate::session_log::{LogFailure, SessionLogger, marker_stamp, session_log_path};
@@ -252,6 +253,36 @@ impl Inner {
         }
     }
 
+    async fn change(&self, target: &NodeTarget, change: Change) -> Result<(), FilesError> {
+        if target.is_local() {
+            return tokio::task::spawn_blocking(move || change.local())
+                .await
+                .unwrap_or_else(|_| Err(FilesError::new("The operation was stopped")));
+        }
+        // The login has its own limit, and a host key question waits for
+        // its answer: neither is counted against the change.
+        let link = self.links.get(target, &self.verifier).await?;
+        let limit = change.limit();
+        let done = async {
+            let (link, there) = match link.exists(&change.looked_at()).await {
+                // The connection had gone and nobody knew. Nothing is
+                // changed yet: once more, on a new one.
+                Err(_) if link.is_closed() => {
+                    drop(link);
+                    let link = self.links.get(target, &self.verifier).await?;
+                    let there = link.exists(&change.looked_at()).await?;
+                    (link, there)
+                }
+                there => (link, there?),
+            };
+            change.remote(&link, there).await
+        };
+        match tokio::time::timeout(limit, done).await {
+            Ok(result) => result,
+            Err(_) => Err(FilesError(format!("The node did not answer within {} s", limit.as_secs()))),
+        }
+    }
+
     /// Forgets the session, closes its connection and emits `Closed` once.
     /// The terminal and the log are finished by `finish`.
     fn detach(&self, id: SessionId) -> Option<Arc<Session>> {
@@ -363,6 +394,67 @@ fn open_sessions(paths: &AppPaths, settings: &Settings, import: &FirstRunImport)
         SessionManager::open_storage_without_seed_write(folder, legacy)
     } else {
         SessionManager::open_storage(folder, legacy)
+    }
+}
+
+/// What a File Explorer operation changes.
+enum Change {
+    NewFile { dir: String, name: String },
+    NewDir { dir: String, name: String },
+    Rename { path: String, name: String },
+    Delete { path: String, is_dir: bool },
+}
+
+/// How long a node may take to remove a folder.
+const DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// And to make or rename something.
+const CHANGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Change {
+    fn local(&self) -> Result<(), FilesError> {
+        match self {
+            Change::NewFile { dir, name } => local_create_file(dir, name),
+            Change::NewDir { dir, name } => local_create_dir(dir, name),
+            Change::Rename { path, name } => local_rename(path, name),
+            Change::Delete { path, .. } => local_delete(path),
+        }
+    }
+
+    fn limit(&self) -> std::time::Duration {
+        match self {
+            Change::Delete { .. } => DELETE_LIMIT,
+            _ => CHANGE_LIMIT,
+        }
+    }
+
+    /// The path on a node that is asked for before anything is changed:
+    /// the one that must be free, or the one that must be there.
+    fn looked_at(&self) -> String {
+        match self {
+            Change::NewFile { dir, name } | Change::NewDir { dir, name } => remote_child(dir, name),
+            Change::Rename { path, name } => remote_child(&remote_parent(path), name),
+            Change::Delete { path, .. } => path.clone(),
+        }
+    }
+
+    async fn remote(&self, link: &RemoteLink, there: bool) -> Result<(), FilesError> {
+        let new = self.looked_at();
+        match self {
+            Change::NewFile { name, .. } if there => Err(already_exists(name)),
+            Change::NewDir { name, .. } if there => Err(already_exists(name)),
+            Change::NewFile { .. } => link.create_file(&new).await,
+            Change::NewDir { .. } => link.create_dir(&new).await,
+            Change::Rename { path, .. } if *path == new => Ok(()),
+            Change::Rename { name, .. } if there => Err(already_exists(name)),
+            Change::Rename { path, .. } => {
+                if !link.exists(path).await? {
+                    return Err(no_longer_exists(path.rsplit('/').next().unwrap_or(path)));
+                }
+                link.rename(path, &new).await
+            }
+            Change::Delete { path, .. } if !there => Err(no_longer_exists(path.rsplit('/').next().unwrap_or(path))),
+            Change::Delete { path, is_dir } => link.delete(path, *is_dir).await,
+        }
     }
 }
 
@@ -731,6 +823,38 @@ impl Workspace {
         let (inner, target, dir) = (self.inner.clone(), target.clone(), dir.to_string());
         let mut task = StopOnDrop(self.inner.runtime.spawn(async move { inner.list_dir(&target, &dir).await }));
         (&mut task.0).await.unwrap_or_else(|_| Err(FilesError::new("The listing was stopped")))
+    }
+
+    /// A new, empty file `name` in `dir`. A name that is taken is refused.
+    pub async fn create_file(&self, target: &NodeTarget, dir: &str, name: &str) -> Result<(), FilesError> {
+        let name = validate_new_name(name).map_err(FilesError::new)?;
+        self.change(target, Change::NewFile { dir: dir.to_string(), name }).await
+    }
+
+    /// A new folder `name` in `dir`.
+    pub async fn create_dir(&self, target: &NodeTarget, dir: &str, name: &str) -> Result<(), FilesError> {
+        let name = validate_new_name(name).map_err(FilesError::new)?;
+        self.change(target, Change::NewDir { dir: dir.to_string(), name }).await
+    }
+
+    /// `path` under another name in its folder.
+    pub async fn rename_entry(&self, target: &NodeTarget, path: &str, new_name: &str) -> Result<(), FilesError> {
+        let name = validate_new_name(new_name).map_err(FilesError::new)?;
+        self.change(target, Change::Rename { path: path.to_string(), name }).await
+    }
+
+    /// Removes `path`, a folder with what it holds. `is_dir` is what the
+    /// listing showed: a link to a folder goes alone.
+    pub async fn delete_entry(&self, target: &NodeTarget, path: &str, is_dir: bool) -> Result<(), FilesError> {
+        self.change(target, Change::Delete { path: path.to_string(), is_dir }).await
+    }
+
+    /// Runs a change on the workspace's runtime. It is not stopped when
+    /// the caller goes away: half a removal is worse than a whole one.
+    async fn change(&self, target: &NodeTarget, change: Change) -> Result<(), FilesError> {
+        let (inner, target) = (self.inner.clone(), target.clone());
+        let task = self.inner.runtime.spawn(async move { inner.change(&target, change).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The operation was stopped")))
     }
 
     /// Lets the node's connection go, so that the next listing connects
