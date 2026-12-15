@@ -1,0 +1,1016 @@
+//! The File Explorer page: its tabs, their panes, and what keys and the
+//! mouse do to them (`file_explorer_view.dart` and the tab code of
+//! `main_screen.dart`, commit eec7d17). The drawing is in `view.rs`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AppContext, Context, FocusHandle, Focusable, KeyDownEvent, Modifiers, MouseDownEvent, Pixels, Point,
+    ScrollHandle, SharedString, Task, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::{
+    FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, normalize_remote_dir, remote_parent,
+};
+use nexus_core::settings::SettingsStore;
+use nexus_core::workspace::Workspace;
+
+use crate::assets::IconName;
+use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, HelpDialog, PromptDialog};
+use crate::explorer::model::{Pane, Prefs, Side, Tab, dual_widths, long_label, share_after_drag, stored_password, top_for, wheel_rows};
+use crate::explorer::picker::NodePicker;
+use crate::shell::root::{Page, Root};
+use crate::widgets::menu::{MenuItem, show_popup_menu};
+
+/// How a status message is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Success,
+    Error,
+}
+
+/// The pane handle being dragged: the left width the drag began with
+/// plus every move since, and where the pointer last was.
+pub struct Drag {
+    pub accumulated: f32,
+    pub last_x: f32,
+}
+
+pub struct ExplorerPage {
+    pub(super) workspace: Workspace,
+    /// The window's key focus, which is the root's: the root hands this
+    /// page the keys it does not take itself.
+    pub(super) focus: FocusHandle,
+    pub(super) tabs: Vec<Tab>,
+    pub(super) active: usize,
+    next_tab: u64,
+    /// Whether the page was shown yet. Nothing is listed before: the
+    /// app starts on another page.
+    started: bool,
+    pub(super) prefs: Prefs,
+    /// Settings writes under way. While there are any, the page's own
+    /// values stand; after them, the stored ones do.
+    pending_saves: usize,
+    save: Option<Task<()>>,
+    pub(super) hovered_tab: Option<u64>,
+    pub(super) strip_width: Rc<Cell<f32>>,
+    /// The width the panes share, known once they were drawn.
+    pub(super) area_width: Rc<Cell<f32>>,
+    pub(super) status: Option<(SharedString, Tone)>,
+    status_timer: Option<Task<()>>,
+    pub(super) drag: Option<Drag>,
+    pub(super) divider_hover: bool,
+}
+
+/// Runs `f` on the root view once the current update is over: the page is
+/// often reached from inside one, and the root cannot be entered twice.
+fn with_root(window: &mut Window, cx: &mut gpui::App, f: impl FnOnce(&mut Root, &mut Window, &mut Context<Root>) + 'static) {
+    window.defer(cx, move |window, cx| {
+        if let Some(Some(root)) = window.root::<Root>() {
+            root.update(cx, |root, cx| f(root, window, cx));
+        }
+    });
+}
+
+impl ExplorerPage {
+    pub fn new(workspace: Workspace, focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prefs = {
+            let settings = workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            Prefs::read(settings.get())
+        };
+        let mut page = ExplorerPage {
+            workspace,
+            focus,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab: 0,
+            started: false,
+            prefs,
+            pending_saves: 0,
+            save: None,
+            hovered_tab: None,
+            strip_width: Rc::new(Cell::new(0.0)),
+            area_width: Rc::new(Cell::new(0.0)),
+            status: None,
+            status_timer: None,
+            drag: None,
+            divider_hover: false,
+        };
+        page.add_tab(NodeTarget::Local, window, cx);
+        page
+    }
+
+    // ---- tabs ----
+
+    pub(super) fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub(super) fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub(super) fn tab_by_id(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    fn new_pane(&mut self, tab: u64, side: Side, target: NodeTarget, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter... [Esc to clear, Enter to open]"));
+        let changes = cx.subscribe_in(&filter_input, window, move |this: &mut Self, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value();
+                this.filter_typed(tab, side, &text, cx);
+            }
+        });
+        let path = target.start_dir(&self.workspace.default_local_dir());
+        Pane {
+            busy: false,
+            focus_name: None,
+            announce: !target.is_local(),
+            target,
+            path,
+            state: PaneState::new(),
+            loading: false,
+            error: None,
+            seq: 0,
+            load: None,
+            top: 0,
+            body_height: Rc::new(Cell::new(0.0)),
+            crumb_scroll: ScrollHandle::new(),
+            last_click: None,
+            filter_input,
+            _filter_changes: changes,
+        }
+    }
+
+    /// A new tab: this computer on the left and `right` on the right, both
+    /// panes shown. It becomes the tab in front.
+    pub fn add_tab(&mut self, right: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_tab;
+        self.next_tab += 1;
+        let active = if right.is_local() { Side::Left } else { Side::Right };
+        let panes = [
+            self.new_pane(id, Side::Left, NodeTarget::Local, window, cx),
+            self.new_pane(id, Side::Right, right.clone(), window, cx),
+        ];
+        self.tabs.push(Tab { id, panes, active, dual: true, share: 0.5, named_for: right });
+        self.active = self.tabs.len() - 1;
+        if self.started {
+            self.load(id, Side::Left, cx);
+            self.load(id, Side::Right, cx);
+        }
+        cx.notify();
+    }
+
+    /// The page came in sight. The first time, its panes are listed.
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
+        let tabs: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        for tab in tabs {
+            self.load(tab, Side::Left, cx);
+            self.load(tab, Side::Right, cx);
+        }
+    }
+
+    pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.tabs.len() && index != self.active {
+            self.active = index;
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+Tab and Ctrl+Shift+Tab: round the tabs; one tab stays.
+    pub fn step_tab(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as i64;
+        if n > 1 {
+            self.active = (self.active as i64 + delta).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    /// Closes a tab. The last one is replaced by a new local tab.
+    pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.add_tab(NodeTarget::Local, window, cx);
+            return;
+        }
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    pub fn close_other_tabs(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.tabs.len() {
+            let keep = self.tabs.remove(index);
+            self.tabs = vec![keep];
+            self.active = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        self.add_tab(NodeTarget::Local, window, cx);
+    }
+
+    pub(super) fn tab_menu(&mut self, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let item = |label: &'static str,
+                    shortcut: Option<&'static str>,
+                    enabled: bool,
+                    danger: bool,
+                    run: fn(&mut Self, usize, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            MenuItem::Action {
+                label: label.into(),
+                icon: None,
+                shortcut,
+                enabled,
+                danger,
+                on_click: Rc::new(move |window, cx| {
+                    let _ = this.update(cx, |this, cx| run(this, index, window, cx));
+                }),
+            }
+        };
+        let items = vec![
+            item("New Tab", Some("Ctrl+T"), true, false, |this, _, window, cx| this.pick_for_new_tab(window, cx)),
+            item("Close Tab", Some("Ctrl+W"), true, false, |this, i, window, cx| this.close_tab(i, window, cx)),
+            item("Close Other Tabs", None, self.tabs.len() > 1, false, |this, i, _, cx| this.close_other_tabs(i, cx)),
+            MenuItem::Divider,
+            item("Close All Tabs", None, true, true, |this, _, window, cx| this.close_all_tabs(window, cx)),
+        ];
+        show_popup_menu(window, cx, at, items);
+    }
+
+    // ---- settings ----
+
+    /// Takes the stored settings when nothing of the page's own is on its
+    /// way to them: another window of the settings, or a write that the
+    /// store refused.
+    pub(super) fn sync_prefs(&mut self) {
+        if self.pending_saves > 0 {
+            return;
+        }
+        let stored = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            Prefs::read(settings.get())
+        };
+        if stored != self.prefs {
+            let resort = stored.sort != self.prefs.sort;
+            self.prefs = stored;
+            if resort {
+                self.resort_all();
+            }
+        }
+    }
+
+    fn resort_all(&mut self) {
+        let (key, descending) = self.prefs.sort;
+        for tab in &mut self.tabs {
+            for pane in &mut tab.panes {
+                pane.state.resort(key, descending);
+            }
+        }
+    }
+
+    /// Shows `prefs` at once and writes them, one write after another.
+    pub fn set_prefs(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
+        if prefs == self.prefs {
+            return;
+        }
+        let resort = prefs.sort != self.prefs.sort;
+        self.prefs = prefs;
+        if resort {
+            self.resort_all();
+        }
+        let store = self.workspace.settings();
+        let before = self.save.take();
+        self.pending_saves += 1;
+        self.save = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            cx.background_executor()
+                .spawn(async move {
+                    // A store that failed to load is read-only; its banner says so.
+                    let _ = SettingsStore::update_blocking(&store, move |s| prefs.write(s));
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending_saves -= 1;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn prefs(&self) -> Prefs {
+        self.prefs
+    }
+
+    /// A click on a column head: a new column starts ascending, the same
+    /// one turns round.
+    pub(super) fn sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        let (now, descending) = self.prefs.sort;
+        let descending = now == key && !descending;
+        self.set_prefs(Prefs { sort: (key, descending), ..self.prefs }, cx);
+        let way = if descending { "descending" } else { "ascending" };
+        self.set_status(format!("Sorted by {}, {way}.", key.label().to_lowercase()), Tone::Info, cx);
+    }
+
+    pub(super) fn zoom(&mut self, larger: bool, cx: &mut Context<Self>) {
+        let density = if larger { self.prefs.density.larger() } else { self.prefs.density.smaller() };
+        self.set_prefs(Prefs { density, ..self.prefs }, cx);
+    }
+
+    // ---- status ----
+
+    /// Shows a message in the status bar; it goes after 4 s (an error
+    /// after 8 s), or when the next one comes.
+    pub(super) fn set_status(&mut self, text: impl Into<SharedString>, tone: Tone, cx: &mut Context<Self>) {
+        self.status = Some((text.into(), tone));
+        let wait = Duration::from_secs(if tone == Tone::Error { 8 } else { 4 });
+        self.status_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    // ---- loading ----
+
+    /// Lists the pane's folder. A listing already on its way is dropped.
+    pub(super) fn load(&mut self, tab: u64, side: Side, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
+        pane.seq += 1;
+        pane.loading = true;
+        pane.error = None;
+        let (seq, target, path) = (pane.seq, pane.target.clone(), pane.path.clone());
+        let announce = pane.announce.then(|| format!("Connecting to {}...", target.label()));
+        pane.load = Some(cx.spawn(async move |this, cx| {
+            let result = workspace.list_dir(&target, &path).await;
+            let _ = this.update(cx, |this, cx| this.loaded(tab, side, seq, result, cx));
+        }));
+        if let Some(text) = announce {
+            self.set_status(text, Tone::Info, cx);
+        }
+        cx.notify();
+    }
+
+    fn loaded(&mut self, tab: u64, side: Side, seq: u64, result: Result<Vec<FileEntry>, FilesError>, cx: &mut Context<Self>) {
+        let (key, descending) = self.prefs.sort;
+        let row = self.prefs.density.row_height();
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
+        if pane.seq != seq {
+            return;
+        }
+        pane.loading = false;
+        pane.load = None;
+        match result {
+            Ok(entries) => {
+                pane.state.set_entries(entries, key, descending);
+                pane.error = None;
+                if let Some((wanted, name)) = pane.focus_name.take()
+                    && wanted == seq
+                {
+                    pane.state.move_to_name(&name);
+                    let rows = (pane.body_height.get() / row).floor() as usize;
+                    pane.top = top_for(pane.top, pane.state.cursor(), rows, pane.state.shown().len());
+                }
+                if std::mem::take(&mut pane.announce) {
+                    let text = format!("Connected to {}", pane.target.label());
+                    self.set_status(text, Tone::Success, cx);
+                }
+            }
+            Err(error) => {
+                // The rows of the folder before are not this folder's: the
+                // keys and the counts must not go on working on them.
+                pane.state.set_entries(Vec::new(), key, descending);
+                let text = error.to_string();
+                pane.error = Some(text.clone().into());
+                self.set_status(format!("Error loading path: {text}"), Tone::Error, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh(&mut self, side: Side, cx: &mut Context<Self>) {
+        let tab = self.tab().id;
+        self.load(tab, side, cx);
+    }
+
+    /// Retry on the error screen: the connection is let go and made anew.
+    pub(super) fn retry(&mut self, side: Side, cx: &mut Context<Self>) {
+        let pane = self.tab_mut().pane_mut(side);
+        pane.announce = !pane.target.is_local();
+        let target = pane.target.clone();
+        self.workspace.forget_remote(&target);
+        self.refresh(side, cx);
+    }
+
+    // ---- navigation ----
+
+    fn close_filter(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.tab_mut().pane_mut(side);
+        pane.state.close_filter();
+        let input = pane.filter_input.clone();
+        let had_focus = input.read(cx).focus_handle(cx).is_focused(window);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        if had_focus {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter on the cursor row: into a folder, or up from `..`. A file
+    /// does nothing yet.
+    pub(super) fn open_cursor(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.tab().pane(side).state.cursor_entry().cloned() else { return };
+        if entry.is_parent() {
+            self.go_parent(side, cx);
+        } else if entry.is_dir {
+            self.close_filter(side, window, cx);
+            self.go_to(side, entry.path, cx);
+        }
+    }
+
+    /// The pane on `path`: the cursor on the first row and nothing marked.
+    /// A folder that cannot be listed still becomes the pane's path, and
+    /// its error is shown.
+    pub(super) fn go_to(&mut self, side: Side, path: String, cx: &mut Context<Self>) {
+        let pane = self.tab_mut().pane_mut(side);
+        pane.path = path;
+        pane.state.reset_for_folder();
+        pane.top = 0;
+        self.refresh(side, cx);
+    }
+
+    /// The parent folder. The filter's text stays.
+    pub(super) fn go_parent(&mut self, side: Side, cx: &mut Context<Self>) {
+        let pane = self.tab().pane(side);
+        let parent = if pane.target.is_local() {
+            local_parent(&pane.path)
+        } else {
+            let parent = remote_parent(&pane.path);
+            (parent != pane.path).then_some(parent)
+        };
+        if let Some(parent) = parent {
+            self.go_to(side, parent, cx);
+        }
+    }
+
+    /// A crumb of the path was clicked.
+    pub(super) fn crumb_clicked(&mut self, side: Side, path: String, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        if self.tab().pane(side).path != path {
+            self.go_to(side, path, cx);
+        }
+    }
+
+    /// The path typed in the dialog.
+    pub fn path_typed(&mut self, tab: u64, side: Side, path: String, cx: &mut Context<Self>) {
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
+        // `/var/log/` is `/var/log`: one Backspace then leaves it.
+        pane.path = if pane.target.is_local() { path } else { normalize_remote_dir(&path) };
+        pane.state.reset_for_folder();
+        pane.top = 0;
+        self.load(tab, side, cx);
+    }
+
+    /// The pane on another node, as new: its start folder, no list, no
+    /// filter. The tab is named after the node, whichever pane took it.
+    pub fn switch_node(&mut self, tab: u64, side: Side, target: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let start = target.start_dir(&self.workspace.default_local_dir());
+        let Some(t) = self.tab_by_id(tab) else { return };
+        t.named_for = target.clone();
+        let pane = t.pane_mut(side);
+        // Every pick is told, this computer too.
+        pane.announce = true;
+        pane.target = target;
+        pane.path = start;
+        pane.state.reset();
+        pane.top = 0;
+        pane.error = None;
+        let input = pane.filter_input.clone();
+        // The filter bar goes; the keys must not stay in its field.
+        if input.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.load(tab, side, cx);
+    }
+
+    /// Other credentials for the pane's node: only the pane takes them;
+    /// the saved session is not written.
+    pub fn use_credentials(&mut self, tab: u64, side: Side, username: &str, password: &str, cx: &mut Context<Self>) {
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
+        let old = pane.target.clone();
+        pane.target = old.with_credentials(username, password);
+        pane.announce = true;
+        self.workspace.forget_remote(&old);
+        self.load(tab, side, cx);
+    }
+
+    // ---- panes ----
+
+    pub(super) fn activate(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.tab().active != side {
+            self.tab_mut().active = side;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_dual(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        tab.dual = !tab.dual;
+        cx.notify();
+    }
+
+    /// Keeps the cursor row of `side` in sight.
+    pub(super) fn show_cursor(&mut self, side: Side) {
+        let row = self.prefs.density.row_height();
+        let pane = self.tab_mut().pane_mut(side);
+        let rows = (pane.body_height.get() / row).floor() as usize;
+        pane.top = top_for(pane.top, pane.state.cursor(), rows, pane.state.shown().len());
+    }
+
+    fn filter_typed(&mut self, tab: u64, side: Side, text: &str, cx: &mut Context<Self>) {
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
+        if pane.state.filter() != text {
+            pane.state.set_filter(text);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open_filter(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.tab_mut().pane_mut(side);
+        pane.state.open_filter();
+        let focus = pane.filter_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn clear_filter_clicked(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_filter(side, window, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// Whether a filter field has the keyboard.
+    pub fn holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.tabs.iter().flat_map(|t| t.panes.iter()).any(|p| p.filter_input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn filter_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.tab().panes.iter().any(|p| p.filter_input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    // ---- the divider ----
+
+    pub(super) fn divider_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        if e.click_count >= 2 {
+            self.tab_mut().share = 0.5;
+            self.drag = None;
+        } else {
+            let (_, _, left) = dual_widths(self.area_width.get(), self.tab().share);
+            self.drag = Some(Drag { accumulated: left, last_x: f32::from(e.position.x) });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn drag_moved(&mut self, x: f32, pressed: bool, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut() else { return };
+        if !pressed {
+            self.drag = None;
+            cx.notify();
+            return;
+        }
+        drag.accumulated += x - drag.last_x;
+        drag.last_x = x;
+        let accumulated = drag.accumulated;
+        let (total, min, _) = dual_widths(self.area_width.get(), 0.5);
+        self.tab_mut().share = share_after_drag(accumulated, total, min);
+        cx.notify();
+    }
+
+    pub(super) fn drag_ended(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    // ---- the mouse on the list ----
+
+    /// A press on row `index`. The second one on the same row within half
+    /// a second opens it, whatever keys are held (as Dart checks first).
+    pub(super) fn row_down(&mut self, side: Side, index: usize, mods: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        window.focus(&self.focus, cx);
+        let now = Instant::now();
+        let pane = self.tab_mut().pane_mut(side);
+        let again = pane.last_click.is_some_and(|(i, at)| i == index && now.duration_since(at) < Duration::from_millis(500));
+        if again {
+            pane.last_click = None;
+            pane.state.focus_index(index);
+            self.open_cursor(side, window, cx);
+            return;
+        }
+        pane.last_click = Some((index, now));
+        if mods.control || mods.platform {
+            pane.state.toggle_select_keeping_cursor(index);
+        } else if mods.shift {
+            pane.state.select_range_to(index);
+        } else {
+            pane.state.focus_index(index);
+        }
+        cx.notify();
+    }
+
+    /// A press on the mark cell of row `index`.
+    pub(super) fn mark_down(&mut self, side: Side, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        window.focus(&self.focus, cx);
+        self.tab_mut().pane_mut(side).state.toggle_select(index);
+        cx.notify();
+    }
+
+    /// A press below the last row.
+    pub(super) fn blank_down(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        window.focus(&self.focus, cx);
+        let pane = self.tab_mut().pane_mut(side);
+        pane.last_click = None;
+        pane.state.clear_selection();
+        cx.notify();
+    }
+
+    /// The wheel moves the cursor (`dy` as Flutter gives it: down is
+    /// positive).
+    pub(super) fn wheel(&mut self, side: Side, dy: f32, shift: bool, cx: &mut Context<Self>) {
+        let rows = wheel_rows(dy);
+        if rows == 0 {
+            return;
+        }
+        let state = &mut self.tab_mut().pane_mut(side).state;
+        if shift {
+            state.move_cursor_extending(rows);
+        } else {
+            state.move_cursor(rows);
+        }
+        self.show_cursor(side);
+        cx.notify();
+    }
+
+    fn menu_item(
+        &self,
+        cx: &mut Context<Self>,
+        label: impl Into<SharedString>,
+        icon: Option<IconName>,
+        shortcut: Option<&'static str>,
+        enabled: bool,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> MenuItem {
+        let this = cx.entity().downgrade();
+        MenuItem::Action {
+            label: label.into(),
+            icon: icon.map(|i| i.file_path()),
+            shortcut,
+            enabled,
+            danger: false,
+            on_click: Rc::new(move |window, cx| {
+                let _ = this.update(cx, |this, cx| run(this, window, cx));
+            }),
+        }
+    }
+
+    /// The right button on row `index`: the row becomes the cursor row
+    /// unless it is marked, and its menu opens.
+    pub(super) fn row_menu(&mut self, side: Side, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        let pane = self.tab_mut().pane_mut(side);
+        let Some(entry) = pane.state.shown().get(index).cloned() else { return };
+        let marked = pane.state.is_selected(&entry);
+        if !marked {
+            pane.state.focus_index(index);
+        }
+        let mut items = Vec::new();
+        if entry.is_dir {
+            items.push(self.menu_item(cx, "Open", Some(IconName::Folder), Some("Enter"), true, move |this, window, cx| {
+                this.tab_mut().pane_mut(side).state.focus_index(index);
+                this.open_cursor(side, window, cx);
+            }));
+        }
+        if !entry.is_parent() {
+            let targets = self.targets(side);
+            let suffix = if targets.len() > 1 { format!(" ({} items)", targets.len()) } else { String::new() };
+            let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
+            items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
+                this.copy_paths(paths.clone(), cx)
+            }));
+            let one = targets.len() == 1;
+            items.push(self.menu_item(cx, "Rename", Some(IconName::EditOutlined), Some("R"), one, move |this, window, cx| {
+                this.ask_rename(side, window, cx)
+            }));
+            let label = if marked { "Unmark" } else { "Mark" };
+            items.push(self.menu_item(cx, label, Some(IconName::Check), Some("Space"), true, move |this, _, cx| {
+                this.tab_mut().pane_mut(side).state.toggle_select(index);
+                cx.notify();
+            }));
+            let mut delete = self.menu_item(cx, format!("Delete{suffix}"), Some(IconName::DeleteOutline), Some("Del"), true, move |this, window, cx| {
+                this.ask_delete(side, window, cx)
+            });
+            if let MenuItem::Action { danger, .. } = &mut delete {
+                *danger = true;
+            }
+            items.push(delete);
+        }
+        if !items.is_empty() {
+            items.push(MenuItem::Divider);
+        }
+        items.extend(self.new_items(side, cx));
+        items.push(self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)));
+        cx.notify();
+        show_popup_menu(window, cx, at, items);
+    }
+
+    /// The right button below the rows.
+    pub(super) fn blank_menu(&mut self, side: Side, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.blank_down(side, window, cx);
+        let any = self.tab().pane(side).state.has_selectable();
+        let dual = self.tab().dual;
+        let dir = self.tab().pane(side).path.clone();
+        let mut items = Vec::from(self.new_items(side, cx));
+        items.extend([
+            self.menu_item(cx, "Copy Path", Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
+                this.copy_paths(vec![dir.clone()], cx)
+            }),
+            MenuItem::Divider,
+            self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)),
+            self.menu_item(cx, "Select All", None, Some("Ctrl+A"), any, move |this, _, cx| {
+                this.tab_mut().pane_mut(side).state.toggle_select_all();
+                cx.notify();
+            }),
+            self.menu_item(cx, "Filter", Some(IconName::Search), Some("/"), any, move |this, window, cx| {
+                this.open_filter(side, window, cx)
+            }),
+            MenuItem::Divider,
+            self.menu_item(cx, "Go to Path...", Some(IconName::EditOutlined), None, true, move |this, window, cx| {
+                this.ask_path(side, window, cx)
+            }),
+            self.menu_item(cx, "Parent Folder", Some(IconName::ArrowUpward), Some("Backspace"), true, move |this, _, cx| {
+                this.go_parent(side, cx)
+            }),
+            MenuItem::Divider,
+            self.menu_item(cx, "Switch Node...", Some(IconName::StorageRounded), Some("F2"), true, move |this, window, cx| {
+                this.pick_for_pane(side, window, cx)
+            }),
+            self.menu_item(
+                cx,
+                if dual { "Single Pane" } else { "Dual Pane" },
+                Some(if dual { IconName::ViewAgenda } else { IconName::ViewColumn }),
+                Some("Ctrl+D"),
+                true,
+                |this, _, cx| this.toggle_dual(cx),
+            ),
+        ]);
+        show_popup_menu(window, cx, at, items);
+    }
+
+    /// `New File` and `New Folder`, in both menus.
+    fn new_items(&self, side: Side, cx: &mut Context<Self>) -> [MenuItem; 2] {
+        [
+            self.menu_item(cx, "New File", Some(IconName::InsertDriveFileOutlined), Some("N"), true, move |this, window, cx| {
+                this.ask_new(side, false, window, cx)
+            }),
+            self.menu_item(cx, "New Folder", Some(IconName::CreateNewFolderOutlined), Some("Shift+N"), true, move |this, window, cx| {
+                this.ask_new(side, true, window, cx)
+            }),
+        ]
+    }
+
+    // ---- dialogs ----
+
+    /// The node picker for a new tab: the choice becomes the right pane.
+    pub fn pick_for_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            NodePicker::open(window, cx, workspace, NodeTarget::Local, move |target, window, cx| {
+                let _ = this.update(cx, |this, cx| this.add_tab(target, window, cx));
+            });
+        });
+    }
+
+    /// The node picker for a pane of the tab in front.
+    pub fn pick_for_pane(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        let workspace = self.workspace.clone();
+        let tab = self.tab().id;
+        let current = self.tab().pane(side).target.clone();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            NodePicker::open(window, cx, workspace, current, move |target, window, cx| {
+                let _ = this.update(cx, |this, cx| this.switch_node(tab, side, target, window, cx));
+            });
+        });
+    }
+
+    pub(super) fn ask_path(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        let tab = self.tab().id;
+        let pane = self.tab().pane(side);
+        let (path, local) = (pane.path.clone(), pane.target.is_local());
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            PromptDialog::open_path(window, cx, path, local, move |path, _, cx| {
+                let _ = this.update(cx, |this, cx| this.path_typed(tab, side, path, cx));
+            });
+        });
+    }
+
+    pub(super) fn ask_credentials(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab().id;
+        let target = self.tab().pane(side).target.clone();
+        let Some(endpoint) = target.endpoint() else { return };
+        let username = endpoint.username.clone();
+        let password = stored_password(&target);
+        let title = format!("Credentials for {}", target.label());
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            CredentialsDialog::open(window, cx, title, "Connect", username, password, move |username, password, _, cx| {
+                let _ = this.update(cx, |this, cx| this.use_credentials(tab, side, &username, &password, cx));
+            });
+        });
+    }
+
+    pub(super) fn show_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.entity();
+        window.defer(cx, move |window, cx| AppearanceDialog::open(window, cx, page));
+    }
+
+    pub(super) fn show_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.defer(cx, HelpDialog::open);
+    }
+
+    // ---- keys ----
+
+    /// A key the root did not take. True when the page did.
+    pub fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        let ctrl = m.control || m.platform;
+        let side = self.tab().active;
+
+        if self.filter_focused(window, cx) {
+            // In the filter field: these four are the list's, the rest is
+            // the field's.
+            if ctrl || m.alt {
+                return false;
+            }
+            match key {
+                "escape" => {
+                    if !e.is_held {
+                        self.close_filter(side, window, cx);
+                    }
+                }
+                "enter" => self.open_cursor(side, window, cx),
+                "up" | "down" => {
+                    self.tab_mut().pane_mut(side).state.move_cursor(if key == "down" { 1 } else { -1 });
+                    self.show_cursor(side);
+                    cx.notify();
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if m.alt {
+            return false;
+        }
+        if ctrl {
+            match (key, m.shift) {
+                ("t", false) => self.pick_for_new_tab(window, cx),
+                ("w", false) => self.close_tab(self.active, window, cx),
+                ("tab", shift) => self.step_tab(if shift { -1 } else { 1 }, cx),
+                ("h", false) => self.activate(Side::Left, cx),
+                ("l", false) => self.activate(Side::Right, cx),
+                ("space", false) => self.pick_for_pane(side, window, cx),
+                ("d", false) => self.toggle_dual(cx),
+                ("=" | "+" | "add", _) => self.zoom(true, cx),
+                ("-" | "subtract", _) => self.zoom(false, cx),
+                ("s", true) => self.show_appearance(window, cx),
+                ("a", false) => {
+                    self.tab_mut().pane_mut(side).state.toggle_select_all();
+                    cx.notify();
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if key == "escape" && self.tab().pane(side).state.filtering() {
+            if !e.is_held {
+                self.close_filter(side, window, cx);
+            }
+            return true;
+        }
+        let step = |this: &mut Self, delta: i64, cx: &mut Context<Self>| {
+            let state = &mut this.tab_mut().pane_mut(side).state;
+            if m.shift {
+                state.move_cursor_extending(delta);
+            } else {
+                state.move_cursor(delta);
+            }
+            this.show_cursor(side);
+            cx.notify();
+        };
+        let all = self.tab().pane(side).state.shown().len() as i64;
+        match key {
+            "tab" => {
+                if !e.is_held {
+                    self.activate(side.other(), cx);
+                }
+            }
+            "delete" | "d" if !m.shift => {
+                if !e.is_held {
+                    self.ask_delete(side, window, cx);
+                }
+            }
+            "r" if !m.shift => {
+                if !e.is_held {
+                    self.ask_rename(side, window, cx);
+                }
+            }
+            "n" => {
+                if !e.is_held {
+                    self.ask_new(side, m.shift, window, cx);
+                }
+            }
+            "f2" => self.pick_for_pane(side, window, cx),
+            "f1" | "?" => self.show_help(window, cx),
+            "/" if m.shift => self.show_help(window, cx),
+            "/" => self.open_filter(side, window, cx),
+            "space" => {
+                if !e.is_held {
+                    let state = &mut self.tab_mut().pane_mut(side).state;
+                    if let Some(cursor) = state.cursor() {
+                        state.toggle_select(cursor);
+                        cx.notify();
+                    }
+                }
+            }
+            "up" | "k" => step(self, -1, cx),
+            "down" | "j" => step(self, 1, cx),
+            "pageup" => step(self, -10, cx),
+            "pagedown" => step(self, 10, cx),
+            "home" => step(self, -all, cx),
+            "end" => step(self, all, cx),
+            "enter" | "right" | "l" => self.open_cursor(side, window, cx),
+            "backspace" | "left" | "h" => self.go_parent(side, cx),
+            "escape" | "q" => {
+                let state = &mut self.tab_mut().pane_mut(side).state;
+                if state.has_cursor_or_selection() {
+                    state.clear_selection();
+                    cx.notify();
+                } else if key == "q" {
+                    if self.tabs.len() > 1 {
+                        self.close_tab(self.active, window, cx);
+                    } else {
+                        with_root(window, cx, |root, _, cx| root.select_page(Page::Nexus, cx));
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_text(&self) -> Option<String> {
+        self.status.as_ref().map(|(text, _)| text.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn names(&self, side: Side) -> Vec<String> {
+        self.tab().pane(side).state.shown().iter().map(|e| e.name.clone()).collect()
+    }
+}
+
+/// The node a pane shows while it loads and in the idle status bar.
+pub(super) fn loading_text(pane: &Pane) -> String {
+    format!("Connecting to {}...", long_label(&pane.target))
+}

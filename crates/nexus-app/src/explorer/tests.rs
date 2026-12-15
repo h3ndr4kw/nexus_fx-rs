@@ -1,0 +1,799 @@
+//! The File Explorer page in a test window, on folders of a temp home.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use nexus_core::files::{Density, NodeTarget, SortKey, TYPED_PATH_WINDOWS};
+
+use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDialog, HelpDialog, PromptDialog};
+use crate::explorer::model::{Body, Prefs, Side, stored_password};
+use crate::explorer::page::ExplorerPage;
+use crate::explorer::picker::NodePicker;
+use crate::shell::root::test_support::{modal_count, root_window_with, top_modal};
+use crate::shell::root::{Page, Root};
+
+/// `home/work`: a folder, two files.
+fn work(home: &Path) {
+    let work = home.join("work");
+    std::fs::create_dir_all(work.join("alpha")).unwrap();
+    std::fs::write(work.join("beta.txt"), b"12345").unwrap();
+    std::fs::write(work.join("gamma.log"), vec![0u8; 3000]).unwrap();
+}
+
+fn wait(cx: &mut VisualTestContext, page: &Entity<ExplorerPage>, what: &str, f: impl Fn(&ExplorerPage) -> bool) {
+    for _ in 0..1200 {
+        cx.run_until_parked();
+        if page.read_with(cx, |p, _| f(p)) {
+            cx.run_until_parked();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn loaded(page: &ExplorerPage) -> bool {
+    page.tab().panes.iter().all(|p| !p.loading)
+}
+
+/// The page shown, with both panes of its first tab listed.
+fn open(
+    cx: &mut TestAppContext,
+    prepare: impl FnOnce(&Path),
+) -> (Entity<Root>, Entity<ExplorerPage>, PathBuf, &mut VisualTestContext) {
+    let mut home = PathBuf::new();
+    let (root, cx) = root_window_with(cx, |paths| {
+        home = paths.home().to_path_buf();
+        std::fs::create_dir_all(&home).unwrap();
+        prepare(&home);
+    });
+    // Folders are listed on the workspace's own threads.
+    cx.executor().allow_parking();
+    root.update(cx, |r, cx| r.select_page(Page::FileExplorer, cx));
+    let page = root.read_with(cx, |r, _| r.file_explorer_page().clone());
+    wait(cx, &page, "the first listing", loaded);
+    (root, page, home, cx)
+}
+
+/// The left pane on `home/work`.
+fn in_work(page: &Entity<ExplorerPage>, home: &Path, cx: &mut VisualTestContext) {
+    let dir = home.join("work").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, dir, cx));
+    wait(cx, page, "work", loaded);
+}
+
+fn cursor(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> Option<usize> {
+    page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.cursor())
+}
+
+fn names(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |p, _| p.names(Side::Left))
+}
+
+fn path(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> String {
+    page.read_with(cx, |p, _| p.tab().pane(Side::Left).path.clone())
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn")).center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_page_starts_with_one_local_tab_of_two_panes(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let home = home.to_string_lossy().into_owned();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tabs.len(), 1);
+        let tab = p.tab();
+        assert!(tab.dual);
+        assert_eq!(tab.active, Side::Left);
+        assert!(tab.named_for.is_local());
+        assert_eq!((tab.pane(Side::Left).path.as_str(), tab.pane(Side::Right).path.as_str()), (home.as_str(), home.as_str()));
+        assert_eq!(tab.pane(Side::Left).body(), Body::List);
+        assert!(p.names(Side::Left).contains(&"work".to_string()));
+    });
+    let (left, divider, right, area) = (
+        cx.debug_bounds("fe-pane-left").unwrap(),
+        cx.debug_bounds("fe-divider").unwrap(),
+        cx.debug_bounds("fe-pane-right").unwrap(),
+        cx.debug_bounds("fe-panes").unwrap(),
+    );
+    assert_eq!(divider.size.width, px(5.0));
+    assert_eq!(left.size.width, right.size.width);
+    assert_eq!(left.size.width + divider.size.width + right.size.width, area.size.width);
+    // One tab: no Close All; the strip is 38 high.
+    assert!(cx.debug_bounds("fe-close-all").is_none());
+    assert_eq!(cx.debug_bounds("fe-new-tab").unwrap().size, gpui::size(px(34.0), px(38.0)));
+    assert_eq!(cx.debug_bounds("fe-status-text").map(|b| b.size.height > px(0.0)), Some(true));
+}
+
+#[gpui::test]
+fn keys_move_the_cursor_and_go_in_and_out_of_folders(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt", "gamma.log"]);
+    assert_eq!(cursor(&page, cx), Some(0));
+    cx.simulate_keystrokes("j");
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&page, cx), Some(2));
+    cx.simulate_keystrokes("k");
+    assert_eq!(cursor(&page, cx), Some(1));
+    cx.simulate_keystrokes("end");
+    assert_eq!(cursor(&page, cx), Some(3));
+    cx.simulate_keystrokes("home");
+    assert_eq!(cursor(&page, cx), Some(0));
+    // A file does nothing yet.
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(path(&page, cx), home.join("work").to_string_lossy());
+    // Into the folder, and back with Backspace: the cursor is on the
+    // first row, not on the folder left.
+    cx.simulate_keystrokes("home j enter");
+    wait(cx, &page, "alpha", loaded);
+    assert_eq!(path(&page, cx), home.join("work").join("alpha").to_string_lossy());
+    assert_eq!(names(&page, cx), [".."]);
+    cx.simulate_keystrokes("backspace");
+    wait(cx, &page, "work again", loaded);
+    assert_eq!(path(&page, cx), home.join("work").to_string_lossy());
+    assert_eq!(cursor(&page, cx), Some(0));
+    // Enter on `..` goes up too.
+    cx.simulate_keystrokes("enter");
+    wait(cx, &page, "home", loaded);
+    assert_eq!(path(&page, cx), home.to_string_lossy());
+}
+
+#[gpui::test]
+fn keys_choose_the_pane_and_the_number_of_panes(cx: &mut TestAppContext) {
+    let (_root, page, _home, cx) = open(cx, work);
+    let active = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().active);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(active(cx), Side::Right);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(active(cx), Side::Left);
+    cx.simulate_keystrokes("ctrl-l");
+    assert_eq!(active(cx), Side::Right);
+    cx.simulate_keystrokes("ctrl-h");
+    assert_eq!(active(cx), Side::Left);
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-pane-right").is_none());
+    assert!(cx.debug_bounds("fe-divider").is_none());
+    assert_eq!(cx.debug_bounds("fe-pane-left").unwrap().size.width, cx.debug_bounds("fe-panes").unwrap().size.width);
+    click(cx, "fe-toggle-dual");
+    assert!(cx.debug_bounds("fe-pane-right").is_some());
+    // A click in a pane makes it the active one.
+    click(cx, "fe-pane-right");
+    assert_eq!(active(cx), Side::Right);
+}
+
+#[gpui::test]
+fn keys_mark_rows_and_escape_lets_go(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let marked = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count());
+    cx.simulate_keystrokes("j space");
+    assert_eq!((marked(cx), cursor(&page, cx)), (1, Some(1)));
+    cx.simulate_keystrokes("space");
+    assert_eq!(marked(cx), 0);
+    cx.simulate_keystrokes("shift-down shift-down");
+    assert_eq!((marked(cx), cursor(&page, cx)), (3, Some(3)));
+    cx.simulate_keystrokes("escape");
+    assert_eq!((marked(cx), cursor(&page, cx)), (0, None));
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(marked(cx), 3);
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(marked(cx), 0);
+    // `..` cannot be marked.
+    cx.simulate_keystrokes("home space");
+    assert_eq!(marked(cx), 0);
+}
+
+#[gpui::test]
+fn the_filter_narrows_the_list_and_escape_closes_it(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    assert!(cx.debug_bounds("fe-filter-left").is_none());
+    cx.simulate_keystrokes("/");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-filter-left").is_some());
+    assert!(page.update_in(cx, |p, window, cx| p.holds_focus(window, cx)));
+    cx.simulate_input("A.");
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["beta.txt", "gamma.log"]);
+    // In the field, the arrows and Enter are the list's.
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&page, cx), Some(1));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-filter-left").is_none());
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt", "gamma.log"]);
+    assert!(!page.update_in(cx, |p, window, cx| p.holds_focus(window, cx)));
+    // Keys are the list's again.
+    cx.simulate_keystrokes("home j");
+    assert_eq!(cursor(&page, cx), Some(1));
+}
+
+#[gpui::test]
+fn entering_a_folder_from_the_filter_closes_it(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("/");
+    cx.run_until_parked();
+    cx.simulate_input("alp");
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["alpha"]);
+    cx.simulate_keystrokes("enter");
+    wait(cx, &page, "alpha", loaded);
+    assert_eq!(path(&page, cx), home.join("work").join("alpha").to_string_lossy());
+    page.read_with(cx, |p, cx| {
+        let pane = p.tab().pane(Side::Left);
+        assert!(!pane.state.filtering());
+        assert_eq!(pane.filter_input.read(cx).value().as_ref(), "");
+    });
+}
+
+#[gpui::test]
+fn a_column_head_sorts_every_pane_and_the_choice_is_saved(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    click(cx, "fe-sort-left-size");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().sort), (SortKey::Size, false));
+    assert_eq!(page.read_with(cx, |p, _| p.status_text()), Some("Sorted by size, ascending.".to_string()));
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt", "gamma.log"]);
+    click(cx, "fe-sort-left-size");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().sort), (SortKey::Size, true));
+    assert_eq!(names(&page, cx), ["..", "alpha", "gamma.log", "beta.txt"]);
+    // The other column starts ascending.
+    click(cx, "fe-sort-left-name");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().sort), (SortKey::Name, false));
+    let stored = |cx: &mut VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let settings = r.workspace().settings();
+            let settings = settings.lock().unwrap();
+            Prefs::read(settings.get()).sort
+        })
+    };
+    click(cx, "fe-sort-left-modified");
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if stored(cx) == (SortKey::Modified, false) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the sort was not saved: {:?}", stored(cx));
+}
+
+#[gpui::test]
+fn a_folder_that_cannot_be_listed_shows_its_error_and_retry(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let missing = home.join("nope");
+    page.update(cx, |p, cx| p.go_to(Side::Left, missing.to_string_lossy().into_owned(), cx));
+    wait(cx, &page, "the error", loaded);
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!(pane.body(), Body::Error);
+        // The path is the one asked for.
+        assert_eq!(pane.path, missing.to_string_lossy());
+        assert!(p.status_text().unwrap().starts_with("Error loading path: Cannot open "), "{:?}", p.status_text());
+    });
+    assert!(cx.debug_bounds("fe-error-left").is_some());
+    assert!(cx.debug_bounds("fe-list-left").is_none());
+    // This computer has no credentials to edit.
+    assert!(cx.debug_bounds("fe-credentials-left").is_none());
+    std::fs::create_dir_all(&missing).unwrap();
+    click(cx, "fe-retry-left");
+    wait(cx, &page, "the retry", loaded);
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).body()), Body::List);
+    assert!(cx.debug_bounds("fe-list-left").is_some());
+}
+
+#[gpui::test]
+fn the_mouse_picks_marks_and_opens_rows(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let marked = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count());
+    let row2 = cx.debug_bounds("fe-row-left-2").unwrap().center();
+    let row3 = cx.debug_bounds("fe-row-left-3").unwrap().center();
+    cx.simulate_mouse_down(row2, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!((cursor(&page, cx), marked(cx)), (Some(2), 0));
+    // Ctrl+click marks the clicked row with the cursor row.
+    cx.simulate_mouse_down(row3, MouseButton::Left, Modifiers::control());
+    cx.run_until_parked();
+    assert_eq!(marked(cx), 2);
+    // The mark cell toggles its row alone.
+    let mark = cx.debug_bounds("fe-mark-left-3").unwrap().center();
+    cx.simulate_mouse_down(mark, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(marked(cx), 1);
+    // Below the last row: nothing marked, no cursor.
+    let list = cx.debug_bounds("fe-list-left").unwrap();
+    cx.simulate_mouse_down(point(list.center().x, list.bottom() - px(4.0)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!((cursor(&page, cx), marked(cx)), (None, 0));
+    // Two presses on a folder open it.
+    let row1 = cx.debug_bounds("fe-row-left-1").unwrap().center();
+    cx.simulate_mouse_down(row1, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(row1, MouseButton::Left, Modifiers::default());
+    wait(cx, &page, "alpha", loaded);
+    assert_eq!(path(&page, cx), home.join("work").join("alpha").to_string_lossy());
+}
+
+#[gpui::test]
+fn the_wheel_moves_the_cursor(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    page.update(cx, |p, cx| p.wheel(Side::Left, 100.0, false, cx));
+    assert_eq!(cursor(&page, cx), Some(2));
+    page.update(cx, |p, cx| p.wheel(Side::Left, -20.0, false, cx));
+    assert_eq!(cursor(&page, cx), Some(1));
+    page.update(cx, |p, cx| p.wheel(Side::Left, 20.0, true, cx));
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count()), 2);
+}
+
+#[gpui::test]
+fn only_the_rows_in_sight_are_drawn(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, |home| {
+        let many = home.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        for i in 0..400 {
+            std::fs::write(many.join(format!("f{i:03}.txt")), b"").unwrap();
+        }
+    });
+    let dir = home.join("many").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, dir, cx));
+    wait(cx, &page, "many", loaded);
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx).len(), 401);
+    assert!(cx.debug_bounds("fe-row-left-0").is_some());
+    assert!(cx.debug_bounds("fe-row-left-399").is_none());
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-row-left-0").is_none());
+    let last = cx.debug_bounds("fe-row-left-400").expect("the cursor row is drawn");
+    let list = cx.debug_bounds("fe-list-left").unwrap();
+    assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("fe-row-left-0").unwrap().top(), list.top());
+}
+
+#[gpui::test]
+fn tabs_are_opened_stepped_through_and_closed(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    cx.simulate_keystrokes("ctrl-t");
+    cx.run_until_parked();
+    assert!(top_modal::<NodePicker>(&root, cx).is_some());
+    // Escape: no new tab.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!((modal_count(&root, cx), page.read_with(cx, |p, _| p.tabs.len())), (0, 1));
+    click(cx, "fe-new-tab");
+    assert!(top_modal::<NodePicker>(&root, cx).is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+    page.read_with(cx, |p, _| assert_eq!((p.tabs.len(), p.active), (2, 1)));
+    assert!(cx.debug_bounds("fe-close-all").is_some());
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.active), 0);
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.active), 1);
+    click(cx, "fe-tab-0");
+    assert_eq!(page.read_with(cx, |p, _| p.active), 0);
+    let first = page.read_with(cx, |p, _| p.tabs[0].id);
+    cx.simulate_keystrokes("ctrl-w");
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tabs.len(), 1);
+        assert_ne!(p.tabs[0].id, first);
+    });
+    // The last tab closed is replaced by a new local one.
+    let last = page.read_with(cx, |p, _| p.tabs[0].id);
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tabs.len(), 1);
+        assert_ne!(p.tabs[0].id, last);
+        assert!(p.tabs[0].named_for.is_local());
+    });
+}
+
+#[gpui::test]
+fn q_leaves_the_tab_or_the_page_once_nothing_is_picked(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    // The cursor goes first.
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(cursor(&page, cx), None);
+    assert_eq!(root.read_with(cx, |r, _| r.shown_page()), Page::FileExplorer);
+    page.update_in(cx, |p, window, cx| p.add_tab(NodeTarget::Local, window, cx));
+    wait(cx, &page, "the second tab", loaded);
+    cx.simulate_keystrokes("escape q");
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.tabs.len()), 1);
+    assert_eq!(root.read_with(cx, |r, _| r.shown_page()), Page::FileExplorer);
+    cx.simulate_keystrokes("escape q");
+    cx.run_until_parked();
+    assert_eq!(root.read_with(cx, |r, _| r.shown_page()), Page::Nexus);
+    // On another page the keys are not the explorer's.
+    cx.simulate_keystrokes("ctrl-d");
+    assert!(page.read_with(cx, |p, _| p.tab().dual));
+}
+
+#[gpui::test]
+fn the_dialogs_open_and_a_dialog_keeps_the_keys(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("f1");
+    cx.run_until_parked();
+    assert!(top_modal::<HelpDialog>(&root, cx).is_some());
+    // The list does not move under a dialog.
+    cx.simulate_keystrokes("j");
+    assert_eq!(cursor(&page, cx), Some(0));
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+    click(cx, "fe-help");
+    assert!(top_modal::<HelpDialog>(&root, cx).is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.run_until_parked();
+    assert!(top_modal::<AppearanceDialog>(&root, cx).is_some());
+    click(cx, "fe-density-large");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Large);
+    assert_eq!(cx.debug_bounds("fe-row-left-0").unwrap().size.height, px(34.0));
+    click(cx, "fe-appearance-close");
+    assert_eq!(modal_count(&root, cx), 0);
+
+    // Ctrl with - and = steps the density and stops at its ends.
+    cx.simulate_keystrokes("ctrl-- ctrl-- ctrl--");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Compact);
+    assert_eq!(cx.debug_bounds("fe-row-left-0").unwrap().size.height, px(22.0));
+    cx.simulate_keystrokes("ctrl-=");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Standard);
+
+    // Ctrl+Space is the node picker here, not quick connect.
+    cx.simulate_keystrokes("ctrl-space");
+    cx.run_until_parked();
+    assert!(top_modal::<NodePicker>(&root, cx).is_some());
+}
+
+#[gpui::test]
+fn a_typed_path_must_be_absolute(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    click(cx, "fe-type-path-left");
+    let dialog = top_modal::<PromptDialog>(&root, cx).expect("the path dialog");
+    dialog.update_in(cx, |d, window, cx| d.type_value("work", window, cx));
+    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some(TYPED_PATH_WINDOWS));
+    assert_eq!(modal_count(&root, cx), 1);
+    assert!(cx.debug_bounds("fe-dialog-error").is_some());
+    let dir = home.join("work").to_string_lossy().into_owned();
+    dialog.update_in(cx, |d, window, cx| d.type_value(&format!("  {dir} "), window, cx));
+    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), None);
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+    wait(cx, &page, "work", loaded);
+    assert_eq!(path(&page, cx), dir);
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt", "gamma.log"]);
+}
+
+#[gpui::test]
+fn a_node_that_cannot_be_reached_names_the_tab_and_offers_other_credentials(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    // A port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, node, window, cx));
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tab().pane(Side::Right).path, "/home");
+        assert_eq!(p.tab().pane(Side::Right).body(), Body::Loading);
+        assert_eq!(p.status_text(), Some("Connecting to SSH (127.0.0.1)...".to_string()));
+    });
+    wait(cx, &page, "the refusal", loaded);
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tab().pane(Side::Right).body(), Body::Error);
+        let status = p.status_text().unwrap();
+        assert!(status.starts_with("Error loading path: "), "{status}");
+        assert!(!status.contains("made-up"), "{status}");
+    });
+    assert!(cx.debug_bounds("fe-retry-right").is_some());
+    assert!(cx.debug_bounds("fe-credentials-right").is_some());
+    // The tab is named after the node.
+    assert!(page.read_with(cx, |p, _| !p.tab().named_for.is_local()));
+}
+
+#[gpui::test]
+fn the_handle_between_the_panes_is_dragged_and_reset(cx: &mut TestAppContext) {
+    let (_root, page, _home, cx) = open(cx, work);
+    let handle = cx.debug_bounds("fe-divider").unwrap().center();
+    let before = cx.debug_bounds("fe-pane-left").unwrap().size.width;
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(handle.x + px(60.0), handle.y), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("fe-pane-left").unwrap().size.width, before + px(60.0));
+    // Far past the least width of the other pane, and back: the handle
+    // meets the pointer again.
+    cx.simulate_mouse_move(point(handle.x + px(5000.0), handle.y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(handle.x + px(20.0), handle.y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(point(handle.x + px(20.0), handle.y), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("fe-pane-left").unwrap().size.width, before + px(20.0));
+    assert!(page.read_with(cx, |p, _| p.drag.is_none()));
+    // Moving without the button does nothing.
+    cx.simulate_mouse_move(point(handle.x + px(200.0), handle.y), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("fe-pane-left").unwrap().size.width, before + px(20.0));
+    // Two presses: half each again.
+    let handle = cx.debug_bounds("fe-divider").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: handle,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("fe-pane-left").unwrap().size.width, before);
+}
+
+#[gpui::test]
+fn a_custom_node_needs_a_host(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    cx.simulate_keystrokes("ctrl-t");
+    cx.run_until_parked();
+    click(cx, "fe-node-custom");
+    let dialog = top_modal::<CustomSshDialog>(&root, cx).expect("the custom SSH dialog");
+    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some("Enter a host or IP address."));
+    dialog.update_in(cx, |d, window, cx| d.type_host("   ", window, cx));
+    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some("Enter a host or IP address."));
+    cx.run_until_parked();
+    assert!(top_modal::<CustomSshDialog>(&root, cx).is_some());
+    // Nothing was opened.
+    assert_eq!(page.read_with(cx, |p, _| p.tabs.len()), 1);
+}
+
+#[gpui::test]
+fn the_credentials_dialog_starts_from_the_password_in_use(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, node, window, cx));
+    wait(cx, &page, "the refusal", loaded);
+    click(cx, "fe-credentials-right");
+    let dialog = top_modal::<CredentialsDialog>(&root, cx).expect("the credentials dialog");
+    assert_eq!(dialog.read_with(cx, |d, cx| d.typed(cx)), ("tester".to_string(), "made-up".to_string()));
+    // Connect with nothing changed: the same user and password again.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+    let target = page.read_with(cx, |p, _| p.tab().pane(Side::Right).target.clone());
+    assert_eq!(stored_password(&target), "made-up");
+    assert_eq!(target.endpoint().unwrap().username, "tester");
+}
+
+#[gpui::test]
+fn a_pick_of_this_computer_is_told_too(cx: &mut TestAppContext) {
+    let (_root, page, _home, cx) = open(cx, work);
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, NodeTarget::Local, window, cx));
+    assert_eq!(page.read_with(cx, |p, _| p.status_text()), Some("Connecting to Local...".to_string()));
+    wait(cx, &page, "the listing", loaded);
+    assert_eq!(page.read_with(cx, |p, _| p.status_text()), Some("Connected to Local".to_string()));
+}
+
+#[gpui::test]
+fn the_appearance_dialog_steps_the_density_with_ctrl(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.run_until_parked();
+    assert!(top_modal::<AppearanceDialog>(&root, cx).is_some());
+    cx.simulate_keystrokes("ctrl-=");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Large);
+    cx.simulate_keystrokes("ctrl-- ctrl--");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Compact);
+    assert_eq!(modal_count(&root, cx), 1);
+}
+
+#[gpui::test]
+fn a_node_picked_from_the_filter_field_gives_the_keys_back(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("/");
+    cx.run_until_parked();
+    assert!(page.update_in(cx, |p, window, cx| p.holds_focus(window, cx)));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Left, NodeTarget::Local, window, cx));
+    wait(cx, &page, "the listing", loaded);
+    assert!(!page.update_in(cx, |p, window, cx| p.holds_focus(window, cx)));
+    cx.simulate_keystrokes("j");
+    assert_eq!(cursor(&page, cx), Some(1));
+}
+
+#[gpui::test]
+fn a_crumb_or_a_typed_path_starts_the_folder_afresh(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("end shift-up");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count()), 2);
+    let up = home.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.crumb_clicked(Side::Left, up.clone(), cx));
+    wait(cx, &page, "home", loaded);
+    assert_eq!(path(&page, cx), up);
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!((pane.state.cursor(), pane.state.selected_count(), pane.top), (Some(0), 0, 0));
+    });
+    cx.simulate_keystrokes("end shift-up");
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    let dir = home.join("work").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.path_typed(tab, Side::Left, dir, cx));
+    wait(cx, &page, "work", loaded);
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!((pane.state.cursor(), pane.state.selected_count()), (Some(0), 0));
+    });
+}
+
+#[gpui::test]
+fn the_rows_of_the_folder_before_are_gone_under_an_error(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let missing = home.join("nope").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, missing.clone(), cx));
+    wait(cx, &page, "the error", loaded);
+    assert_eq!(names(&page, cx), Vec::<String>::new());
+    // Enter opens nothing of the folder before.
+    cx.simulate_keystrokes("j enter ctrl-a");
+    cx.run_until_parked();
+    assert_eq!(path(&page, cx), missing);
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.selected_count()), 0);
+}
+
+#[gpui::test]
+fn a_typed_remote_path_loses_the_slash_at_its_end(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, node, window, cx));
+    page.update(cx, |p, cx| p.path_typed(tab, Side::Right, "/var/log/".into(), cx));
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Right).path.clone()), "/var/log");
+    wait(cx, &page, "the refusal", loaded);
+}
+
+// ---- operations on files ----
+
+/// Types `text` into the prompt and confirms it; the error it shows, if any.
+fn answer(root: &Entity<Root>, cx: &mut VisualTestContext, text: &str) -> Option<&'static str> {
+    let prompt = top_modal::<PromptDialog>(root, cx).expect("a prompt is open");
+    let error = cx.update(|window, cx| {
+        prompt.update(cx, |p, cx| {
+            p.type_value(text, window, cx);
+            p.submit_for_test(window, cx)
+        })
+    });
+    cx.run_until_parked();
+    error
+}
+
+fn status(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> String {
+    page.read_with(cx, |p, _| p.status.as_ref().map(|(text, _)| text.to_string()).unwrap_or_default())
+}
+
+fn finished(cx: &mut VisualTestContext, page: &Entity<ExplorerPage>, said: &str) {
+    wait(cx, page, said, |p| p.status.as_ref().is_some_and(|(text, _)| text.as_ref() == said) && loaded(p));
+}
+
+#[gpui::test]
+fn keys_make_rename_and_delete(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+
+    cx.simulate_keystrokes("shift-n");
+    assert_eq!(answer(&root, cx, "a/b"), Some("A name cannot contain / or \\."));
+    assert_eq!(modal_count(&root, cx), 1);
+    assert_eq!(answer(&root, cx, "delta"), None);
+    finished(cx, &page, "Created directory 'delta'.");
+    assert!(dir.join("delta").is_dir());
+    assert_eq!(names(&page, cx), ["..", "alpha", "delta", "beta.txt", "gamma.log"]);
+    assert_eq!(cursor(&page, cx), Some(2));
+
+    cx.simulate_keystrokes("n");
+    assert_eq!(answer(&root, cx, "new.txt"), None);
+    finished(cx, &page, "Created file 'new.txt'.");
+    assert!(dir.join("new.txt").is_file());
+
+    cx.simulate_keystrokes("r");
+    assert_eq!(answer(&root, cx, "zeta.txt"), None);
+    finished(cx, &page, "Renamed to 'zeta.txt'.");
+    assert!(dir.join("zeta.txt").is_file() && !dir.join("new.txt").exists());
+    assert_eq!(cursor(&page, cx), Some(5));
+
+    // A taken name is refused and nothing is changed.
+    cx.simulate_keystrokes("r");
+    assert_eq!(answer(&root, cx, "beta.txt"), None);
+    finished(cx, &page, "Rename failed: 'beta.txt' already exists.");
+    assert!(dir.join("zeta.txt").is_file());
+}
+
+#[gpui::test]
+fn delete_asks_first_and_takes_the_marked_rows(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+
+    // On `..` there is nothing to delete or rename.
+    cx.simulate_keystrokes("d");
+    assert_eq!(status(&page, cx), "No item selected to delete.");
+    cx.simulate_keystrokes("r");
+    assert_eq!(status(&page, cx), "No item selected to rename.");
+    assert_eq!(modal_count(&root, cx), 0);
+
+    // Cancel has the focus, so Enter keeps everything; so does `n`.
+    cx.simulate_keystrokes("j delete");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(modal_count(&root, cx), 1, "keys reach the page after a dialog");
+    cx.simulate_keystrokes("n");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(dir.join("alpha").is_dir());
+
+    // Two marked: the cursor row is not the third.
+    cx.simulate_keystrokes("j shift-down");
+    cx.simulate_keystrokes("r");
+    assert_eq!(status(&page, cx), "Select one item to rename.");
+    cx.simulate_keystrokes("d y");
+    finished(cx, &page, "Successfully deleted 2 item(s).");
+    assert!(dir.join("alpha").is_dir());
+    assert!(!dir.join("beta.txt").exists() && !dir.join("gamma.log").exists());
+    assert_eq!(names(&page, cx), ["..", "alpha"]);
+    page.read_with(cx, |p, _| assert_eq!(p.tab().pane(Side::Left).state.selected_count(), 0));
+}
+
+#[gpui::test]
+fn a_change_is_seen_by_every_pane_on_that_folder(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let dir = home.join("work").to_string_lossy().into_owned();
+    in_work(&page, &home, cx);
+    page.update(cx, |p, cx| p.go_to(Side::Right, dir.clone(), cx));
+    wait(cx, &page, "work on the right", loaded);
+    cx.simulate_keystrokes("shift-n");
+    assert_eq!(answer(&root, cx, "both"), None);
+    finished(cx, &page, "Created directory 'both'.");
+    page.read_with(cx, |p, _| assert!(p.names(Side::Right).contains(&"both".to_string())));
+}
+
+#[gpui::test]
+fn the_menus_offer_the_operations(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let at = point(px(200.0), px(200.0));
+    cx.update(|window, cx| page.update(cx, |p, cx| p.row_menu(Side::Left, 2, at, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| page.update(cx, |p, cx| p.blank_menu(Side::Left, at, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    // The paths of what is marked, one to a line.
+    cx.simulate_keystrokes("home j j shift-down");
+    let paths: Vec<String> = page.read_with(cx, |p, _| p.targets(Side::Left).into_iter().map(|e| e.path).collect());
+    page.update(cx, |p, cx| p.copy_paths(paths, cx));
+    assert_eq!(status(&page, cx), "2 paths copied to clipboard.");
+    let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let dir = home.join("work");
+    assert_eq!(text, [dir.join("beta.txt"), dir.join("gamma.log")].map(|p| p.to_string_lossy().into_owned()).join("\n"));
+}

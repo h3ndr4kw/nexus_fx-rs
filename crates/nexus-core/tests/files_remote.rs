@@ -1,0 +1,675 @@
+//! Remote folders for the File Explorer, against the in-process server:
+//! SFTP, the `ls -la` road, and tmsh (an F5).
+
+mod support;
+
+use nexus_core::files::shell::ls_command;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nexus_core::connection::algorithms::build_algorithms;
+use nexus_core::connection::ssh::{SshAuth, SshEndpoint, SshSpec};
+use nexus_core::files::{FileEntry, RemoteLink};
+use nexus_core::known_hosts::{HostKeyDecision, HostKeyPrompt, HostKeyVerifier, KnownHosts, Prompter};
+use support::{Exec, FakeFile, FakeFiles, ServerOptions, TestServer};
+use tokio::sync::oneshot;
+
+struct Scripted {
+    decision: HostKeyDecision,
+    prompts: Mutex<Vec<HostKeyPrompt>>,
+}
+
+impl Prompter for Scripted {
+    fn host_key(&self, prompt: HostKeyPrompt) -> oneshot::Receiver<HostKeyDecision> {
+        self.prompts.lock().unwrap().push(prompt);
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(self.decision);
+        rx
+    }
+}
+
+/// Never answers; says when it was asked and when the question was
+/// withdrawn.
+#[derive(Default)]
+struct Silent {
+    waiting: Mutex<Vec<oneshot::Sender<HostKeyDecision>>>,
+    cancelled: Mutex<Vec<u64>>,
+}
+
+impl Prompter for Silent {
+    fn host_key(&self, _prompt: HostKeyPrompt) -> oneshot::Receiver<HostKeyDecision> {
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().push(tx);
+        rx
+    }
+    fn cancel(&self, request: u64) {
+        self.cancelled.lock().unwrap().push(request);
+    }
+}
+
+fn verifier(dir: &Path, prompter: Arc<dyn Prompter>) -> Arc<HostKeyVerifier> {
+    let hosts = Arc::new(Mutex::new(KnownHosts::load(dir.join("known_hosts"))));
+    Arc::new(HostKeyVerifier::new(hosts, prompter))
+}
+
+fn trusting(dir: &Path) -> (Arc<HostKeyVerifier>, Arc<Scripted>) {
+    let prompter = Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) });
+    (verifier(dir, prompter.clone()), prompter)
+}
+
+fn spec(port: u16, password: &str, home: &Path) -> SshSpec {
+    SshSpec {
+        target: SshEndpoint {
+            host: "127.0.0.1".into(),
+            port,
+            fallback_host: None,
+            username: "admin".into(),
+            auth: SshAuth::Password(password.into()),
+        },
+        jump: None,
+        algorithms: build_algorithms("", ""),
+        home: home.to_path_buf(),
+    }
+}
+
+fn files() -> FakeFiles {
+    FakeFiles::default()
+        .with(
+            "/home",
+            vec![
+                FakeFile::file("b.txt", 1536, 1_765_549_800),
+                FakeFile::dir("admin", 1_759_655_039),
+                FakeFile::file(".profile", 10, 5),
+                FakeFile::link("current", "/opt/v2"),
+                FakeFile::dir("Zed", 7),
+            ],
+        )
+        .with("/", vec![FakeFile::dir("home", 1), FakeFile::dir("fenced", 1)])
+        .with("/fenced", vec![FakeFile::file("only by ls.txt", 3, 1)])
+        .with("/it's $(x)", vec![FakeFile::file("f", 1, 1)])
+}
+
+fn options(exec: Exec, sftp: bool, files: FakeFiles) -> ServerOptions {
+    ServerOptions { exec, sftp, files: Arc::new(Mutex::new(files)), ..ServerOptions::password("pw") }
+}
+
+fn names(entries: &[FileEntry]) -> Vec<&str> {
+    entries.iter().map(|e| e.name.as_str()).collect()
+}
+
+async fn link(server: &TestServer, dir: &Path) -> RemoteLink {
+    let (verifier, _) = trusting(dir);
+    RemoteLink::connect(&spec(server.port, "pw", dir), verifier).await.expect("connects")
+}
+
+#[tokio::test]
+async fn sftp_lists_a_folder_with_sizes_and_times() {
+    let server = TestServer::start(options(Exec::Bash, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    assert!(link.has_sftp() && !link.is_tmsh() && !link.is_closed());
+    assert_eq!(server.sftp_started(), 1);
+    assert_eq!(server.commands(), ["echo __NEXUS_SHELL_OK__"]);
+
+    let entries = link.list(" /home/ ").await.unwrap();
+    assert_eq!(names(&entries), ["..", "admin", "Zed", ".profile", "b.txt", "current"]);
+    assert_eq!(entries[0].path, "/");
+    let admin = &entries[1];
+    assert_eq!((admin.is_dir, admin.size, admin.modified, admin.path.as_str()), (true, 0, Some(1_759_655_039), "/home/admin"));
+    let b = &entries[4];
+    assert_eq!((b.is_dir, b.size, b.modified), (false, 1536, Some(1_765_549_800)));
+    assert_eq!(b.modified_text, None);
+    // A link is not followed: no folder, and its name is its own.
+    let current = &entries[5];
+    assert_eq!((current.is_dir, current.path.as_str()), (false, "/home/current"));
+
+    // The root has no parent; a child of the root has one slash.
+    let root = link.list("/").await.unwrap();
+    assert_eq!(names(&root), ["fenced", "home"]);
+    assert_eq!(root[1].path, "/home");
+    // Nothing went through the shell.
+    assert_eq!(server.commands().len(), 1);
+    link.close().await;
+}
+
+#[tokio::test]
+async fn a_folder_sftp_refuses_is_asked_of_the_shell() {
+    let mut fs = files();
+    fs.sftp_denied.push("/fenced".into());
+    let server = TestServer::start(options(Exec::Bash, true, fs)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    let entries = link.list("/fenced").await.unwrap();
+    assert_eq!(names(&entries), ["..", "only by ls.txt"]);
+    assert_eq!(entries[1].modified_text.as_deref(), Some("Dec 12 14:30"));
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/fenced"));
+    // SFTP is still the road for the others.
+    assert_eq!(names(&link.list("/home").await.unwrap()).len(), 6);
+    assert_eq!(server.commands().len(), 2);
+}
+
+#[tokio::test]
+async fn a_folder_that_is_not_there_is_an_error_and_no_row() {
+    let server = TestServer::start(options(Exec::Bash, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    // SFTP's reason, though `ls` was asked too.
+    let error = link.list("/nope").await.unwrap_err().to_string();
+    assert!(error.starts_with("Cannot open /nope: "), "{error}");
+    assert!(error.contains("No such file"), "{error}");
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/nope"));
+    // The connection is none the worse.
+    assert!(!link.is_closed());
+    assert!(link.list("/home").await.is_ok());
+}
+
+#[tokio::test]
+async fn without_sftp_the_shell_lists_and_its_errors_are_errors() {
+    let mut fs = files();
+    fs.denied.push("/root".into());
+    let server = TestServer::start(options(Exec::Bash, false, fs)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    assert!(!link.has_sftp() && !link.is_tmsh());
+    assert_eq!(server.sftp_started(), 0);
+
+    let entries = link.list("home").await.unwrap();
+    assert_eq!(names(&entries), ["..", "admin", "Zed", ".profile", "b.txt", "current -> /opt/v2"]);
+    let b = &entries[4];
+    assert_eq!((b.size, b.modified, b.modified_text.as_deref()), (1536, None, Some("Dec 12 14:30")));
+    assert!(entries[1].is_dir);
+
+    assert_eq!(
+        link.list("/nope").await.unwrap_err().to_string(),
+        "ls: cannot access '/nope': No such file or directory"
+    );
+    assert_eq!(
+        link.list("/root").await.unwrap_err().to_string(),
+        "ls: cannot open directory '/root': Permission denied"
+    );
+    // A name the shell would read is one word.
+    assert_eq!(names(&link.list("/it's $(x)").await.unwrap()), ["..", "f"]);
+    assert_eq!(server.commands().last().unwrap(), &ls_command("/it's $(x)"));
+}
+
+#[tokio::test]
+async fn an_f5_is_read_through_bash_and_sftp_is_not_tried() {
+    let server = TestServer::start(options(Exec::Tmsh { bash: true }, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    assert!(link.is_tmsh() && !link.has_sftp());
+    assert_eq!(server.sftp_started(), 0);
+
+    let entries = link.list("/home").await.unwrap();
+    assert_eq!(names(&entries), ["..", "admin", "Zed", ".profile", "b.txt", "current -> /opt/v2"]);
+    let commands = server.commands();
+    assert_eq!(commands[0], "echo __NEXUS_SHELL_OK__");
+    assert_eq!(commands[1], "run util bash -c \"echo __NEXUS_SHELL_OK__\"");
+    assert!(commands[2].starts_with("run util bash -c \"echo ") && commands[2].ends_with(" | base64 -d | bash\""), "{}", commands[2]);
+    assert!(!commands[2].contains("/home"));
+
+    // Bash is asked about once for the connection.
+    link.list("/").await.unwrap();
+    assert_eq!(server.commands().len(), 4);
+    assert_eq!(
+        link.list("/nope").await.unwrap_err().to_string(),
+        "ls: cannot access '/nope': No such file or directory"
+    );
+    let out = link.run("echo hello").await.unwrap();
+    assert_eq!((out.stdout.as_str(), out.status), ("hello\n", Some(0)));
+}
+
+#[tokio::test]
+async fn an_f5_user_without_bash_gets_darts_error() {
+    let server = TestServer::start(options(Exec::Tmsh { bash: false }, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    assert!(link.is_tmsh());
+    let expected = "Bash access denied on this node: the tmsh user is not allowed to run \"run util bash\" \
+                    (Syntax Error: \"bash\" is not available to this user). File transfer needs bash or SFTP access.";
+    assert_eq!(link.list("/home").await.unwrap_err().to_string(), expected);
+    // Asked once; the answer is kept.
+    assert_eq!(link.list("/").await.unwrap_err().to_string(), expected);
+    assert_eq!(server.commands().len(), 2);
+}
+
+#[tokio::test]
+async fn a_server_that_runs_no_commands_still_has_sftp() {
+    let server = TestServer::start(options(Exec::Refused, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(&server, tmp.path()).await;
+    assert!(link.has_sftp() && !link.is_tmsh());
+    assert_eq!(names(&link.list("/home").await.unwrap()).len(), 6);
+    // And what SFTP refuses has SFTP's reason.
+    let error = link.list("/nope").await.unwrap_err().to_string();
+    assert!(error.starts_with("Cannot open /nope: "), "{error}");
+}
+
+#[tokio::test]
+async fn a_folder_that_never_comes_is_an_error_after_the_limit() {
+    for sftp in [true, false] {
+        let mut fs = files();
+        fs.hang.push("/slow".into());
+        let server = TestServer::start(options(Exec::Bash, sftp, fs)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(&server, tmp.path()).await;
+        let started = std::time::Instant::now();
+        let error = link.list_within("/slow", Duration::from_secs(1)).await.unwrap_err().to_string();
+        assert_eq!(error, "127.0.0.1 did not list /slow within 1 s");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // The shell road is still open for another folder.
+        if !sftp {
+            assert!(link.list("/home").await.is_ok());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_huge_folder_is_listed_whole() {
+    let many: Vec<FakeFile> = (0..5000).map(|i| FakeFile::file(&format!("file-{i:05}.log"), i, 1)).collect();
+    for sftp in [true, false] {
+        let server = TestServer::start(options(Exec::Bash, sftp, files().with("/var/log", many.clone()))).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(&server, tmp.path()).await;
+        let entries = link.list("/var/log").await.unwrap();
+        assert_eq!(entries.len(), 5001);
+        assert_eq!(entries[1].name, "file-00000.log");
+        assert_eq!((entries[5000].name.as_str(), entries[5000].size), ("file-04999.log", 4999));
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_password_and_a_refused_key_are_errors_without_the_password() {
+    let server = TestServer::start(options(Exec::Bash, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (verifier, prompter) = trusting(tmp.path());
+    let Err(error) = RemoteLink::connect(&spec(server.port, "wrong-secret", tmp.path()), verifier).await else {
+        panic!("connected with a wrong password")
+    };
+    let error = error.to_string();
+    assert!(error.to_lowercase().contains("authentication"), "{error}");
+    assert!(!error.contains("wrong-secret"), "{error}");
+    // The question is the explorer's: it names no tab.
+    assert_eq!(prompter.prompts.lock().unwrap()[0].session, None);
+
+    let rejecting = Arc::new(Scripted { decision: HostKeyDecision::Reject, prompts: Mutex::new(Vec::new()) });
+    let verifier = verifier_of(tmp.path(), rejecting);
+    let tried = server.auth_attempts().len();
+    let Err(error) = RemoteLink::connect(&spec(server.port, "pw", tmp.path()), verifier).await else {
+        panic!("connected with a refused host key")
+    };
+    assert_eq!(error.to_string(), format!("Host key for 127.0.0.1:{} was rejected.", server.port));
+    // No login was tried after the refusal.
+    assert_eq!(server.auth_attempts().len(), tried);
+
+    let Err(error) = RemoteLink::connect(&spec(1, "pw", tmp.path()), trusting(tmp.path()).0).await else {
+        panic!("connected to nothing")
+    };
+    assert!(error.to_string().starts_with("Direct connection to 127.0.0.1 failed: "), "{error}");
+}
+
+/// A server that takes the key and then never answers the login would
+/// keep a pane, and every pane waiting behind it, for ever.
+#[tokio::test]
+async fn a_login_that_gets_no_answer_is_an_error_after_the_limit() {
+    let slow = ServerOptions { auth_delay: Some(Duration::from_secs(30)), ..options(Exec::Bash, true, files()) };
+    let server = TestServer::start(slow).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (verifier, _) = trusting(tmp.path());
+    let began = std::time::Instant::now();
+    let Err(error) = RemoteLink::connect_within(&spec(server.port, "pw", tmp.path()), verifier, Duration::from_millis(300)).await
+    else {
+        panic!("connected to a server that does not answer")
+    };
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    let error = error.to_string();
+    assert!(error.contains("did not answer the login in time"), "{error}");
+    assert!(!error.contains("pw"), "{error}");
+}
+
+fn verifier_of(dir: &Path, prompter: Arc<dyn Prompter>) -> Arc<HostKeyVerifier> {
+    verifier(dir, prompter)
+}
+
+#[tokio::test]
+async fn an_abandoned_connect_withdraws_its_question() {
+    let server = TestServer::start(options(Exec::Bash, true, files())).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let silent = Arc::new(Silent::default());
+    let verifier = verifier(tmp.path(), silent.clone());
+    let spec = spec(server.port, "pw", tmp.path());
+    let connecting = tokio::spawn(async move { RemoteLink::connect(&spec, verifier).await.map(|_| ()) });
+    for _ in 0..200 {
+        if !silent.waiting.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(silent.waiting.lock().unwrap().len(), 1);
+    connecting.abort();
+    let _ = connecting.await;
+    for _ in 0..200 {
+        if !silent.cancelled.lock().unwrap().is_empty() && server.connections_ended() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(silent.cancelled.lock().unwrap().len(), 1);
+    assert_eq!(server.connections_ended(), 1);
+    assert!(server.logins().is_empty());
+}
+
+// ---- through the workspace: one connection for a node ----
+
+mod through_the_workspace {
+    use super::*;
+    use nexus_core::files::NodeTarget;
+    use nexus_core::paths::AppPaths;
+    use nexus_core::sessions::model::{JumpHostMode, SessionProfile};
+    use nexus_core::workspace::{Workspace, WorkspaceConfig};
+
+    fn workspace(dir: &Path, prompter: Arc<dyn Prompter>) -> Workspace {
+        Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(dir, &dir.join("Documents")),
+            prompter,
+            runtime: Some(tokio::runtime::Handle::current()),
+        })
+    }
+
+    fn trust() -> Arc<Scripted> {
+        Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) })
+    }
+
+    fn profile(id: &str, name: &str, port: u16) -> SessionProfile {
+        let mut p = SessionProfile::new(id.to_string(), name.to_string(), chrono::Local::now().naive_local());
+        p.host = "127.0.0.1".into();
+        p.port = port;
+        p.username = "admin".into();
+        p.password = "pw".into();
+        p
+    }
+
+    #[tokio::test]
+    async fn the_nodes_are_this_computer_and_the_saved_ssh_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path(), trust());
+        assert_eq!(ws.explorer_nodes().len(), 1);
+        assert!(ws.explorer_nodes()[0].is_local());
+        {
+            let sessions = ws.sessions();
+            let mut manager = sessions.lock().unwrap();
+            manager.create_session(profile("sess_a", "lab-a", 2201)).unwrap();
+            // Two sessions that are each other's jump host.
+            let mut b = profile("sess_b", "lab-b", 2202);
+            b.jump_host_mode = JumpHostMode::ExistingSession;
+            b.jump_session_id = Some("sess_c".into());
+            manager.create_session(b).unwrap();
+            let mut c = profile("sess_c", "lab-c", 2203);
+            c.jump_host_mode = JumpHostMode::ExistingSession;
+            c.jump_session_id = Some("sess_b".into());
+            manager.create_session(c).unwrap();
+        }
+        let nodes = ws.explorer_nodes();
+        let labels: Vec<_> = nodes.iter().map(|n| n.label()).collect();
+        assert_eq!(labels, ["Local", "lab-a", "lab-b", "lab-c"]);
+        let a = ws.node_for_session("sess_a").unwrap();
+        assert!(a.same_target(&nodes[1]));
+        assert_eq!(a.link_key().unwrap(), "127.0.0.1|2201|admin|sess_a");
+        // The circle is left out: lab-b is reached directly.
+        let NodeTarget::Ssh { spec, .. } = &nodes[2] else { panic!() };
+        assert!(spec.jump.is_none());
+        assert!(ws.node_for_session("nope").is_none());
+        assert!(ws.node_for_session("sess_local_default").is_none());
+        assert_eq!(ws.default_local_dir(), tmp.path().to_string_lossy());
+    }
+
+    #[tokio::test]
+    async fn this_computers_folders_are_listed_and_a_missing_one_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("docs")).unwrap();
+        std::fs::write(tmp.path().join("docs").join("a.txt"), b"abc").unwrap();
+        let ws = workspace(tmp.path(), trust());
+        let dir = tmp.path().join("docs").to_string_lossy().into_owned();
+        let entries = ws.list_dir(&NodeTarget::Local, &dir).await.unwrap();
+        assert_eq!(names(&entries), ["..", "a.txt"]);
+        let missing = tmp.path().join("gone").to_string_lossy().into_owned();
+        assert!(ws.list_dir(&NodeTarget::Local, &missing).await.unwrap_err().to_string().starts_with("Cannot open "));
+    }
+
+    #[tokio::test]
+    async fn two_panes_asking_at_once_share_one_connection() {
+        let server = TestServer::start(options(Exec::Bash, true, files())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompter = trust();
+        let ws = workspace(tmp.path(), prompter.clone());
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        let (home, root) = tokio::join!(ws.list_dir(&node, "/home"), ws.list_dir(&node, "/"));
+        assert_eq!(names(&home.unwrap()).len(), 6);
+        assert_eq!(names(&root.unwrap()), ["fenced", "home"]);
+        assert_eq!(server.logins().len(), 1);
+        assert_eq!(prompter.prompts.lock().unwrap().len(), 1);
+        // And a later one, from another copy of the node.
+        let again = ws.custom_node("127.0.0.1", Some(server.port), "admin", "other password, same node");
+        ws.list_dir(&again, "/home").await.unwrap();
+        assert_eq!(server.logins().len(), 1);
+
+        // Retry lets it go: a new login.
+        ws.forget_remote(&node);
+        ws.list_dir(&node, "/home").await.unwrap();
+        assert_eq!(server.logins().len(), 2);
+
+        // Leaving says goodbye on what is still held.
+        ws.close_all_and_flush().await;
+        for _ in 0..300 {
+            if server.connections_ended() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.connections_ended(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_is_tried_again_by_the_next_listing() {
+        let server = TestServer::start(options(Exec::Bash, true, files())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path(), trust());
+        let wrong = ws.custom_node("127.0.0.1", Some(server.port), "admin", "not-the-password");
+        let error = ws.list_dir(&wrong, "/home").await.unwrap_err().to_string();
+        assert!(error.to_lowercase().contains("authentication"), "{error}");
+        assert!(!error.contains("not-the-password"));
+        // The same node with the right password (Edit Credentials keeps
+        // the user, so it is the same place).
+        ws.forget_remote(&wrong);
+        let right = wrong.with_credentials("admin", "pw");
+        assert!(right.same_target(&wrong));
+        assert_eq!(names(&ws.list_dir(&right, "/home").await.unwrap()).len(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_pane_that_leaves_while_the_key_is_asked_withdraws_the_question() {
+        let server = TestServer::start(options(Exec::Bash, true, files())).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let silent = Arc::new(Silent::default());
+        let ws = workspace(tmp.path(), silent.clone());
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        {
+            let listing = ws.list_dir(&node, "/home");
+            tokio::pin!(listing);
+            let asked = async {
+                while silent.waiting.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                _ = &mut listing => panic!("listed without an answer"),
+                _ = asked => {}
+            }
+            // The pane goes: its future is dropped here.
+        }
+        for _ in 0..300 {
+            if !silent.cancelled.lock().unwrap().is_empty() && server.connections_ended() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(silent.cancelled.lock().unwrap().len(), 1);
+        assert_eq!(server.connections_ended(), 1);
+        assert!(server.logins().is_empty());
+    }
+}
+
+// ---- changing what a folder holds ----
+
+mod changes {
+    use super::*;
+    use nexus_core::files::NodeTarget;
+    use nexus_core::paths::AppPaths;
+    use nexus_core::workspace::{Workspace, WorkspaceConfig};
+
+    /// SFTP, the shell alone, and tmsh.
+    fn roads() -> [(Exec, bool); 3] {
+        [(Exec::Bash, true), (Exec::Bash, false), (Exec::Tmsh { bash: true }, false)]
+    }
+
+    fn tree() -> FakeFiles {
+        FakeFiles::default()
+            .with("/", vec![FakeFile::dir("w", 1)])
+            .with("/w", vec![FakeFile::file("a.txt", 1, 1), FakeFile::dir("d", 1), FakeFile::link("to-d", "/w/d")])
+            .with("/w/d", vec![FakeFile::file("inside", 1, 1), FakeFile::dir("deep", 1)])
+            .with("/w/d/deep", vec![FakeFile::file("x", 1, 1)])
+    }
+
+    struct Lab {
+        server: TestServer,
+        ws: Workspace,
+        node: NodeTarget,
+        _tmp: tempfile::TempDir,
+    }
+
+    async fn lab(exec: Exec, sftp: bool, files: FakeFiles) -> Lab {
+        let server = TestServer::start(options(exec, sftp, files)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompter = Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) });
+        let ws = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(tmp.path(), &tmp.path().join("Documents")),
+            prompter,
+            runtime: Some(tokio::runtime::Handle::current()),
+        });
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        Lab { server, ws, node, _tmp: tmp }
+    }
+
+    async fn there(lab: &Lab, dir: &str) -> Vec<String> {
+        let entries = lab.ws.list_dir(&lab.node, dir).await.unwrap();
+        entries.into_iter().map(|e| e.name).filter(|n| n != "..").map(|n| n.split(" -> ").next().unwrap().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn things_are_made_renamed_and_removed_on_every_road() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            ws.create_file(node, "/w", " new.txt ").await.unwrap();
+            ws.create_dir(node, "/w", "sub").await.unwrap();
+            assert_eq!(there(&lab, "/w").await, ["d", "sub", "a.txt", "new.txt", "to-d"], "sftp {sftp}");
+            ws.rename_entry(node, "/w/a.txt", "b.txt").await.unwrap();
+            ws.rename_entry(node, "/w/b.txt", "b.txt").await.unwrap();
+            ws.delete_entry(node, "/w/new.txt", false).await.unwrap();
+            // A link to a folder goes; the folder stays as it was.
+            ws.delete_entry(node, "/w/to-d", false).await.unwrap();
+            assert_eq!(there(&lab, "/w/d").await, ["deep", "inside"]);
+            ws.delete_entry(node, "/w/d", true).await.unwrap();
+            assert_eq!(there(&lab, "/w").await, ["sub", "b.txt"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taken_name_and_a_missing_thing_are_refused() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            let text = |r: Result<(), nexus_core::files::FilesError>| r.unwrap_err().to_string();
+            assert_eq!(text(ws.create_file(node, "/w", "a.txt").await), "'a.txt' already exists.");
+            assert_eq!(text(ws.create_dir(node, "/w", "d").await), "'d' already exists.");
+            assert_eq!(text(ws.rename_entry(node, "/w/a.txt", "d").await), "'d' already exists.");
+            assert_eq!(text(ws.rename_entry(node, "/w/gone", "z").await), "'gone' no longer exists.");
+            assert_eq!(text(ws.delete_entry(node, "/w/gone", false).await), "'gone' no longer exists.");
+            assert_eq!(text(ws.create_file(node, "/w", "a/b").await), "A name cannot contain / or \\.");
+            assert_eq!(there(&lab, "/w").await, ["d", "a.txt", "to-d"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_node_is_an_error_with_its_reason() {
+        for (exec, sftp) in roads() {
+            let mut files = tree();
+            files.read_only.push("/w".into());
+            let lab = lab(exec, sftp, files).await;
+            let (ws, node) = (&lab.ws, &lab.node);
+            for result in [
+                ws.create_file(node, "/w", "n").await,
+                ws.create_dir(node, "/w", "n").await,
+                ws.rename_entry(node, "/w/a.txt", "n").await,
+                ws.delete_entry(node, "/w/a.txt", false).await,
+                ws.delete_entry(node, "/w/d", true).await,
+            ] {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Permission denied"), "{error}");
+                assert!(!error.starts_with("rm: ") && !error.contains("__NEXUS"), "{error}");
+            }
+            assert_eq!(there(&lab, "/w").await, ["d", "a.txt", "to-d"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shell_that_does_not_say_how_it_ended_is_not_believed() {
+        let mut files = tree();
+        files.mute = true;
+        let lab = lab(Exec::Tmsh { bash: true }, false, files).await;
+        let error = lab.ws.create_dir(&lab.node, "/w", "n").await.unwrap_err().to_string();
+        assert!(error.contains("did not say how the command ended"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn hostile_names_reach_the_shell_as_one_quoted_word() {
+        let files = FakeFiles::default().with("/", vec![FakeFile::dir("w", 1)]).with("/w", vec![]);
+        let lab = lab(Exec::Bash, false, files).await;
+        let name = "-rf it's $(reboot) `id` \"q\"";
+        lab.ws.create_dir(&lab.node, "/w", name).await.unwrap();
+        assert_eq!(there(&lab, "/w").await, [name]);
+        lab.ws.delete_entry(&lab.node, &format!("/w/{name}"), true).await.unwrap();
+        let commands = lab.server.commands();
+        let removal = commands.iter().find(|c| c.contains("rm -r ")).unwrap();
+        assert!(removal.starts_with(r#"{ rm -r -- '/w/-rf it'\''s $(reboot) `id` "q"'; }"#), "{removal}");
+    }
+
+    #[tokio::test]
+    async fn a_line_break_in_a_name_does_not_reach_another_file() {
+        let files = FakeFiles::default()
+            .with("/", vec![FakeFile::dir("w", 1)])
+            .with("/w", vec![FakeFile::file("app.conf", 1, 1), FakeFile::file("app.conf\nbackup", 1, 1)]);
+        let lab = lab(Exec::Tmsh { bash: true }, false, files).await;
+        let entries = lab.ws.list_dir(&lab.node, "/w").await.unwrap();
+        let odd = entries.iter().find(|e| e.name.contains("backup")).unwrap();
+        lab.ws.delete_entry(&lab.node, &odd.path, false).await.unwrap();
+        assert_eq!(there(&lab, "/w").await, ["app.conf"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_shell_a_folder_is_walked_over_sftp() {
+        let lab = lab(Exec::Refused, true, tree()).await;
+        lab.ws.delete_entry(&lab.node, "/w/d", true).await.unwrap();
+        lab.ws.create_dir(&lab.node, "/w", "n").await.unwrap();
+        assert_eq!(there(&lab, "/w").await, ["n", "a.txt", "to-d"]);
+        assert!(lab.ws.list_dir(&lab.node, "/w/d/deep").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_root_is_not_removed() {
+        let lab = lab(Exec::Bash, false, tree()).await;
+        let error = lab.ws.delete_entry(&lab.node, "/", true).await.unwrap_err().to_string();
+        assert!(!lab.server.commands().iter().any(|c| c.contains("rm ")), "{error}");
+    }
+}

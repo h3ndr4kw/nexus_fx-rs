@@ -22,7 +22,7 @@ use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
-use crate::shell::placeholder::Placeholder;
+use crate::explorer::page::ExplorerPage;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
@@ -163,7 +163,7 @@ pub struct Root {
     host_key_view: Option<AnyView>,
     nexus_page: Entity<NexusView>,
     _nexus_events: gpui::Subscription,
-    file_explorer_page: Entity<Placeholder>,
+    file_explorer_page: Entity<ExplorerPage>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
 }
@@ -191,13 +191,18 @@ impl Root {
                 cx.notify();
             }
         });
+        let focus = cx.focus_handle();
+        let file_explorer_page = {
+            let (workspace, focus) = (workspace.clone(), focus.clone());
+            cx.new(|cx| ExplorerPage::new(workspace, focus, window, cx))
+        };
         Root {
             title,
             nav: Nav::default(),
             // `MainScreen.initialSidebarVisible` defaults to false.
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
-            focus: cx.focus_handle(),
+            focus,
             sidebar_focus: cx.focus_handle(),
             sidebar_index: 0,
             sidebar_focus_pending: false,
@@ -215,7 +220,7 @@ impl Root {
             host_key_view: None,
             nexus_page,
             _nexus_events: nexus_events,
-            file_explorer_page: cx.new(|_| Placeholder::new("File Explorer")),
+            file_explorer_page,
             settings_page,
             _settings_events: settings_events,
             workspace,
@@ -421,6 +426,9 @@ impl Root {
         if self.nav.page == Page::Settings {
             self.settings_page.update(cx, |page, cx| page.shown(cx));
         }
+        if self.nav.page == Page::FileExplorer {
+            self.file_explorer_page.update(cx, |page, cx| page.shown(cx));
+        }
     }
 
     #[cfg(test)]
@@ -431,6 +439,16 @@ impl Root {
     #[cfg(test)]
     pub(crate) fn settings_page(&self) -> &Entity<SettingsPage> {
         &self.settings_page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_explorer_page(&self) -> &Entity<ExplorerPage> {
+        &self.file_explorer_page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_page(&self) -> Page {
+        self.nav.page
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -604,6 +622,17 @@ impl Root {
         };
         if let Some(action) = route_global(&e.keystroke.key, mods, ctx) {
             self.run_global(action, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // The File Explorer has no focus of its own: its keys come from
+        // here, after the global ones (Dart's `Focus.onKeyEvent` of the
+        // view), unless a dialog or the sidebar has the keyboard.
+        if ctx.page == Page::FileExplorer
+            && !ctx.modal_open
+            && !ctx.sidebar_focused
+            && self.file_explorer_page.update(cx, |page, cx| page.on_key(e, window, cx))
+        {
             cx.stop_propagation();
         }
     }
@@ -882,6 +911,9 @@ impl Render for Root {
         // on what is not drawn: the page would have it back, unasked, the
         // next time it is shown.
         if self.nav.page != Page::Settings && self.settings_page.read(cx).holds_focus(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        if self.nav.page != Page::FileExplorer && self.file_explorer_page.read(cx).holds_focus(window, cx) {
             window.focus(&self.focus, cx);
         }
         if let Some(focus) = self.modals.take_focus_request() {
@@ -1164,6 +1196,9 @@ mod shortcut_tests {
         let (root, cx) = cx.add_window_view(|window, cx| Root::new(workspace, "Test".into(), window, cx));
         let focus = root.read_with(cx, |r, _| r.focus.clone());
         cx.update(|window, cx| window.focus(&focus, cx));
+        // The File Explorer page lists its folders on the workspace's
+        // threads once it is shown.
+        cx.executor().allow_parking();
         (root, cx)
     }
 

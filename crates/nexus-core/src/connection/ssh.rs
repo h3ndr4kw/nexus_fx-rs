@@ -147,7 +147,7 @@ pub fn spawn_ssh(
 ) -> ConnectionHandle {
     let (handle, commands) = ConnectionHandle::channel();
     let _ = io.status.send(ConnectionStatus::Connecting);
-    let check = HostCheck { verifier, session, cancel: handle.cancel_signal() };
+    let check = HostCheck { verifier, session, cancel: handle.cancel_signal(), reply_limit: None };
     runtime.spawn(run(spec, size, io, check, commands));
     handle
 }
@@ -170,6 +170,18 @@ struct HostCheck {
     verifier: Arc<HostKeyVerifier>,
     session: Option<u64>,
     cancel: watch::Receiver<bool>,
+    /// How long the server may take to answer a login, and a jump host to
+    /// open its tunnel. A tab waits as long as it takes: the user can close
+    /// it. The File Explorer cannot leave a wait it shares, so it sets one.
+    reply_limit: Option<Duration>,
+}
+
+/// Waits for `future`, no longer than `limit` when there is one.
+async fn within<T>(limit: Option<Duration>, future: impl std::future::Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future).await.ok(),
+        None => Some(future.await),
+    }
 }
 
 struct ClientHandler {
@@ -242,7 +254,7 @@ fn readable(line: &str) -> String {
 }
 
 /// Shows a failure in red and remembers it for the `Failed` message.
-async fn red(io: &ConnectionIo, errors: &mut Vec<String>, text: &str) {
+async fn red(io: Option<&ConnectionIo>, errors: &mut Vec<String>, text: &str) {
     say(io, 31, text).await;
     let line = readable(text);
     if !line.is_empty() {
@@ -252,7 +264,10 @@ async fn red(io: &ConnectionIo, errors: &mut Vec<String>, text: &str) {
 
 /// Progress on screen, as Dart's `_log`: cyan and green lines (the key and
 /// tunnel notices) are informational and are not shown.
-async fn say(io: &ConnectionIo, colour: u8, text: &str) {
+///
+/// A connection without a terminal (the File Explorer's) has no screen.
+async fn say(io: Option<&ConnectionIo>, colour: u8, text: &str) {
+    let Some(io) = io else { return };
     if matches!(colour, 32 | 36) {
         return;
     }
@@ -313,21 +328,7 @@ async fn run(
         },
         None => None,
     };
-    let config = Arc::new(client::Config {
-        preferred: to_russh(&spec.algorithms),
-        keepalive_interval: Some(KEEPALIVE),
-        nodelay: true,
-        ..Default::default()
-    });
-    // The jump hop always uses the default algorithms (Dart builds it with
-    // `buildAlgorithms()` and no arguments): the target's restrictions are
-    // for the target only.
-    let jump_config = Arc::new(client::Config {
-        preferred: to_russh(&build_algorithms("", "")),
-        keepalive_interval: Some(KEEPALIVE),
-        nodelay: true,
-        ..Default::default()
-    });
+    let (config, jump_config) = client_configs(&spec);
 
     // While connecting, Close (or every handle dropped) cancels the attempt,
     // the latest Resize is what the PTY request will use, and Send is dropped
@@ -336,7 +337,12 @@ async fn run(
     let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
     let configs = Configs { target: &config, jump: &jump_config };
     let cancel = check.cancel.clone();
-    let connect = connect_any(&spec, configs, keys, &size, &check, &io);
+    let port = spec.target.port;
+    let shell = |handle: Handle<ClientHandler>, transport: TransportEnd, host: String| {
+        let size = size.clone();
+        async move { open_shell(handle, transport, &host, port, &size).await.map(Box::new) }
+    };
+    let connect = connect_any(&spec, configs, keys, &check, Some(&io), &shell);
     tokio::pin!(connect);
     let outcome = loop {
         tokio::select! {
@@ -358,7 +364,9 @@ async fn run(
         }
     };
     match outcome {
-        Outcome::Connected { session, used_fallback, via } => {
+        Outcome::Connected { mut session, jump, relay, used_fallback, via } => {
+            session.jump = jump;
+            session.relay = relay;
             let _ = io.status.send(ConnectionStatus::Connected { used_fallback, via });
             // A resize that arrived after the PTY size was read is still owed.
             let latest = *size.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,9 +379,39 @@ async fn run(
     }
 }
 
-enum Outcome {
-    Connected { session: Box<Established>, used_fallback: bool, via: Option<String> },
+/// `T` is what the caller made of the authenticated connection: a shell
+/// for a tab, the bare connection for the File Explorer.
+enum Outcome<T> {
+    Connected {
+        session: T,
+        /// The jump connection carrying the session, when there is one.
+        jump: Option<Handle<ClientHandler>>,
+        /// The tasks relaying the tunnel.
+        relay: Option<RelayGuard>,
+        used_fallback: bool,
+        via: Option<String>,
+    },
     Failed(String),
+}
+
+/// The target's configuration and the jump hop's.
+fn client_configs(spec: &SshSpec) -> (Arc<client::Config>, Arc<client::Config>) {
+    let config = Arc::new(client::Config {
+        preferred: to_russh(&spec.algorithms),
+        keepalive_interval: Some(KEEPALIVE),
+        nodelay: true,
+        ..Default::default()
+    });
+    // The jump hop always uses the default algorithms (Dart builds it with
+    // `buildAlgorithms()` and no arguments): the target's restrictions are
+    // for the target only.
+    let jump_config = Arc::new(client::Config {
+        preferred: to_russh(&build_algorithms("", "")),
+        keepalive_interval: Some(KEEPALIVE),
+        nodelay: true,
+        ..Default::default()
+    });
+    (config, jump_config)
 }
 
 #[derive(Clone, Copy)]
@@ -390,28 +428,42 @@ struct Keys<'a> {
 
 /// Tries the primary host, then the fallback. Dropping this future abandons
 /// the attempt, including a pending host-key question or handshake.
-async fn connect_any(
+///
+/// `finish` is given each host that let us in (its connection, the signal
+/// of that connection's end, its name) and makes of it what the caller is
+/// after. When it fails the next host is tried, as for a failed login.
+async fn connect_any<T, F, Fut>(
     spec: &SshSpec,
     configs: Configs<'_>,
     keys: Keys<'_>,
-    size: &SharedSize,
     check: &HostCheck,
-    io: &ConnectionIo,
-) -> Outcome {
+    io: Option<&ConnectionIo>,
+    finish: &F,
+) -> Outcome<T>
+where
+    F: Fn(Handle<ClientHandler>, TransportEnd, String) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<T, AttemptError>> + Send,
+    T: Send,
+{
     match &spec.jump {
-        None => connect_direct(spec, configs.target, keys.target, size, check, io).await,
-        Some(jump) => connect_via_jump(spec, jump, configs, keys, size, check, io).await,
+        None => connect_direct(spec, configs.target, keys.target, check, io, finish).await,
+        Some(jump) => connect_via_jump(spec, jump, configs, keys, check, io, finish).await,
     }
 }
 
-async fn connect_direct(
+async fn connect_direct<T, F, Fut>(
     spec: &SshSpec,
     config: &Arc<client::Config>,
     key: Option<&Arc<PrivateKey>>,
-    size: &SharedSize,
     check: &HostCheck,
-    io: &ConnectionIo,
-) -> Outcome {
+    io: Option<&ConnectionIo>,
+    finish: &F,
+) -> Outcome<T>
+where
+    F: Fn(Handle<ClientHandler>, TransportEnd, String) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<T, AttemptError>> + Send,
+    T: Send,
+{
     let hosts = candidate_hosts(&spec.target);
     let mut errors: Vec<String> = Vec::new();
     for (i, host) in hosts.iter().enumerate() {
@@ -422,10 +474,12 @@ async fn connect_direct(
             let stream = tcp_connect(host, spec.target.port).await?;
             let (handle, transport) =
                 open_client(config, stream, &spec.target, key, host, None, check).await?;
-            open_shell(handle, transport, host, spec.target.port, size).await
+            finish(handle, transport, host.clone()).await
         };
         match attempt.await {
-            Ok(session) => return Outcome::Connected { session: Box::new(session), used_fallback: i > 0, via: None },
+            Ok(session) => {
+                return Outcome::Connected { session, jump: None, relay: None, used_fallback: i > 0, via: None };
+            }
             Err(AttemptError::HostKeyRejected(message)) => {
                 red(io, &mut errors, &format!("✖ {message}")).await;
                 return Outcome::Failed(errors.join("\n"));
@@ -441,15 +495,20 @@ async fn connect_direct(
 /// Primary jump host, then its fallback; through each reachable jump host the
 /// target's primary, then its fallback. The jump connection is dedicated to
 /// this tab and lives as long as the session.
-async fn connect_via_jump(
+async fn connect_via_jump<T, F, Fut>(
     spec: &SshSpec,
     jump: &SshEndpoint,
     configs: Configs<'_>,
     keys: Keys<'_>,
-    size: &SharedSize,
     check: &HostCheck,
-    io: &ConnectionIo,
-) -> Outcome {
+    io: Option<&ConnectionIo>,
+    finish: &F,
+) -> Outcome<T>
+where
+    F: Fn(Handle<ClientHandler>, TransportEnd, String) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<T, AttemptError>> + Send,
+    T: Send,
+{
     let targets = candidate_hosts(&spec.target);
     let mut errors: Vec<String> = Vec::new();
     for (ji, jump_host) in candidate_hosts(jump).iter().enumerate() {
@@ -484,9 +543,14 @@ async fn connect_via_jump(
             }
             let port = spec.target.port;
             let attempt = async {
-                let channel = jump_handle
-                    .channel_open_direct_tcpip(target_host.clone(), port as u32, "127.0.0.1", 0)
+                let opening = jump_handle.channel_open_direct_tcpip(target_host.clone(), port as u32, "127.0.0.1", 0);
+                let channel = within(check.reply_limit, opening)
                     .await
+                    .ok_or_else(|| {
+                        AttemptError::Failed(format!(
+                            "Jump host {jump_host} did not open a tunnel to {target_host}:{port} in time"
+                        ))
+                    })?
                     .map_err(|e| {
                         AttemptError::Failed(format!(
                             "Jump host {jump_host} cannot forward to {target_host}:{port}: {e}"
@@ -505,15 +569,15 @@ async fn connect_via_jump(
                     check,
                 )
                 .await?;
-                let mut session = open_shell(handle, transport, target_host, port, size).await?;
-                session.relay = Some(relay);
-                Ok(session)
+                let session = finish(handle, transport, target_host.clone()).await?;
+                Ok((session, relay))
             };
             match attempt.await {
-                Ok(mut session) => {
-                    session.jump = Some(jump_handle);
+                Ok((session, relay)) => {
                     return Outcome::Connected {
-                        session: Box::new(session),
+                        session,
+                        jump: Some(jump_handle),
+                        relay: Some(relay),
                         used_fallback: ji > 0 || ti > 0,
                         via: Some(jump_host.clone()),
                     };
@@ -645,8 +709,10 @@ where
     };
 
     let user = username_or_root(&ep.username);
-    let authenticated = authenticate(&mut handle, &user, &ep.auth, key)
-        .await
+    let Some(authenticated) = within(check.reply_limit, authenticate(&mut handle, &user, &ep.auth, key)).await else {
+        return Err(failed(format!("{host}:{port} did not answer the login in time")));
+    };
+    let authenticated = authenticated
         .map_err(|e| {
             AttemptError::AuthRefused(format!("Authentication with {host}:{port} failed: {e}"))
         })?;
@@ -823,6 +889,117 @@ async fn authenticate(
         }
     }
     Ok(false)
+}
+
+/// What a command run without a terminal gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    /// The exit status, when the server sent one.
+    pub status: Option<u32>,
+}
+
+/// An authenticated connection with no shell on it: the File Explorer's.
+/// It was made as a tab's is (hosts, jump host, host keys, logins).
+pub(crate) struct SshClient {
+    handle: Handle<ClientHandler>,
+    jump: Option<Handle<ClientHandler>>,
+    relay: Option<RelayGuard>,
+    transport: TransportEnd,
+    /// The host that answered.
+    pub(crate) host: String,
+}
+
+/// Connects and logs in, and opens nothing. `cancel` turning true (or its
+/// sender going) withdraws a host-key question; dropping the future
+/// abandons the attempt. The error is the text to show: the lines a tab
+/// would print in red.
+pub(crate) async fn connect_client(
+    spec: &SshSpec,
+    verifier: Arc<HostKeyVerifier>,
+    cancel: watch::Receiver<bool>,
+    reply_limit: Option<Duration>,
+) -> Result<SshClient, String> {
+    let key = load_key(&spec.target.auth, &spec.home).await?;
+    let jump_key = match &spec.jump {
+        Some(j) => load_key(&j.auth, &spec.home).await.map_err(|m| format!("Jump host: {m}"))?,
+        None => None,
+    };
+    let (config, jump_config) = client_configs(spec);
+    let keys = Keys { target: key.as_ref(), jump: jump_key.as_ref() };
+    let configs = Configs { target: &config, jump: &jump_config };
+    let check = HostCheck { verifier, session: None, cancel, reply_limit };
+    let bare = |handle: Handle<ClientHandler>, transport: TransportEnd, host: String| async move {
+        Ok::<_, AttemptError>((handle, transport, host))
+    };
+    match connect_any(spec, configs, keys, &check, None, &bare).await {
+        Outcome::Connected { session: (handle, transport, host), jump, relay, .. } => {
+            Ok(SshClient { handle, jump, relay, transport, host })
+        }
+        Outcome::Failed(message) if message.is_empty() => Err(format!("Could not connect to {}.", spec.target.host)),
+        Outcome::Failed(message) => Err(message),
+    }
+}
+
+impl SshClient {
+    /// Whether the connection has gone.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.transport.borrow().is_some()
+            || self.handle.is_closed()
+            || self.jump.as_ref().is_some_and(|jump| jump.is_closed())
+    }
+
+    /// Runs `command` on a channel of its own and waits for it to end.
+    /// No limit of time here: that is the caller's.
+    pub(crate) async fn exec(&self, command: &str) -> Result<ExecOutput, String> {
+        let mut channel =
+            self.handle.channel_open_session().await.map_err(|e| format!("Cannot open a channel on {}: {e}", self.host))?;
+        channel.exec(true, command).await.map_err(|e| format!("Cannot run a command on {}: {e}", self.host))?;
+        let (mut stdout, mut stderr, mut status) = (Vec::new(), Vec::new(), None);
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+                Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
+                Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
+                Some(ChannelMsg::Failure) => {
+                    return Err(format!("{} refused to run the command", self.host));
+                }
+                Some(ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+        Ok(ExecOutput {
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            status,
+        })
+    }
+
+    /// A channel on which the server has started `name` (`sftp`).
+    pub(crate) async fn subsystem(&self, name: &str) -> Result<russh::ChannelStream<client::Msg>, String> {
+        let mut channel =
+            self.handle.channel_open_session().await.map_err(|e| format!("Cannot open a channel on {}: {e}", self.host))?;
+        channel.request_subsystem(true, name).await.map_err(|e| format!("{name} request failed: {e}"))?;
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => return Ok(channel.into_stream()),
+                Some(ChannelMsg::Failure) => return Err(format!("{} has no {name} subsystem", self.host)),
+                Some(ChannelMsg::Close) | None => return Err(format!("{} closed the {name} channel", self.host)),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Says goodbye, the target first and then the jump host.
+    pub(crate) async fn close(self) {
+        let SshClient { handle, jump, relay, .. } = self;
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle.disconnect(Disconnect::ByApplication, "", "en")).await;
+        drop(relay);
+        if let Some(jump) = jump {
+            let _ = tokio::time::timeout(Duration::from_secs(2), jump.disconnect(Disconnect::ByApplication, "", "en")).await;
+        }
+    }
 }
 
 /// How long after EOF the reader waits for the exit status and the close.

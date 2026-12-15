@@ -13,7 +13,9 @@ the Ghostty-backed terminal view). That surface was then brought up to the Dart
 app at commit `b9040a3`: sessions as one file each, the shared dialog look, the
 Nexus status bar and the session-end overlay (spec and plan dated 2026-12-09).
 The Settings page followed, from the Dart app at commit `eec7d17` (spec and plan
-dated 2026-12-12); see "Settings" below.
+dated 2026-12-12); see "Settings" below. The File Explorer is built in four
+parts; the first two, browsing and file operations in place, are in (specs and
+plans dated 2026-12-13); see "File Explorer" below.
 
 ## Layout
 
@@ -104,6 +106,47 @@ Not there yet, though the Dart app's screen has them:
 
 The exported file holds the sessions as the session files do, passwords
 included (as `enc:v1:` values).
+
+## File Explorer
+
+The File Explorer page (File Explorer in the sidebar, Alt+3, Ctrl+Shift+E)
+browses folders in one or two panes, in tabs. A pane shows this computer or an
+SSH node: a saved SSH session or a host typed in the node picker. It browses,
+and it deletes, renames and makes files and folders.
+
+| What | How |
+|---|---|
+| Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |
+| Panes | `Tab` or `Ctrl+H` / `Ctrl+L` picks the pane; `Ctrl+D` shows one or two; the handle between them is dragged (two clicks: half each). |
+| Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Other credentials can be given for one choice; they are not saved. |
+| Moving | `Up`/`k`, `Down`/`j`, `PageUp`, `PageDown`, `Home`, `End`; `Enter`/`Right`/`l` enters a folder; `Backspace`/`Left`/`h` goes up; a crumb of the path or the typed path (the pencil) goes anywhere. The wheel moves the cursor. |
+| Marking | `Space`, `Shift` with the moving keys, `Ctrl+A`, `Ctrl+click`, `Shift+click`, the cell at the left of a row. `Esc` lets go. |
+| Filter | `/` filters the list as it is typed; `Esc` closes it. |
+| Order | A click on Name, Size or Modified; a second click turns it round. Kept in `settings.yaml`, for every pane. |
+| Look | `Ctrl+Shift+S` (or the button in the status bar): density, font, icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
+| Delete | `d` or `Delete`: the marked rows, or the row of the cursor. It asks first (`Cancel` has the focus; `y` / `n`) and cannot be undone: nothing goes to the Recycle Bin. |
+| Rename, new | `r` renames one item; `n` makes a file, `Shift+N` a folder. A name that is taken is refused. |
+| Menus | The right button on a row or below the rows: the same, and `Copy Path`. |
+| Help | `F1` or `?`. |
+| Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
+
+A remote folder is read over SFTP. Where a node has none, or SFTP refuses a
+folder, it is read with `ls -la` over the same connection. A node whose login
+shell is tmsh (an F5) is read with `ls -la` through `run util bash`; the user
+then needs bash access, and is told so when it is missing. Two panes on one
+node share one connection. A folder that takes longer than 30 s is an error
+with `Retry`.
+
+On a node these are done over SFTP, or with `mkdir`, `mv` and `rm` where SFTP
+cannot (through `run util bash` on an F5), as the user of the connection. A
+command that fails, or does not say how it ended, is reported as failed. A link
+to a folder is removed or renamed itself; what it leads to stays. A pane takes
+one operation at a time, and every pane showing a changed folder is read again.
+
+Not there yet, though the Dart app has them: copying and moving, and uploads
+and downloads (part 3); editing, comparing, archives, the terminal beside a pane
+and "open in the other pane" (part 4). Their buttons, menu items and shortcuts
+are not shown until they work. `Enter` on a file does nothing yet.
 
 ## Commands
 

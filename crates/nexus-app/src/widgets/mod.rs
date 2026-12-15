@@ -7,3 +7,4 @@ pub mod field;
 pub mod menu;
 pub mod fuzzy;
 pub mod fuzzy_dropdown;
+pub mod tab_strip;

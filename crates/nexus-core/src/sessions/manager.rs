@@ -67,7 +67,7 @@ impl std::fmt::Debug for ResolvedRoute {
 }
 
 impl ResolvedRoute {
-    fn direct(target: SessionProfile) -> ResolvedRoute {
+    pub(crate) fn direct(target: SessionProfile) -> ResolvedRoute {
         ResolvedRoute {
             target,
             jump_host: None,
