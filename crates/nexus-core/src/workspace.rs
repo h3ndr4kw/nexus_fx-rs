@@ -13,6 +13,8 @@ use crate::connection::local::spawn_local;
 use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::files::links::LinkCache;
+use crate::files::transfer::manager::{Center, Nodes};
+use crate::files::transfer::{ConflictChoice, LINGER, TransferEvent, TransferRequest, TransferSnapshot};
 use crate::files::ops::{already_exists, local_create_dir, local_create_file, local_delete, local_rename, no_longer_exists};
 use crate::files::{FileEntry, FilesError, NodeTarget, RemoteLink, remote_child, remote_parent, validate_new_name};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
@@ -190,6 +192,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     text(a) == text(b)
 }
 
+type TransferSubscribers = Arc<Mutex<Vec<UnboundedSender<TransferEvent>>>>;
+
+/// The File Explorer's connections, for the transfers.
+struct LinkSource {
+    links: Arc<LinkCache>,
+    verifier: Arc<HostKeyVerifier>,
+}
+
+impl Nodes for LinkSource {
+    fn link<'a>(
+        &'a self,
+        target: &'a NodeTarget,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Arc<RemoteLink>, FilesError>> + Send + 'a>> {
+        Box::pin(self.links.get(target, &self.verifier))
+    }
+}
+
 struct Inner {
     paths: AppPaths,
     settings: Arc<Mutex<SettingsStore>>,
@@ -207,7 +226,9 @@ struct Inner {
     open: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     next_id: AtomicU64,
     /// The File Explorer's connections.
-    links: LinkCache,
+    links: Arc<LinkCache>,
+    transfers: Arc<Center>,
+    transfer_subscribers: TransferSubscribers,
 }
 
 impl Inner {
@@ -484,6 +505,13 @@ impl Workspace {
         let sessions = Arc::new(Mutex::new(open_sessions(&paths, lock(&settings).get(), &import)));
         let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
         let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
+        let links = Arc::new(LinkCache::default());
+        let transfer_subscribers: TransferSubscribers = Arc::default();
+        let told = transfer_subscribers.clone();
+        let nodes = Arc::new(LinkSource { links: links.clone(), verifier: verifier.clone() });
+        let transfers = Center::new(runtime.clone(), nodes, Some(LINGER), move |event| {
+            lock(&told).retain(|tx| tx.send(event.clone()).is_ok());
+        });
         Workspace {
             inner: Arc::new(Inner {
                 paths,
@@ -498,7 +526,9 @@ impl Workspace {
                 subscribers: Mutex::new(Vec::new()),
                 open: Mutex::new(BTreeMap::new()),
                 next_id: AtomicU64::new(1),
-                links: LinkCache::default(),
+                links,
+                transfers,
+                transfer_subscribers,
             }),
         }
     }
@@ -567,6 +597,76 @@ impl Workspace {
         let import = lock(&inner.import).clone();
         let sessions = open_sessions(&inner.paths, &settings, &import);
         *lock(&inner.sessions) = sessions;
+    }
+
+    // ---- transfers ----
+
+    /// Every change of the transfer list, and each job once when it ends.
+    pub fn subscribe_transfers(&self) -> UnboundedReceiver<TransferEvent> {
+        let (tx, rx) = unbounded_channel();
+        lock(&self.inner.transfer_subscribers).push(tx);
+        rx
+    }
+
+    /// Puts a copy or move in the queue and returns its number at once.
+    pub fn enqueue_transfer(&self, request: TransferRequest) -> u64 {
+        self.inner.transfers.enqueue(request)
+    }
+
+    pub fn transfers(&self) -> Vec<TransferSnapshot> {
+        self.inner.transfers.snapshots()
+    }
+
+    pub fn has_active_transfers(&self) -> bool {
+        self.inner.transfers.has_active()
+    }
+
+    /// The mean progress of the jobs under way, for the taskbar.
+    pub fn transfer_progress(&self) -> Option<f64> {
+        self.inner.transfers.aggregate_progress()
+    }
+
+    pub fn cancel_transfer(&self, id: u64) {
+        self.inner.transfers.cancel(id);
+    }
+
+    pub fn pause_transfer(&self, id: u64) {
+        self.inner.transfers.pause(id);
+    }
+
+    pub fn resume_transfer(&self, id: u64) {
+        self.inner.transfers.resume(id);
+    }
+
+    pub fn pause_all_transfers(&self) {
+        self.inner.transfers.pause_all();
+    }
+
+    pub fn resume_all_transfers(&self) {
+        self.inner.transfers.resume_all();
+    }
+
+    pub fn cancel_all_transfers(&self) {
+        self.inner.transfers.cancel_all();
+    }
+
+    pub fn dismiss_transfer(&self, id: u64) {
+        self.inner.transfers.dismiss(id);
+    }
+
+    pub fn clear_finished_transfers(&self) {
+        self.inner.transfers.clear_finished();
+    }
+
+    /// A new job for what a failed or cancelled one left undone.
+    pub fn retry_transfer(&self, id: u64) -> Option<u64> {
+        self.inner.transfers.retry(id)
+    }
+
+    /// Answers the name the job waits on, `dest_path`: another name, asked
+    /// since, is not answered by it.
+    pub fn resolve_transfer_conflict(&self, id: u64, choice: ConflictChoice, for_all: bool, dest_path: &str) {
+        self.inner.transfers.resolve(id, choice, for_all, dest_path);
     }
 
     /// Every receiver gets every event emitted after it was created.

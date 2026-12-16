@@ -13,6 +13,7 @@ use nexus_core::files::{ExplorerFont, FileEntry, SortKey, crumbs};
 use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
+use crate::explorer::drop::{FileDrag, can_drop_into};
 use crate::explorer::icons::entry_icon;
 use crate::explorer::model::{Body, DIVIDER_WIDTH, Pane, Side, column_widths, dual_widths, idle_status, source_label, tab_label, top_for};
 use crate::explorer::page::{ExplorerPage, Tone, loading_text};
@@ -390,8 +391,27 @@ impl ExplorerPage {
         };
         let (glyph, tint) = entry_icon(entry, self.prefs.icons);
         let glyph_color = if marked { p.success } else { tint.color(p) };
+        let icons = self.prefs.icons;
+        let drag = self.drag_of(side, entry);
+        // A folder takes what is dropped on it; `..` leads to its parent.
+        let folder = entry.is_dir.then(|| {
+            let name = if entry.is_parent() { "Parent Folder (..)".to_string() } else { entry.name.clone() };
+            (entry.path.clone(), name, pane.target.clone())
+        });
+        let drop_on = folder.as_ref().map(|(dir, name, _)| {
+            let (dir, name) = (dir.clone(), name.clone());
+            cx.listener(move |this, drag: &FileDrag, window, cx| this.dropped(drag, side, dir.clone(), name.clone(), window, cx))
+        });
         div()
             .id(("fe-row", side.index() * 1_000_000 + index))
+            .when_some(drag, move |d, drag| d.on_drag(drag, move |drag, _, _, cx| drag.chip(cx, icons)))
+            .when_some(folder.zip(drop_on), move |d, ((dir, _, target), on_drop)| {
+                d.can_drop(move |any, _, _| any.downcast_ref::<FileDrag>().is_some_and(|drag| can_drop_into(drag, &target, &dir)))
+                    .drag_over::<FileDrag>(move |s, _, _, _| {
+                        s.bg(p.primary.with_alpha(0.2).hsla()).border_1().border_color(p.primary.hsla()).rounded(px(2.0))
+                    })
+                    .on_drop(on_drop)
+            })
             .debug_selector(move || format!("fe-row-{}-{index}", side.name()))
             .h(px(density.row_height()))
             .flex_shrink_0()
@@ -633,6 +653,15 @@ impl ExplorerPage {
             .flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.activate(side, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.activate(side, cx)))
+            .can_drop({
+                let (target, dir) = (pane.target.clone(), pane.path.clone());
+                move |any, _, _| any.downcast_ref::<FileDrag>().is_some_and(|drag| drag.side != side || can_drop_into(drag, &target, &dir))
+            })
+            .drag_over::<FileDrag>(move |s, _, _, _| s.bg(p.primary.with_alpha(0.08).hsla()).border_1().border_color(p.primary.with_alpha(0.6).hsla()))
+            .on_drop({
+                let dir = pane.path.clone();
+                cx.listener(move |this, drag: &FileDrag, window, cx| this.dropped(drag, side, dir.clone(), dir.clone(), window, cx))
+            })
             .child(self.header(side, pane, active, pane_width, p, cx))
             .child(div().h(px(6.0)).flex_shrink_0())
             .when(pane.state.filtering(), |d| d.child(self.filter_bar(side, pane, p, cx)))

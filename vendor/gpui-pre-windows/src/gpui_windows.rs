@@ -15,6 +15,7 @@ mod keyboard;
 mod platform;
 mod system_notifications;
 mod system_settings;
+mod taskbar_progress;
 mod ui_zoom;
 mod util;
 mod vsync;
@@ -40,6 +41,7 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
+pub use taskbar_progress::set_taskbar_progress;
 pub use ui_zoom::{set_ui_zoom, ui_zoom};
 pub(crate) use ui_zoom::WM_GPUI_UI_ZOOM_CHANGED;
 

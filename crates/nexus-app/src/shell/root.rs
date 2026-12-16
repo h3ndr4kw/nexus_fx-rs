@@ -23,6 +23,7 @@ use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::explorer::page::ExplorerPage;
+use crate::shell::transfer_bar::TransferBar;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
@@ -164,6 +165,7 @@ pub struct Root {
     nexus_page: Entity<NexusView>,
     _nexus_events: gpui::Subscription,
     file_explorer_page: Entity<ExplorerPage>,
+    transfer_bar: Entity<TransferBar>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
 }
@@ -196,6 +198,19 @@ impl Root {
             let (workspace, focus) = (workspace.clone(), focus.clone());
             cx.new(|cx| ExplorerPage::new(workspace, focus, window, cx))
         };
+        let transfer_bar = {
+            let workspace = workspace.clone();
+            cx.new(|cx| TransferBar::new(workspace, cx))
+        };
+        // Alt+F4 and the system menu ask like the close button does.
+        window.on_window_should_close(cx, |window, cx| {
+            let Some(Some(root)) = window.root::<Root>() else { return true };
+            if !root.read(cx).workspace.has_active_transfers() {
+                return true;
+            }
+            window.defer(cx, move |window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+            false
+        });
         Root {
             title,
             nav: Nav::default(),
@@ -221,6 +236,7 @@ impl Root {
             nexus_page,
             _nexus_events: nexus_events,
             file_explorer_page,
+            transfer_bar,
             settings_page,
             _settings_events: settings_events,
             workspace,
@@ -539,21 +555,52 @@ impl Root {
     /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Exit {}?", self.title);
-        // Dart adds a note about running file transfers; there are none yet.
+        let active = self.workspace.transfers().iter().filter(|job| job.is_active()).count();
+        let note = if active > 0 { format!(" {active} file transfer(s) still running will be cancelled.") } else { String::new() };
         let body = format!(
-            "Are you sure you want to exit {}? Any running terminal sessions will be terminated.",
+            "Are you sure you want to exit {}? Any running terminal sessions will be terminated.{note}",
             self.title
         );
         let spec = ConfirmSpec::new(title, body).confirm_label("Exit").danger().icon(IconName::Logout);
         // Dialogs open through the root, which is being updated right now.
+        let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
-            app_confirm(window, cx, spec, |exit, window, _| {
+            app_confirm(window, cx, spec, move |exit, window, _| {
                 // `_quitNow`: the window goes at once, as with the title
                 // bar's close button. The app ends with its last window and
                 // `flush_for_exit` then gives the session logs a moment.
                 // Dart's `ClipboardTempStore.cleanup()` has no Rust store to
                 // clean.
                 if exit {
+                    workspace.cancel_all_transfers();
+                    window.remove_window();
+                }
+            });
+        });
+    }
+
+    /// The close button and Alt+F4 (`onWindowClose`): the window goes at
+    /// once, unless file transfers are running; then it asks first.
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.workspace.transfers().iter().filter(|job| job.is_active()).count();
+        if active == 0 {
+            window.remove_window();
+            return;
+        }
+        let spec = ConfirmSpec::new(
+            "File transfers still running",
+            format!(
+                "{active} file transfer(s) are still running. Quitting cancels them and may leave incomplete files at the destination."
+            ),
+        )
+        .confirm_label("Cancel transfers & quit")
+        .cancel_label("Keep running")
+        .danger();
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            app_confirm(window, cx, spec, move |quit, window, _| {
+                if quit {
+                    workspace.cancel_all_transfers();
                     window.remove_window();
                 }
             });
@@ -1000,6 +1047,8 @@ impl Render for Root {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)
             .child(row.child(body))
+            // App-wide, at the bottom of the window: every page sees it.
+            .child(self.transfer_bar.clone())
             .children(
                 self.modals
                     .layers()

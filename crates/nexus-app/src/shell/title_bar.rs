@@ -179,7 +179,13 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
         .hover(|s| s.bg(CLOSE_HOVER.hsla()))
         .tooltip(dart_tooltip(CLOSE_TOOLTIP))
         .tooltip_show_delay(TOOLTIP_WAIT)
-        .on_click(|_, window, _| window.remove_window())
+        .on_click(|_, window, cx| {
+            window.defer(cx, |window, cx| {
+                if let Some(Some(root)) = window.root::<crate::shell::root::Root>() {
+                    root.update(cx, |root, cx| root.request_close(window, cx));
+                }
+            });
+        })
         .child(
             svg()
                 .path(IconName::Close.path())

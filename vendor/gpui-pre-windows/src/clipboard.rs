@@ -78,7 +78,8 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
             match entry {
                 ClipboardEntry::String(string) => write_string(string)?,
                 ClipboardEntry::Image(image) => write_image(image)?,
-                ClipboardEntry::ExternalPaths(_) => {}
+                // NexusFX patch: files, as Windows Explorer puts them.
+                ClipboardEntry::ExternalPaths(paths) => write_files(paths.paths())?,
             }
         }
         Ok(())
@@ -145,6 +146,24 @@ where
             Err(e) => log::error!("dragged file name is not UTF-16: {}", e),
         }
     }
+}
+
+/// NexusFX patch: `CF_HDROP`, a `DROPFILES` header (the list at byte 20, no
+/// point, not a non-client drop, wide characters) and the paths, each ended
+/// by a zero, the list by one more.
+fn write_files(paths: &[std::path::PathBuf]) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut bytes: Vec<u8> = Vec::new();
+    for field in [20u32, 0, 0, 0, 1] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    for path in paths {
+        for unit in path.as_os_str().encode_wide().chain(std::iter::once(0)) {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    set_clipboard_bytes(&bytes, CF_HDROP.0 as u32)
 }
 
 fn set_clipboard_bytes<T>(data: &[T], format: u32) -> Result<()> {

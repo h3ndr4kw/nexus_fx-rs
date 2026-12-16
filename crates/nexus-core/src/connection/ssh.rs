@@ -976,6 +976,15 @@ impl SshClient {
         })
     }
 
+    /// A channel on which `command` runs: what it prints comes as it is
+    /// printed, and it can be sent bytes.
+    pub(crate) async fn open_exec(&self, command: &str) -> Result<russh::Channel<client::Msg>, String> {
+        let channel =
+            self.handle.channel_open_session().await.map_err(|e| format!("Cannot open a channel on {}: {e}", self.host))?;
+        channel.exec(true, command).await.map_err(|e| format!("Cannot run a command on {}: {e}", self.host))?;
+        Ok(channel)
+    }
+
     /// A channel on which the server has started `name` (`sftp`).
     pub(crate) async fn subsystem(&self, name: &str) -> Result<russh::ChannelStream<client::Msg>, String> {
         let mut channel =

@@ -63,6 +63,9 @@ pub struct ExplorerPage {
     status_timer: Option<Task<()>>,
     pub(super) drag: Option<Drag>,
     pub(super) divider_hover: bool,
+    _transfers: Task<()>,
+    /// Downloads for the clipboard: what each is to put there.
+    pub(super) clipboard_jobs: std::collections::HashMap<u64, Vec<std::path::PathBuf>>,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -82,6 +85,14 @@ impl ExplorerPage {
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
             Prefs::read(settings.get())
         };
+        let mut events = workspace.subscribe_transfers();
+        let transfers = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                if this.update(cx, |page, cx| page.on_transfer_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut page = ExplorerPage {
             workspace,
             focus,
@@ -99,6 +110,8 @@ impl ExplorerPage {
             status_timer: None,
             drag: None,
             divider_hover: false,
+            _transfers: transfers,
+            clipboard_jobs: Default::default(),
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -720,8 +733,18 @@ impl ExplorerPage {
             let targets = self.targets(side);
             let suffix = if targets.len() > 1 { format!(" ({} items)", targets.len()) } else { String::new() };
             let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
+            items.push(self.menu_item(cx, format!("Copy to Clipboard{suffix}"), Some(IconName::CopyRounded), Some("Ctrl+C"), true, move |this, _, cx| {
+                this.copy_to_clipboard(side, cx)
+            }));
             items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
                 this.copy_paths(paths.clone(), cx)
+            }));
+            let other = self.other_pane_label(side);
+            items.push(self.menu_item(cx, format!("Copy to {other}{suffix}"), Some(IconName::FileCopyOutlined), Some("C"), true, move |this, window, cx| {
+                this.ask_transfer(side, false, window, cx)
+            }));
+            items.push(self.menu_item(cx, format!("Move to {other}{suffix}"), Some(IconName::DriveFileMoveOutlined), Some("M"), true, move |this, window, cx| {
+                this.ask_transfer(side, true, window, cx)
             }));
             let one = targets.len() == 1;
             items.push(self.menu_item(cx, "Rename", Some(IconName::EditOutlined), Some("R"), one, move |this, window, cx| {
@@ -792,14 +815,17 @@ impl ExplorerPage {
         show_popup_menu(window, cx, at, items);
     }
 
-    /// `New File` and `New Folder`, in both menus.
-    fn new_items(&self, side: Side, cx: &mut Context<Self>) -> [MenuItem; 2] {
+    /// `New File`, `New Folder` and `Paste from Clipboard`, in both menus.
+    fn new_items(&self, side: Side, cx: &mut Context<Self>) -> [MenuItem; 3] {
         [
             self.menu_item(cx, "New File", Some(IconName::InsertDriveFileOutlined), Some("N"), true, move |this, window, cx| {
                 this.ask_new(side, false, window, cx)
             }),
             self.menu_item(cx, "New Folder", Some(IconName::CreateNewFolderOutlined), Some("Shift+N"), true, move |this, window, cx| {
                 this.ask_new(side, true, window, cx)
+            }),
+            self.menu_item(cx, "Paste from Clipboard", Some(IconName::ContentPasteGo), Some("Ctrl+V"), true, move |this, _, cx| {
+                this.paste_from_clipboard(side, cx)
             }),
         ]
     }
@@ -914,6 +940,8 @@ impl ExplorerPage {
                 ("=" | "+" | "add", _) => self.zoom(true, cx),
                 ("-" | "subtract", _) => self.zoom(false, cx),
                 ("s", true) => self.show_appearance(window, cx),
+                ("c", false) => self.copy_to_clipboard(side, cx),
+                ("v", false) => self.paste_from_clipboard(side, cx),
                 ("a", false) => {
                     self.tab_mut().pane_mut(side).state.toggle_select_all();
                     cx.notify();
@@ -953,6 +981,11 @@ impl ExplorerPage {
             "r" if !m.shift => {
                 if !e.is_held {
                     self.ask_rename(side, window, cx);
+                }
+            }
+            "c" | "m" if !m.shift && !m.control && !m.alt => {
+                if !e.is_held {
+                    self.ask_transfer(side, key == "m", window, cx);
                 }
             }
             "n" => {

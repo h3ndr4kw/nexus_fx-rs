@@ -177,6 +177,8 @@ pub struct RemoteLink {
     /// Whether tmsh lets this user run bash, kept once tmsh has said. A
     /// question that got no answer is asked again by the next command.
     bash: OnceCell<Result<(), String>>,
+    /// Whether what is sent to a command through tmsh reaches bash.
+    stdin: OnceCell<bool>,
 }
 
 impl RemoteLink {
@@ -216,7 +218,7 @@ impl RemoteLink {
         };
         // Without SFTP the shell is the only road, whatever the probe said.
         let shell = echoed || !matches!(road, Road::Sftp(_));
-        Ok(RemoteLink { client, road, shell, bash: OnceCell::new() })
+        Ok(RemoteLink { client, road, shell, bash: OnceCell::new(), stdin: OnceCell::new() })
     }
 
     /// Whether the login shell is tmsh (an F5).
@@ -244,6 +246,16 @@ impl RemoteLink {
         if !self.is_tmsh() {
             return self.client.exec(command).await.map_err(FilesError);
         }
+        self.bash_allowed().await?;
+        let out = self.client.exec(&shell::tmsh_wrap(command)).await.map_err(FilesError)?;
+        if shell::tmsh_refused(&out.stdout) {
+            return Err(FilesError(shell::tmsh_rejected(&out.stdout)));
+        }
+        Ok(out)
+    }
+
+    /// Whether tmsh lets this user run bash; its refusal is the error.
+    async fn bash_allowed(&self) -> Result<(), FilesError> {
         let allowed = self
             .bash
             .get_or_try_init(|| async {
@@ -261,14 +273,7 @@ impl RemoteLink {
                 }
             })
             .await?;
-        if let Err(message) = allowed {
-            return Err(FilesError(message.clone()));
-        }
-        let out = self.client.exec(&shell::tmsh_wrap(command)).await.map_err(FilesError)?;
-        if shell::tmsh_refused(&out.stdout) {
-            return Err(FilesError(shell::tmsh_rejected(&out.stdout)));
-        }
-        Ok(out)
+        allowed.clone().map_err(FilesError)
     }
 
     /// What the folder `dir` holds: folders first and then by name, with
@@ -341,6 +346,10 @@ impl RemoteLink {
 
 #[path = "remote_ops.rs"]
 mod ops;
+#[path = "remote_io.rs"]
+mod io;
+pub use io::{Child, Flow, IDLE, Seen};
+pub(crate) use io::pump;
 
 fn arranged(mut entries: Vec<FileEntry>, dir: &str) -> Vec<FileEntry> {
     sort_entries(&mut entries, SortKey::Name, false);

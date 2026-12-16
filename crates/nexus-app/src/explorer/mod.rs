@@ -1,12 +1,15 @@
 //! The File Explorer page, part 1: browsing this computer and SSH nodes
 //! in one or two panes.
 
+pub mod clipboard;
 pub mod dialogs;
+pub mod drop;
 pub mod icons;
 pub mod model;
 pub mod ops;
 pub mod page;
 pub mod picker;
+pub mod transfer;
 pub mod view;
 
 #[cfg(test)]

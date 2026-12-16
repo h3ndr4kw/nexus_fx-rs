@@ -797,3 +797,188 @@ fn the_menus_offer_the_operations(cx: &mut TestAppContext) {
     let dir = home.join("work");
     assert_eq!(text, [dir.join("beta.txt"), dir.join("gamma.log")].map(|p| p.to_string_lossy().into_owned()).join("\n"));
 }
+
+// ---- copy and move to the other pane ----
+
+#[gpui::test]
+fn c_and_m_carry_the_rows_to_the_folder_of_the_other_pane(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let (dir, dest) = (home.join("work"), home.join("dest"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let to = dest.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Right, to.clone(), cx));
+    wait(cx, &page, "dest on the right", loaded);
+
+    // On `..` there is nothing to carry.
+    cx.simulate_keystrokes("c");
+    assert_eq!(status(&page, cx), "No item selected to copy.");
+    cx.simulate_keystrokes("m");
+    assert_eq!(status(&page, cx), "No item selected to move.");
+    assert_eq!(modal_count(&root, cx), 0);
+
+    // Asked first; no starts it.
+    cx.simulate_keystrokes("j j c");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("n");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(!dest.join("beta.txt").exists());
+
+    cx.simulate_keystrokes("c y");
+    finished(cx, &page, &format!("Copied 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"12345");
+    assert!(dir.join("beta.txt").exists(), "a copy leaves the source");
+    page.read_with(cx, |p, _| assert!(p.names(Side::Right).contains(&"beta.txt".to_string())));
+
+    cx.simulate_keystrokes("j m y");
+    finished(cx, &page, &format!("Moved 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("gamma.log")).unwrap().len(), 3000);
+    assert!(!dir.join("gamma.log").exists(), "a move takes the source");
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt"]);
+}
+
+// ---- the system clipboard ----
+
+#[gpui::test]
+fn ctrl_c_and_ctrl_v_carry_files_through_the_clipboard(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let (dir, dest) = (home.join("work"), home.join("dest"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let to = dest.to_string_lossy().into_owned();
+
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(status(&page, cx), "No item selected to copy.");
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(status(&page, cx), "Clipboard has no files or image to paste.");
+
+    cx.simulate_keystrokes("j j ctrl-c");
+    assert_eq!(status(&page, cx), "Copied 1 item(s) to clipboard");
+    let held = cx.read_from_clipboard().expect("the clipboard has the file");
+    let paths: Vec<_> = held
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            gpui::ClipboardEntry::ExternalPaths(p) => Some(p.paths().to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(paths, [dir.join("beta.txt")]);
+
+    // Pasted into the folder of the pane that has the keys.
+    page.update(cx, |p, cx| p.go_to(Side::Left, to.clone(), cx));
+    wait(cx, &page, "dest on the left", loaded);
+    cx.simulate_keystrokes("ctrl-v");
+    finished(cx, &page, &format!("Copied 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"12345");
+    assert!(dir.join("beta.txt").exists());
+}
+
+// ---- dragging rows ----
+
+/// Presses on `from`, drags to `to` and lets go.
+fn drag_rows(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+    let down = cx.debug_bounds(from).unwrap_or_else(|| panic!("{from} is not drawn")).center();
+    let up = cx.debug_bounds(to).unwrap_or_else(|| panic!("{to} is not drawn")).center();
+    let held = Some(MouseButton::Left);
+    cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(down.x + px(30.0), down.y), held, Modifiers::default());
+    cx.simulate_mouse_move(up, held, Modifiers::default());
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn rows_dragged_to_the_other_pane_ask_copy_or_move(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let (dir, dest) = (home.join("work"), home.join("dest"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let to = dest.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Right, to.clone(), cx));
+    wait(cx, &page, "dest on the right", loaded);
+
+    // Esc leaves everything as it was.
+    drag_rows(cx, "fe-row-left-2", "fe-pane-right");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(!dest.join("beta.txt").exists());
+
+    drag_rows(cx, "fe-row-left-2", "fe-pane-right");
+    cx.simulate_keystrokes("c");
+    finished(cx, &page, &format!("Copied 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"12345");
+    assert!(dir.join("beta.txt").exists());
+
+    drag_rows(cx, "fe-row-left-3", "fe-pane-right");
+    cx.simulate_keystrokes("m");
+    finished(cx, &page, &format!("Moved 1 item(s) to {to}"));
+    assert!(dest.join("gamma.log").exists() && !dir.join("gamma.log").exists());
+}
+
+#[gpui::test]
+fn a_row_dragged_onto_a_folder_of_its_pane_is_moved_into_it(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+    drag_rows(cx, "fe-row-left-3", "fe-row-left-1");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("n");
+    assert!(dir.join("gamma.log").exists());
+    drag_rows(cx, "fe-row-left-3", "fe-row-left-1");
+    cx.simulate_keystrokes("y");
+    let into = dir.join("alpha").to_string_lossy().into_owned();
+    finished(cx, &page, &format!("Moved 1 item(s) to {into}"));
+    assert!(dir.join("alpha").join("gamma.log").exists() && !dir.join("gamma.log").exists());
+    // A folder is not dropped on itself.
+    drag_rows(cx, "fe-row-left-1", "fe-row-left-1");
+    assert_eq!(modal_count(&root, cx), 0);
+}
+
+// ---- closing while files are on their way ----
+
+#[gpui::test]
+fn closing_with_a_transfer_under_way_asks_first(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dest = home.join("dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("beta.txt"), b"mine").unwrap();
+    let to = dest.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Right, to.clone(), cx));
+    wait(cx, &page, "dest on the right", loaded);
+
+    // The name is taken: the job waits for a word, so it is under way.
+    cx.simulate_keystrokes("j j c y");
+    let workspace = root.read_with(cx, |r, _| r.workspace().clone());
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if workspace.transfers().iter().any(|job| job.conflict.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(workspace.has_active_transfers());
+    assert_eq!(workspace.transfer_progress(), Some(0.0));
+
+    root.update_in(cx, |r, window, cx| r.request_close(window, cx));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1, "it asks before the window goes");
+    // Keep running: nothing is cancelled.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(workspace.has_active_transfers());
+
+    let job = workspace.transfers().remove(0);
+    let asked = job.conflict.expect("a name is asked").dest_path;
+    // An answer for another name is not taken.
+    workspace.resolve_transfer_conflict(job.id, nexus_core::files::transfer::ConflictChoice::Replace, false, "elsewhere");
+    assert!(workspace.transfers()[0].conflict.is_some());
+    workspace.resolve_transfer_conflict(job.id, nexus_core::files::transfer::ConflictChoice::Skip, false, &asked);
+    finished(cx, &page, &format!("Copied 0 item(s), skipped 1 to {to}"));
+    assert!(!workspace.has_active_transfers());
+    assert_eq!(workspace.transfer_progress(), None);
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"mine");
+}

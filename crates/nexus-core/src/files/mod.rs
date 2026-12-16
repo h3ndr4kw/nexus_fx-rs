@@ -12,6 +12,7 @@ pub mod prefs;
 pub mod remote;
 pub mod service;
 pub mod shell;
+pub mod transfer;
 
 pub use entry::{FileEntry, SortKey, format_modified_in, format_size, sort_entries};
 pub use local::{
