@@ -109,3 +109,170 @@ diff, mesin arsip, dan panel terminal di dalam halaman File Explorer.
 1. Anda setujui pemecahan dan enam keputusan di atas.
 2. 4A: rancangan rinci, rencana, bangun, review, merge. Lalu 4B, 4C, 4D dengan cara sama.
 3. Pencocokan akhir berdampingan dengan aplikasi Dart, uji di server Linux dan F5 asli.
+
+---
+
+# Tahap 4A (rinci): buka, lihat/sunting, merge
+
+Disetujui pemilik 2026-12-16: pemecahan 4A sampai 4D dan enam keputusan di bagian 5.
+
+## 8. Yang dibangun
+
+### 8.1 Membuka berkas
+
+`Enter`, `Right`, `l` pada berkas (bagian 1 tidak melakukan apa-apa), `o` atau `v` pada baris
+kursor (juga pada folder, seperti Dart: `o`/`v` memanggil alur yang sama), dan menu baris
+**Open / View** (untuk folder tetap **Open**). Alur, urut seperti Dart:
+
+1. **Ekstensi aplikasi bawaan** (daftar Dart, tanpa beda huruf besar/kecil): `doc docx dot dotx
+   rtf odt xls xlsx xlsm xlsb xlt xltx ods ppt pptx pps ppsx odp pdf vsd vsdx one msg eml png
+   jpg jpeg gif bmp webp svg ico tif tiff mp3 wav mp4 mkv avi mov wmv zip rar 7z tar gz tgz
+   iso exe msi html htm`. Berkas node diunduh dulu (8.2). Status: `Opening '<nama>' with the
+   default application...`; bila gagal `No default application could open '<nama>'.`. Berkas
+   node yang dapat dijalankan: pertanyaan dulu (keputusan 3 bagian 5, 8.4).
+2. **`.log` atau `.txt`**: dialog **OPEN WITH** (8.3). Pilihan selain penampil bawaan: unduh bila
+   node (`Downloading '<nama>' for preview in <editor>...`), jalankan editor (`Opening '<nama>'
+   in <editor>...`); editor tak ada: `<editor> is not installed or failed to launch.` dan dialog
+   **EDITOR NOT FOUND** (`<editor> is not installed or executable not found on this system.` /
+   `Unable to open '<nama>'. Please make sure <editor> is installed and available in your
+   PATH.`). Unduhan gagal: `Failed to download '<nama>': <galat>` dan dialog **DOWNLOAD
+   FAILED** (`Failed to download remote file '<nama>'.`).
+3. **`.pcap`, `.pcapng`, `.cap`**: dari node, dialog **REMOTE PCAP FILE** (`Cannot open remote
+   pcap '<nama>' directly in Wireshark GUI.` / `Please copy/transfer this file to the Local
+   Filesystem first, then open it in Wireshark.`) dan status `Remote pcap '<nama>' must be
+   copied to local filesystem to open in Wireshark.`. Lokal: Wireshark dicari (jalur Dart,
+   lalu `where.exe wireshark`) dan dijalankan (`Opening '<nama>' in Wireshark GUI...`); tak ada:
+   dialog **WIRESHARK NOT FOUND** (`Wireshark GUI is not installed on this system.`); gagal
+   start: **LAUNCH FAILED**.
+4. **Lainnya**: penampil/penyunting bawaan (8.5).
+
+Berkas tanpa ekstensi, atau berakhir titik, tidak masuk daftar 1. `exe`/`msi` lokal dibuka
+seperti Dart.
+
+### 8.2 Berkas node dibuka sebagai salinan lokal
+
+Diunduh ke `%TEMP%\nexusfx_open\<millis>\<nama>` dengan jalur transfer bagian 3 (nama
+sementara, ukuran dicek, tidak pernah setengah jadi). Tidak lewat antrean dan tidak muncul di
+bilah transfer, seperti Dart (hanya teks status); halaman tetap bisa dipakai selama unduhan.
+Nama yang tidak sah di Windows (`a:b`, dll.) gagal dengan pesan, tidak diganti. Folder
+`nexusfx_open` dibersihkan dari yang lebih tua dari 24 jam saat dipakai, seperti clipboard.
+Perubahan yang dibuat di editor luar tidak dikirim kembali ke node (sama dengan Dart; tertulis
+di README).
+
+### 8.3 Dialog OPEN WITH
+
+Lebar 520. Judul `OPEN WITH`, ikon `OpenInNew`, baris nama berkas, lalu lima pilihan bernomor:
+`1. Notepad++` (ikon `EditNote`), `2. Neovim (nvim)` (`Terminal`), `3. VS Code` (`Code`),
+`4. Zed` (`Bolt`), `5. Built-in Viewer` (`Visibility`); yang bawaan, **Notepad++**, bertanda
+`DEFAULT`. Kaki: `↑/↓ or j/k to move  ·  1-5 to choose  ·  Enter to open`, tombol `Cancel`.
+Tombol: `Up`/`k`, `Down`/`j` (berputar), `1` sampai `5`, `Enter`, `Esc`/`q` batal. Pilihan
+yang tidak terpasang tetap bisa dipilih dan berakhir dengan pesan "not installed", seperti Dart.
+
+### 8.4 Menjalankan program (`nexus-core::files::external`)
+
+UI-free dan bisa diuji dengan peluncur palsu (seperti `customEditorLauncher` Dart).
+
+- **Pencarian editor** (Windows): jalur tetap Dart (Program Files, Program Files (x86),
+  `%LOCALAPPDATA%\Programs`, dll.), lalu `where.exe <nama>`; hasil disimpan sekali per halaman.
+- **Peluncuran tanpa shell**: `Command::new(exe).arg(berkas)`, tanpa `cmd.exe /c` dan tanpa
+  `runInShell`. `.cmd`/`.bat` (VS Code `code.cmd`) lewat pelindung bawaan Rust untuk argumen
+  skrip batch. **Neovim** (program konsol): di `wt.exe` bila ada, bila tidak di jendela konsol
+  baru (`CREATE_NEW_CONSOLE`); tidak ada `cmd /c start`. Beda dari Dart, yang memakai
+  `cmd /c start` dengan shell (nama berisi `&` atau `^` bisa menjalankan perintah lain).
+- **Aplikasi bawaan**: `ShellExecuteW` dengan kata kerja `open` (Dart: `explorer.exe <path>`);
+  hasilnya dibaca, jadi `No default application could open` benar-benar bisa muncul.
+- **Berkas dapat-dijalankan dari node** (`exe msi bat cmd ps1 scr com lnk vbs jar`): sebelum
+  diunduh, dialog `Run this file downloaded from <node>?` (`'<nama>' came from <host>. Opening
+  it runs it on this computer.`) dengan `Cancel` sebagai fokus dan `Run` merah. Berlaku juga
+  untuk `Open With ...` dari menu.
+- **Buka folder node di editor** (menu klik kanan, hanya VS Code dan Zed, hanya bila
+  terpasang, hanya node yang bukan FE): argumen `--folder-uri
+  vscode-remote://ssh-remote+<user@host>[/hex]<path>` atau `ssh://<user@host[:port]><path>`,
+  dengan pemeriksaan host/user/path yang sama dengan Dart (host
+  `^[A-Za-z0-9_][A-Za-z0-9._:-]*$`, user `^[A-Za-z0-9_][A-Za-z0-9._-]*[$]?$`, path mulai `/`);
+  bila tak lolos: `<editor> cannot open this host or user name.`. Status `Opening '<nama>' on
+  <host> in <editor>...` (ditambah ` The jump host must be set in ~/.ssh/config.` bila ada jump
+  host). Menu: `Open With Code`, `Open With Zed`, di menu baris dan menu area kosong.
+
+### 8.5 Penampil/penyunting bawaan
+
+Dialog lebar 860 x tinggi 600, judul = nama berkas (apa adanya), ikon `DescriptionOutlined`.
+Isi: tombol **Save** (kanan atas; selama menyimpan teksnya `Saving...`), pita galat `Save
+failed: <galat>` merah di bawahnya, lalu area teks monospace 12 px, tinggi baris 1,4, bisa
+disunting. Setelah simpan: `File saved successfully` dan status halaman `Saved changes to
+'<nama>'.`. `Ctrl+S` menyimpan, `Esc` menutup. Penyunting: widget `Editor` dari gpui-component;
+**dibuktikan dulu dengan uji kecil** bahwa ia menahan berkas besar dan akhiran baris CRLF tanpa
+mengubahnya, sebelum dipakai (8.8).
+
+Beda dari Dart (bug di Dart):
+
+- Isi yang gagal dibaca di Dart menjadi teks `[Error reading file content: ...]` yang bisa
+  disimpan dan **menimpa berkas**. Di sini galat baca menampilkan dialog galat dan tidak
+  membuka penyunting.
+- Berkas yang bukan teks UTF-8 yang sah (ada byte NUL, atau urutan UTF-8 rusak) tidak dibuka
+  untuk disunting: `'<nama>' is not a UTF-8 text file, so it cannot be edited here.` (Dart
+  membaca dengan penggantian karakter lalu menyimpan, yang merusak berkas biner).
+- Batas **10 MiB**: lebih besar, `'<nama>' is <ukuran>, over the 10 MiB the built-in viewer
+  takes. Open it with an editor.` Dart tanpa batas.
+- **Simpan utuh atau tidak sama sekali**: ditulis dulu ke `<nama>.<pid>-<n>.nexus-part` di folder
+  yang sama, ukuran dicek, lalu menggantikan isi berkas. Lokal: `rename` menimpa. Node:
+  `cat <sementara> > <berkas>` lalu hapus sementara, bukan `mv`, supaya mode, pemilik, dan link
+  berkas asli tetap. (Penulisan SFTP langsung seperti Dart bisa meninggalkan berkas terpotong
+  bila sambungan putus.)
+- Berkas diubah pihak lain sejak dibuka (ukuran atau waktu ubah berbeda saat simpan): tanya
+  `'<nama>' changed since it was opened. Overwrite it?` dengan `Cancel` sebagai fokus.
+- Menutup dengan perubahan yang belum disimpan: tanya `Discard changes to '<nama>'?`
+  (`Discard` merah, `Keep editing` fokus). Dart menutup begitu saja.
+
+### 8.6 Merge (`Ctrl+J`)
+
+- Perlu minimal 2 butir bertanda: `Please select at least 2 files to merge.` Folder: `Merge works
+  on files, not folders.` (Dart: `cat` pada folder gagal di node.)
+- Dialog `MERGE FILES`, label `Enter new filename for merged output:`, isi awal
+  `merged_<millis>.<ekstensi berkas pertama, atau txt>`. Aturan nama = aturan nama baru bagian 2
+  (tak boleh `/`, `\`, `.`, `..`, kosong; **nama yang sudah ada ditolak**).
+- Status `Merging N files into <nama>...`, lalu `Successfully merged N files into '<nama>'.` atau
+  `Merge failed: <galat>`; tanda dibersihkan dan folder dibaca ulang dengan kursor di hasilnya.
+- Urutan = urutan baris di daftar. Di antara dua berkas ditambahkan satu baris baru (Dart
+  lokal begitu, Dart node tidak; disatukan).
+- Lokal: dialirkan ke berkas sementara lalu diganti nama. Node: dijalankan di node, tanpa
+  mengunduh: `{ cat -- '<a>'; echo; cat -- '<b>'; } > '<sementara>'` lalu `mv`, semua dikutip
+  tunggal, status keluar dibaca dari penanda (bagian 2), ukuran akhir dicek terhadap jumlah
+  ukuran sumber ditambah baris baru. Sumber hilang di tengah: gagal, tidak ada hasil.
+- Tidak ada item menu untuk Merge di Dart; di sini juga hanya `Ctrl+J` dan baris bantuan.
+
+### 8.7 Tampilan
+
+- Baris bantuan: kiri `o/v` `Edit File` (di tempat Dart), `Ctrl+j` `Merge Selected`; tes
+  `the_help_lists_only_what_works` tidak lagi melarang `o/v` dan `Ctrl+j`. `Enter` pada berkas
+  tidak lagi diam.
+- Menu baris: `Open / View` (Enter) untuk berkas; `Open With Code`/`Open With Zed` setelah baris
+  Open bila terpasang dan (lokal, atau node: berkas, atau folder pada node non-FE).
+- Menu area kosong: `Open With Code`/`Open With Zed` setelah `Copy Path` (folder saat ini).
+- Ikon baru: `OpenInNew`, `EditNote`, `Terminal`, `Code`, `Bolt`, `Visibility`,
+  `DescriptionOutlined`, `Save`, `WarningAmber` (Material, dari `google/material-design-icons`).
+
+### 8.8 Urutan kerja 4A
+
+1. Inti: `files::external` (pencarian, peluncur palsu, argumen folder-node), `files::open`
+   (unduh ke temp, baca/simpan teks utuh), `files::merge`; tes lewat server palsu bagian 3.
+2. Uji kecil `Editor` gpui-component: 10 MiB, CRLF, simpan, tanpa mengubah byte.
+3. App: alur buka, dialog OPEN WITH, penampil, dialog galat/konfirmasi, Merge, menu, bantuan.
+4. Review independen seluruh cabang, perbaikan, tes penuh, build release, smoke, tangkapan layar.
+5. Laporan, lalu pilihan merge / PR / biarkan.
+
+## 9. Keputusan baru di 4A yang perlu Anda lihat
+
+1. Tidak ada shell perantara untuk Neovim (jendela konsol baru), beda dari Dart.
+2. Penampil bawaan menolak berkas non-UTF-8 dan lebih dari 10 MiB; galat baca tidak pernah
+   menjadi isi yang bisa disimpan; simpan utuh-atau-tidak, dengan pertanyaan bila berkas
+   berubah dan bila ada perubahan belum disimpan.
+3. Merge selalu menambah baris baru di antara berkas dan menolak nama yang sudah ada.
+4. Tidak ada tombol Merge di menu, seperti Dart.
+5. Berkas node yang dapat dijalankan bertanya dulu (keputusan 3 bagian 5).
+
+## 10. Belum bisa saya uji
+
+Editor asli (Notepad++, VS Code, Zed, Neovim, Wireshark) dan aplikasi bawaan Windows: hanya lewat
+peluncur palsu dan, bila terpasang di PC ini, uji manual Anda. Kemampuan `Editor` untuk 10 MiB
+teks: diukur di langkah 2.
