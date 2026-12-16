@@ -130,7 +130,12 @@ pub fn compute_text_diff(left: &str, right: &str, ignore_trim_whitespace: bool, 
         let paired = dels.min(ins);
         for n in 0..paired {
             let (lt, rt) = (&left_lines[i + n], &right_lines[j + n]);
-            let (lc, rc) = char_changes(lt, rt);
+            // The line diff has its limit; the character diffs share one more.
+            let spent = ctx.start.elapsed().as_millis() as u64 > timeout_ms.saturating_mul(2);
+            if spent {
+                ctx.timed_out = true;
+            }
+            let (lc, rc) = if spent { whole_line(lt, rt) } else { char_changes(lt, rt) };
             rows.push(DiffRow {
                 kind: RowKind::Modified,
                 left: Some(DiffLine { line_number: i + n + 1, text: lt.clone(), changes: lc }),
@@ -223,6 +228,10 @@ fn expand_tabs(line: &str, tab_size: usize) -> String {
         }
     }
     out
+}
+
+fn whole_line(left: &str, right: &str) -> (Vec<Span>, Vec<Span>) {
+    (vec![Span { start: 0, end: left.chars().count() }], vec![Span { start: 0, end: right.chars().count() }])
 }
 
 /// Changed character spans of a paired line on each side.

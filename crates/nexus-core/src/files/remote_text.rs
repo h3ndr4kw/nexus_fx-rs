@@ -12,6 +12,32 @@ use crate::files::shell::shell_quote;
 use crate::files::transfer::control::Control;
 use crate::files::transfer::engine::part_name;
 
+/// A sink that refuses what is past its limit.
+struct Capped {
+    bytes: Vec<u8>,
+    limit: usize,
+    over: bool,
+}
+
+impl tokio::io::AsyncWrite for Capped {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        if self.bytes.len() + buf.len() > self.limit {
+            self.over = true;
+            return std::task::Poll::Ready(Err(std::io::Error::other("over the limit")));
+        }
+        self.bytes.extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
 impl RemoteLink {
     /// The file `path`, `size` bytes long as `seen` said, all of it.
     pub async fn read_all(&self, path: &str, size: u64) -> Result<Vec<u8>, FilesError> {
@@ -24,6 +50,25 @@ impl RemoteLink {
             return Err(FilesError(format!("Transfer incomplete: {path} gave {} of {size} bytes.", bytes.len())));
         }
         Ok(bytes)
+    }
+
+    /// The file `path` as `read_all` gives it, but at most `limit` bytes of
+    /// it are ever held: `None` when it has more (a file that grew since
+    /// `seen`, or a device that never ends).
+    pub async fn read_limited(&self, path: &str, size: u64, limit: u64) -> Result<Option<Vec<u8>>, FilesError> {
+        let control = Control::new(|| {});
+        let mut moved = |_: u64| {};
+        let mut flow = Flow { control: &control, moved: &mut moved };
+        let mut sink = Capped { bytes: Vec::new(), limit: limit as usize, over: false };
+        let got = self.download(path, size, &mut sink, &mut flow).await;
+        if sink.over {
+            return Ok(None);
+        }
+        let got = got?;
+        if got != size || sink.bytes.len() as u64 != size {
+            return Err(FilesError(format!("Transfer incomplete: {path} gave {} of {size} bytes.", sink.bytes.len())));
+        }
+        Ok(Some(sink.bytes))
     }
 
     /// `bytes` as the whole content of the file `path`. They are written

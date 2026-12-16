@@ -785,7 +785,7 @@ impl ExplorerPage {
                 this.tab_mut().pane_mut(side).state.toggle_select(index);
                 cx.notify();
             }));
-            if targets.iter().all(|e| !e.is_dir) && targets.len() <= 2 {
+            if !targets.is_empty() && targets.iter().all(|e| !e.is_dir) && targets.len() <= 2 {
                 let mark = self.compare_mark.clone();
                 let current = (targets.len() == 1).then(|| self.compare_file_of(side, &targets[0]));
                 let with_mark = match (&mark, &current) {

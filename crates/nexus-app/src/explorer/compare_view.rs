@@ -63,7 +63,12 @@ pub(crate) struct CompareDialog {
     left: CompareSource,
     right: CompareSource,
     ignore_whitespace: bool,
+    /// The files are byte for byte the same (the text is read as UTF-8 and
+    /// bytes outside it all read alike).
+    bytes_equal: bool,
     result: Option<Arc<TextDiff>>,
+    /// Widest line number and line (in characters) of each side, once.
+    dims: [usize; 4],
     error: Option<SharedString>,
     current: Option<usize>,
     /// Which computation counts: an answer of an older one is dropped.
@@ -86,6 +91,7 @@ impl CompareDialog {
         self.top = 0.0;
         self.hx = 0.0;
         self.pending_row = None;
+        self.dims = [0; 4];
         let (left, right, ignore) = (self.left.text.clone(), self.right.text.clone(), self.ignore_whitespace);
         cx.spawn(async move |this, cx| {
             let diff = cx.background_spawn(async move { compute_text_diff(&left, &right, ignore, 4, 5000) }).await;
@@ -94,6 +100,9 @@ impl CompareDialog {
                     return;
                 }
                 let any = !diff.hunks.is_empty();
+                let (lm, lc) = widest(&diff.rows, |r| r.left.as_ref());
+                let (rm, rc) = widest(&diff.rows, |r| r.right.as_ref());
+                this.dims = [lm, lc, rm, rc];
                 this.result = Some(Arc::new(diff));
                 // Like VS Code, open on the first change.
                 if any {
@@ -336,7 +345,9 @@ impl Render for CompareDialog {
             summary.push(plain(format!("Compare failed: {error}"), p.error));
         } else if let Some(r) = &self.result {
             if r.identical() {
-                let text = if r.text_equal {
+                let text = if r.text_equal && !self.bytes_equal {
+                    "No differences in the text (the bytes differ outside UTF-8)"
+                } else if r.text_equal {
                     "No differences"
                 } else if self.ignore_whitespace {
                     "No differences (ignoring whitespace and line endings)"
@@ -504,8 +515,7 @@ impl Render for CompareDialog {
             body = body.items_center().justify_center().child(svg().path(IconName::ErrorOutline.path()).size(px(24.0)).text_color(p.error.hsla()));
         } else if let Some(result) = self.result.clone() {
             let rows = &result.rows;
-            let (left_max, left_chars) = widest(rows, |r| r.left.as_ref());
-            let (right_max, right_chars) = widest(rows, |r| r.right.as_ref());
+            let [left_max, left_chars, right_max, right_chars] = self.dims;
             let gutter_width = |max: usize| (3usize.max(max.to_string().len()) as f32) * CHAR_WIDTH + 28.0;
             let (lg, rg) = (gutter_width(left_max), gutter_width(right_max));
             let side_width = ((measured.width - RULER_WIDTH - 1.0) / 2.0).max(0.0);
@@ -581,15 +591,31 @@ impl CompareDialog {
             .h_full()
             .relative()
             .bg(cx.global::<Theme>().palette().surface.hsla());
+        // One mark per run of pixels, however many hunks there are.
+        let pixels = height.ceil().max(0.0) as usize;
+        let (mut has_left, mut has_right) = (vec![false; pixels], vec![false; pixels]);
         for hunk in &result.hunks {
-            let top = hunk.start_row as f32 * scale;
-            let h = ((hunk.end_row - hunk.start_row) as f32 * scale).max(2.0);
+            let first = (hunk.start_row as f32 * scale) as usize;
+            let last = (((hunk.end_row - hunk.start_row) as f32 * scale).max(2.0) as usize + first).min(pixels);
             let rows = &result.rows[hunk.start_row..hunk.end_row];
-            if rows.iter().any(|r| r.left.is_some()) {
-                strip = strip.child(div().absolute().left(px(1.0)).top(px(top)).w(px(half - 1.0)).h(px(h)).bg(REMOVED_MARK.hsla()));
+            let (l, r) = (rows.iter().any(|r| r.left.is_some()), rows.iter().any(|r| r.right.is_some()));
+            for px_row in first.min(pixels)..last {
+                has_left[px_row] |= l;
+                has_right[px_row] |= r;
             }
-            if rows.iter().any(|r| r.right.is_some()) {
-                strip = strip.child(div().absolute().left(px(half)).top(px(top)).w(px(half - 1.0)).h(px(h)).bg(ADDED_MARK.hsla()));
+        }
+        for (flags, left_edge, color) in [(&has_left, 1.0, REMOVED_MARK), (&has_right, half, ADDED_MARK)] {
+            let mut at = 0;
+            while at < pixels {
+                if !flags[at] {
+                    at += 1;
+                    continue;
+                }
+                let start = at;
+                while at < pixels && flags[at] {
+                    at += 1;
+                }
+                strip = strip.child(div().absolute().left(px(left_edge)).top(px(start as f32)).w(px(half - 1.0)).h(px((at - start) as f32)).bg(color.hsla()));
             }
         }
         let content = total as f32 * ROW_HEIGHT;
@@ -617,7 +643,7 @@ impl CompareDialog {
 }
 
 /// Shows `left` (original) and `right` (modified) side by side.
-pub(super) fn open_compare_dialog(window: &mut Window, cx: &mut App, left: CompareSource, right: CompareSource) {
+pub(super) fn open_compare_dialog(window: &mut Window, cx: &mut App, left: CompareSource, right: CompareSource, bytes_equal: bool) {
     let focus = cx.focus_handle();
     let first = focus.clone();
     let view = cx.new(|cx| {
@@ -625,6 +651,8 @@ pub(super) fn open_compare_dialog(window: &mut Window, cx: &mut App, left: Compa
             left,
             right,
             ignore_whitespace: true,
+            bytes_equal,
+            dims: [0; 4],
             result: None,
             error: None,
             current: None,

@@ -360,3 +360,17 @@ The look against the running Dart app, and a compare of files on a real F5 (read
 Core engine and tests; reading bytes of a node; the compare flow (marks, statuses, binary notice,
 menu, help row); the dialog; tests with files in a temp home; README and visual ledger; independent
 review; fixes; tests, clippy, release build, smoke, screenshots; report with merge / PR / keep.
+
+### 12.7 Settled while building 4B
+
+- A node file is counted on the bytes read (a device or a file that grew is refused), not only on
+  the size `seen` gave.
+- A file with more than 1 000 000 lines is refused ("'<name>' has too many lines to compare
+  (limit 1000000)."): every row of the view is a value in memory.
+- Files that are equal as text but differ in bytes outside UTF-8 say so: "No differences in the
+  text (the bytes differ outside UTF-8)".
+- The character diffs of all paired lines share one budget (twice the line limit); past it the
+  rest of the pairs are marked whole and the "took too long" note shows.
+- The strip at the right is drawn as one mark per run of pixels.
+- Not done: a diff that is replaced (Swap, toggle) or whose dialog was closed is not stopped; its
+  answer is dropped.

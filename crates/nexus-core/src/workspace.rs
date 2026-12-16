@@ -351,7 +351,10 @@ impl Inner {
             if seen.size > text::COMPARE_LIMIT {
                 return Err(text::too_large_to_compare(name, seen.size));
             }
-            link.read_all(path, seen.size).await
+            match link.read_limited(path, seen.size, text::COMPARE_LIMIT).await? {
+                Some(bytes) => Ok(bytes),
+                None => Err(text::too_large_to_compare(name, text::COMPARE_LIMIT + 1)),
+            }
         }
         let link = self.links.get(target, &self.verifier).await?;
         match read(&link, path, name).await {

@@ -15,6 +15,9 @@ use crate::explorer::model::Side;
 use crate::explorer::open::open_notice;
 use crate::explorer::page::{ExplorerPage, Tone};
 
+/// More lines than this are not taken: every row of the view is a value.
+const MAX_COMPARE_LINES: usize = 1_000_000;
+
 /// A file picked for compare: where it lives and how to label it.
 #[derive(Clone)]
 pub(crate) struct CompareFile {
@@ -112,13 +115,20 @@ impl ExplorerPage {
                     open_notice(window, cx, "BINARY FILES", message, Some(detail), IconName::CompareArrows, false);
                 }
                 Ok((a, b)) => {
+                    let bytes_equal = a == b;
+                    for (f, bytes) in [(&left, &a), (&right, &b)] {
+                        if bytes.iter().filter(|&&c| c == b'\n').count() > MAX_COMPARE_LINES {
+                            let said = format!("'{}' has too many lines to compare (limit {MAX_COMPARE_LINES}).", f.name);
+                            return this.set_status(said, Tone::Error, cx);
+                        }
+                    }
                     this.status = None;
                     let source = |f: &CompareFile, bytes: Vec<u8>| CompareSource {
                         name: f.name.clone(),
                         location: f.location(),
                         text: Arc::new(String::from_utf8_lossy(&bytes).into_owned()),
                     };
-                    open_compare_dialog(window, cx, source(&left, a), source(&right, b));
+                    open_compare_dialog(window, cx, source(&left, a), source(&right, b), bytes_equal);
                     cx.notify();
                 }
             });

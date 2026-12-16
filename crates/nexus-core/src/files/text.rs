@@ -51,7 +51,6 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Says no to a file the viewer will not take by its size.
 /// The most a compare takes of one file (`_maxCompareBytes`).
 pub const COMPARE_LIMIT: u64 = 20 * 1024 * 1024;
 
@@ -74,6 +73,7 @@ pub fn local_read_bytes(path: &str, name: &str) -> Result<Vec<u8>, FilesError> {
     Ok(bytes)
 }
 
+/// Says no to a file the viewer will not take by its size.
 pub fn check_size(name: &str, size: u64) -> Result<(), FilesError> {
     if size > TEXT_LIMIT {
         return Err(FilesError(format!(
