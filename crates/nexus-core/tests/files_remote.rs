@@ -1040,4 +1040,115 @@ mod transfers {
         assert_eq!(done.status, TransferStatus::Failed);
         assert_eq!(std::fs::read(&old).unwrap(), b"old");
     }
+
+    // ---- text files, merge and copies to open ----
+
+    use nexus_core::files::text::SaveError;
+
+    #[tokio::test]
+    async fn a_text_file_of_a_node_is_read_whole_on_every_road() {
+        let files = tree().with_file("/w/crlf.txt", b"one\r\ntwo\r\n").with_file("/w/bin", &[0x41, 0, 0x42]).with_file("/w/latin", &[0xE9]);
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, files.clone()).await;
+            let read = lab.ws.read_file_text(&lab.node, "/w/crlf.txt", "crlf.txt").await.unwrap();
+            assert_eq!((read.text.as_str(), read.size), ("one\r\ntwo\r\n", 10), "sftp {sftp}");
+            let said = lab.ws.read_file_text(&lab.node, "/w/bin", "bin").await.unwrap_err().0;
+            assert_eq!(said, "'bin' is not a UTF-8 text file, so it cannot be edited here.", "sftp {sftp}");
+            assert!(lab.ws.read_file_text(&lab.node, "/w/latin", "latin").await.is_err());
+            assert_eq!(lab.ws.read_file_text(&lab.node, "/w/d", "d").await.unwrap_err().0, "'d' is a folder.");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_over_the_limit_is_not_read() {
+        let files = tree().with_file("/w/huge.log", &vec![b'x'; 10 * 1024 * 1024 + 1]).with_file("/w/limit.log", &vec![b'y'; 10 * 1024 * 1024]);
+        let lab = lab(Exec::Bash, true, files).await;
+        let said = lab.ws.read_file_text(&lab.node, "/w/huge.log", "huge.log").await.unwrap_err().0;
+        assert!(said.starts_with("'huge.log' is 10.0 MB, over the 10 MiB the built-in viewer takes."), "{said}");
+        assert_eq!(lab.ws.read_file_text(&lab.node, "/w/limit.log", "limit.log").await.unwrap().size, 10 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn a_save_puts_the_whole_text_in_the_file_and_leaves_nothing_beside_it() {
+        let files = tree().with_file("/w/conf.txt", b"old\r\n");
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, files.clone()).await;
+            let read = lab.ws.read_file_text(&lab.node, "/w/conf.txt", "conf.txt").await.unwrap();
+            lab.ws.save_file_text(&lab.node, "/w/conf.txt", "new\r\nlines\r\n", Some(read.fingerprint)).await.unwrap();
+            assert_eq!(node_bytes(&lab, "/w/conf.txt"), b"new\r\nlines\r\n", "sftp {sftp}");
+            no_leftovers(&lab);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_over_a_file_that_changed_asks_first() {
+        let files = tree().with_file("/w/conf.txt", b"old");
+        let lab = lab(Exec::Bash, true, files).await;
+        let read = lab.ws.read_file_text(&lab.node, "/w/conf.txt", "conf.txt").await.unwrap();
+        lab.files.lock().unwrap().put("/w/conf.txt", b"somebody else".to_vec()).unwrap();
+        let result = lab.ws.save_file_text(&lab.node, "/w/conf.txt", "mine", Some(read.fingerprint)).await;
+        assert_eq!(result, Err(SaveError::Changed));
+        assert_eq!(node_bytes(&lab, "/w/conf.txt"), b"somebody else");
+        lab.ws.save_file_text(&lab.node, "/w/conf.txt", "mine", None).await.unwrap();
+        assert_eq!(node_bytes(&lab, "/w/conf.txt"), b"mine");
+        no_leftovers(&lab);
+    }
+
+    #[tokio::test]
+    async fn a_save_that_the_node_refuses_leaves_the_file_and_no_part() {
+        let files = tree().with_file("/w/conf.txt", b"keep");
+        let lab = lab(Exec::Bash, true, files).await;
+        // The folder takes no new names: the part cannot be made.
+        lab.files.lock().unwrap().denied.push("/w".to_string());
+        let result = lab.ws.save_file_text(&lab.node, "/w/conf.txt", "lost", None).await;
+        assert!(matches!(result, Err(SaveError::Failed(_))), "{result:?}");
+        lab.files.lock().unwrap().denied.clear();
+        assert_eq!(node_bytes(&lab, "/w/conf.txt"), b"keep");
+        no_leftovers(&lab);
+    }
+
+    #[tokio::test]
+    async fn files_of_a_node_are_merged_by_the_node_with_a_line_break_between() {
+        let files = tree().with_file("/w/one", b"A").with_file("/w/two", b"B\n").with_file("/w/three", b"");
+        for (exec, sftp) in [(Exec::Bash, true), (Exec::Bash, false), (Exec::Tmsh { bash: true }, false)] {
+            let lab = lab(exec, sftp, files.clone()).await;
+            let paths = ["/w/two", "/w/one", "/w/three"].map(String::from).to_vec();
+            lab.ws.merge_files(&lab.node, &paths, "/w", "out.txt").await.unwrap();
+            assert_eq!(node_bytes(&lab, "/w/out.txt"), b"B\n\nA\n", "sftp {sftp}");
+            no_leftovers(&lab);
+            // The name is taken now.
+            let again = lab.ws.merge_files(&lab.node, &paths, "/w", "out.txt").await.unwrap_err().0;
+            assert_eq!(again, "'out.txt' already exists.");
+            assert_eq!(node_bytes(&lab, "/w/out.txt"), b"B\n\nA\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_that_cannot_be_whole_leaves_no_result() {
+        let files = tree().with_file("/w/one", b"A").with_file("/w/two", b"B");
+        let lab = lab(Exec::Bash, true, files).await;
+        let gone = ["/w/one", "/w/gone"].map(String::from).to_vec();
+        assert_eq!(lab.ws.merge_files(&lab.node, &gone, "/w", "x").await.unwrap_err().0, "'gone' no longer exists.");
+        let folder = ["/w/one", "/w/d"].map(String::from).to_vec();
+        assert_eq!(lab.ws.merge_files(&lab.node, &folder, "/w", "x").await.unwrap_err().0, "'d' is not a file.");
+        assert_eq!(lab.ws.merge_files(&lab.node, &["/w/one".to_string()], "/w", "a/b").await.unwrap_err().0, "A name cannot contain / or \\.");
+        assert!(!lab.files.lock().unwrap().exists("/w/x"));
+        no_leftovers(&lab);
+    }
+
+    #[tokio::test]
+    async fn a_copy_to_open_is_whole_and_a_name_windows_cannot_hold_is_refused() {
+        let files = tree().with_file("/w/a:b.txt", b"colon");
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, files.clone()).await;
+            let path = lab.ws.download_copy(&lab.node, "/w/big.bin", "big.bin").await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), pattern(700_000), "sftp {sftp}");
+            assert!(path.starts_with(nexus_core::files::text::open_root()));
+            assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no part is left");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            let said = lab.ws.download_copy(&lab.node, "/w/a:b.txt", "a:b.txt").await.unwrap_err().0;
+            assert_eq!(said, "'a:b.txt' has a name Windows cannot give a file.");
+            assert!(lab.ws.download_copy(&lab.node, "/w/d", "d").await.is_err());
+        }
+    }
 }

@@ -26,7 +26,7 @@ static PARTS: AtomicU64 = AtomicU64::new(0);
 /// The name the unfinished copy of `to` goes by. No other file, and no other
 /// copy under way, has it: a file that really is called `a.nexus-part` is
 /// not touched.
-fn part_name(to: &str) -> String {
+pub(crate) fn part_name(to: &str) -> String {
     let n = PARTS.fetch_add(1, Ordering::Relaxed);
     format!("{to}.{}-{n}{PART}", std::process::id())
 }

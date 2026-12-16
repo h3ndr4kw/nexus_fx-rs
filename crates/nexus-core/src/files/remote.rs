@@ -348,6 +348,8 @@ impl RemoteLink {
 mod ops;
 #[path = "remote_io.rs"]
 mod io;
+#[path = "remote_text.rs"]
+mod text;
 pub use io::{Child, Flow, IDLE, Seen};
 pub(crate) use io::pump;
 
