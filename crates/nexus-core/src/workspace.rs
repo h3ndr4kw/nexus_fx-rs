@@ -1098,6 +1098,8 @@ impl Workspace {
     /// as the new file `name`. A name that is taken is refused.
     pub async fn merge_files(&self, target: &NodeTarget, paths: &[String], dir: &str, name: &str) -> Result<(), FilesError> {
         let name = validate_new_name(name).map_err(FilesError::new)?;
+        // On this computer a name must stay one name in the folder.
+        let name = if target.is_local() { crate::files::ops::local_name(&name)? } else { name };
         let (inner, target, paths, dir) = (self.inner.clone(), target.clone(), paths.to_vec(), dir.to_string());
         let task = self.inner.runtime.spawn(async move { inner.merge_files(&target, &paths, &dir, &name).await });
         task.await.unwrap_or_else(|_| Err(FilesError::new("The merge was stopped")))

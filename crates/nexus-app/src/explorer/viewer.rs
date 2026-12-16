@@ -57,7 +57,8 @@ pub(crate) struct ViewerDialog {
 
 impl ViewerDialog {
     fn text(&self, cx: &App) -> String {
-        from_area(&self.area.read(cx).value(), self.crlf)
+        // Text pasted from Windows brings CR LF; the area holds LF only.
+        from_area(&self.area.read(cx).value().replace("\r\n", "\n"), self.crlf)
     }
 
     /// Writes the text into the file. `force` writes over a file that has
@@ -80,8 +81,9 @@ impl ViewerDialog {
                 match result {
                     Ok(()) => {
                         this.fingerprint = fingerprint(text.as_bytes());
-                        this.edited = false;
-                        this.saved = true;
+                        // Text typed while the save ran is not saved yet.
+                        this.edited = this.text(cx) != text;
+                        this.saved = !this.edited;
                         let name = this.name.clone();
                         let _ = this.page.update(cx, |page, cx| page.set_status(format!("Saved changes to '{name}'."), Tone::Success, cx));
                     }

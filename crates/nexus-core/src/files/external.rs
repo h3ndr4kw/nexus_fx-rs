@@ -293,8 +293,12 @@ mod win {
             let Some(exe) = self.editor_path(editor) else { return false };
             if editor == Editor::Nvim {
                 // A program of the console: in Windows Terminal, else in a
-                // console of its own. No shell sits between.
-                let wt = env("LOCALAPPDATA").map(|l| PathBuf::from(format!(r"{l}\Microsoft\WindowsApps\wt.exe"))).filter(|p| p.is_file());
+                // console of its own. No shell sits between (see `;` below).
+                // Windows Terminal splits its own command line at every `;`,
+                // even inside quotes, so a name with one gets a console.
+                let wt = env("LOCALAPPDATA")
+                    .map(|l| PathBuf::from(format!(r"{l}\Microsoft\WindowsApps\wt.exe")))
+                    .filter(|p| p.is_file() && !file.to_string_lossy().contains(';'));
                 return match wt {
                     Some(wt) => {
                         let mut command = Command::new(wt);

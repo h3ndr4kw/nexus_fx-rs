@@ -737,9 +737,17 @@ impl ExplorerPage {
         let mut items = Vec::new();
         let (open_label, open_icon) =
             if entry.is_dir { ("Open", IconName::Folder) } else { ("Open / View", IconName::InsertDriveFileOutlined) };
+        let opened = entry.clone();
         items.push(self.menu_item(cx, open_label, Some(open_icon), Some("Enter"), true, move |this, window, cx| {
-            this.tab_mut().pane_mut(side).state.focus_index(index);
-            this.open_cursor(side, window, cx);
+            // The entry itself: the pane may have been read again meanwhile.
+            if opened.is_parent() {
+                this.tab_mut().pane_mut(side).state.focus_index(index);
+                this.open_cursor(side, window, cx);
+            } else if opened.is_dir {
+                this.go_to(side, opened.path.clone(), cx);
+            } else {
+                this.open_file(side, opened.clone(), window, cx);
+            }
         }));
         if !entry.is_parent() {
             let targets = self.targets(side);
@@ -1033,7 +1041,11 @@ impl ExplorerPage {
             "pagedown" => step(self, 10, cx),
             "home" => step(self, -all, cx),
             "end" => step(self, all, cx),
-            "enter" | "right" | "l" | "o" | "v" => self.open_cursor(side, window, cx),
+            "enter" | "right" | "l" | "o" | "v" => {
+                if !e.is_held {
+                    self.open_cursor(side, window, cx)
+                }
+            }
             "backspace" | "left" | "h" => self.go_parent(side, cx),
             "escape" | "q" => {
                 let state = &mut self.tab_mut().pane_mut(side).state;

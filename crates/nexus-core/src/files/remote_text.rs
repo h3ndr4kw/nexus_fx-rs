@@ -32,6 +32,7 @@ impl RemoteLink {
     /// and links stay; without one, by a rename.
     pub async fn write_whole(&self, path: &str, bytes: &[u8]) -> Result<(), FilesError> {
         let part = part_name(path);
+        let mut wrote_over = false;
         let done = async {
             let control = Control::new(|| {});
             let mut moved = |_: u64| {};
@@ -43,15 +44,24 @@ impl RemoteLink {
                 return Err(FilesError(format!("Transfer incomplete: {path} has {} of {} bytes.", seen.size, bytes.len())));
             }
             if self.shell {
+                wrote_over = true;
                 self.do_in_shell(&format!("cat -- {} > {}", shell_quote(&part), shell_quote(path))).await
             } else {
                 self.put_in_place(&part, path).await
             }
         }
         .await;
-        // What is left beside the file goes, whether or not it was whole.
-        let _ = self.delete(&part, false).await;
-        done
+        // What is left beside the file goes, unless the write over the file
+        // failed: then it is the only whole copy of the new text.
+        match done {
+            Err(error) if wrote_over => {
+                Err(FilesError(format!("{error} The new text is kept whole in {part}.")))
+            }
+            other => {
+                let _ = self.delete(&part, false).await;
+                other
+            }
+        }
     }
 
     /// The files `sources` (each with its size now) one after the other,

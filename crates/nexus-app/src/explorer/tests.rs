@@ -1156,3 +1156,14 @@ fn ctrl_j_merges_the_marked_files_and_refuses_a_name_in_use(cx: &mut TestAppCont
     until(cx, "the refusal", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Merge failed")).then_some(())));
     assert_eq!(std::fs::read(dir.join("a.md")).unwrap(), b"A");
 }
+
+#[gpui::test]
+fn a_merge_name_that_leaves_the_folder_is_refused_here(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    goto(&page, cx, "a.md");
+    cx.simulate_keystrokes("shift-down ctrl-j");
+    assert_eq!(answer(&root, cx, "C:out.txt"), None);
+    until(cx, "the refusal", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Merge failed")).then_some(())));
+    assert!(!home.join("work").join("C:out.txt").exists());
+}
