@@ -4,6 +4,8 @@
 pub mod clipboard;
 pub mod dialogs;
 pub mod drop;
+pub mod open;
+pub mod viewer;
 pub mod icons;
 pub mod model;
 pub mod ops;

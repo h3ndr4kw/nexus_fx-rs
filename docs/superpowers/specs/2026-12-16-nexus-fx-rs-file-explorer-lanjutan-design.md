@@ -276,3 +276,12 @@ Beda dari Dart (bug di Dart):
 Editor asli (Notepad++, VS Code, Zed, Neovim, Wireshark) dan aplikasi bawaan Windows: hanya lewat
 peluncur palsu dan, bila terpasang di PC ini, uji manual Anda. Kemampuan `Editor` untuk 10 MiB
 teks: diukur di langkah 2.
+
+## 11. Settled while building 4A
+
+- The question before running a downloaded program applies where the file goes to the default
+  application (`exe`, `msi` and the like); `bat`, `ps1` and other scripts open as text in the viewer
+  and are not run.
+- `o` and `v` on a folder or `..` do what `Enter` does.
+- The viewer is a plain text area (no syntax colours, no line numbers); a file with CR LF line
+  breaks only is edited with LF and written back with CR LF.

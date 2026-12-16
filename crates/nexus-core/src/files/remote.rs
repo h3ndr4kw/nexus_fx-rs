@@ -118,6 +118,11 @@ impl NodeTarget {
         }
     }
 
+    /// Whether the node is reached through a jump host.
+    pub fn has_jump(&self) -> bool {
+        matches!(self, NodeTarget::Ssh { spec, .. } if spec.jump.is_some())
+    }
+
     /// The host, user and port of a remote node.
     pub fn endpoint(&self) -> Option<&SshEndpoint> {
         match self {
