@@ -971,8 +971,12 @@ fn closing_with_a_transfer_under_way_asks_first(cx: &mut TestAppContext) {
     assert_eq!(modal_count(&root, cx), 0);
     assert!(workspace.has_active_transfers());
 
-    let id = workspace.transfers()[0].id;
-    workspace.resolve_transfer_conflict(id, nexus_core::files::transfer::ConflictChoice::Skip, false);
+    let job = workspace.transfers().remove(0);
+    let asked = job.conflict.expect("a name is asked").dest_path;
+    // An answer for another name is not taken.
+    workspace.resolve_transfer_conflict(job.id, nexus_core::files::transfer::ConflictChoice::Replace, false, "elsewhere");
+    assert!(workspace.transfers()[0].conflict.is_some());
+    workspace.resolve_transfer_conflict(job.id, nexus_core::files::transfer::ConflictChoice::Skip, false, &asked);
     finished(cx, &page, &format!("Copied 0 item(s), skipped 1 to {to}"));
     assert!(!workspace.has_active_transfers());
     assert_eq!(workspace.transfer_progress(), None);

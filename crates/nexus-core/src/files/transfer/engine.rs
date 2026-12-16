@@ -5,8 +5,10 @@
 //! A file is written under another name and takes its own only once it
 //! is whole, so that what bears a name is never half a file.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -16,8 +18,28 @@ use crate::files::ops::local_delete;
 use crate::files::remote::{Child, Flow, IDLE, RemoteLink, Seen, pump};
 use crate::files::transfer::control::{CANCELLED, Control};
 
-/// What a file is called while it is written.
+/// What the name of a file ends with while it is written.
 pub const PART: &str = ".nexus-part";
+
+static PARTS: AtomicU64 = AtomicU64::new(0);
+
+/// The name the unfinished copy of `to` goes by. No other file, and no other
+/// copy under way, has it: a file that really is called `a.nexus-part` is
+/// not touched.
+fn part_name(to: &str) -> String {
+    let n = PARTS.fetch_add(1, Ordering::Relaxed);
+    format!("{to}.{}-{n}{PART}", std::process::id())
+}
+
+/// Fails when something is at `to` now: a copy that was to find the name
+/// free does not write over what came in the meantime.
+async fn ensure_free(dst: &End, to: &str, control: &Control) -> Result<(), FilesError> {
+    control.check()?;
+    match tokio::time::timeout(IDLE, dst.seen(to)).await {
+        Ok(Ok(_)) => Err(FilesError(format!("'{}' already exists (it appeared while the copy ran).", leaf(to, dst.is_local())))),
+        _ => Ok(()),
+    }
+}
 /// How long a removal may take.
 const REMOVAL: Duration = Duration::from_secs(600);
 /// How often a copy made by the node is looked at.
@@ -245,12 +267,19 @@ impl End {
         let mut pending = vec![Vec::new()];
         while let Some(rel) = pending.pop() {
             let children = guard(control, IDLE, self.children(&self.nested(root, &rel))).await?;
+            let mut folded: HashSet<String> = HashSet::new();
             for child in children {
                 if child.stray_link {
                     tree.links += 1;
                     continue;
                 }
                 if for_windows && !windows_name(&child.name) {
+                    tree.unnamed += 1;
+                    continue;
+                }
+                // `Makefile` and `makefile` are one name here: the second would
+                // be written over the first.
+                if for_windows && !folded.insert(child.name.to_lowercase()) {
                     tree.unnamed += 1;
                     continue;
                 }
@@ -317,18 +346,23 @@ async fn stream(src: &End, from: &str, dst: &End, to: &str, size: u64, flow: &mu
     }
 }
 
+/// One file to carry.
+struct OneFile<'a> {
+    src: &'a End,
+    from: &'a str,
+    dst: &'a End,
+    to: &'a str,
+    size: u64,
+    /// A file is at `to` and was agreed to give way: it does when the new one
+    /// is whole. Otherwise the name must still be free at the end.
+    overwrite: bool,
+}
+
 /// One file, whole or not at all: written beside its name, measured, and
 /// then given the name.
-async fn copy_file(
-    src: &End,
-    from: &str,
-    dst: &End,
-    to: &str,
-    size: u64,
-    control: &Control,
-    moved: &mut (dyn FnMut(u64) + Send),
-) -> Result<(), FilesError> {
-    let part = format!("{to}{PART}");
+async fn copy_file(file: OneFile<'_>, control: &Control, moved: &mut (dyn FnMut(u64) + Send)) -> Result<(), FilesError> {
+    let OneFile { src, from, dst, to, size, overwrite } = file;
+    let part = part_name(to);
     let mut sent = 0u64;
     let done = async {
         let mut count = |bytes: u64| {
@@ -349,6 +383,9 @@ async fn copy_file(
                 "Transfer incomplete: {to} has {arrived} of {sent} bytes (connection dropped or access revoked)."
             )));
         }
+        if !overwrite {
+            ensure_free(dst, to, control).await?;
+        }
         guard(control, IDLE, dst.put_in_place(&part, to)).await
     }
     .await;
@@ -361,8 +398,7 @@ async fn copy_file(
 
 /// A copy the node makes of its own file or folder.
 async fn copy_in_place(link: &RemoteLink, plan: &Plan<'_>, control: &Control, report: &mut (dyn FnMut(u64, u64) + Send)) -> Result<(), FilesError> {
-    let part = format!("{}{PART}", plan.to);
-    let _ = link.delete(&part, true).await;
+    let part = part_name(plan.to);
     let total = link.disk_use(plan.from).await.filter(|total| *total > 0);
     if let Some(total) = total {
         report(0, total);
@@ -392,6 +428,21 @@ async fn copy_in_place(link: &RemoteLink, plan: &Plan<'_>, control: &Control, re
         let _ = link.delete(&part, true).await;
         return Err(error);
     }
+    // What the node made must weigh what it was made from.
+    if let Some(want) = total
+        && let Some(got) = link.disk_use(&part).await
+        && got != want
+    {
+        let _ = link.delete(&part, true).await;
+        return Err(FilesError(format!("Transfer incomplete: {} has {got} of {want} bytes.", plan.to)));
+    }
+    if plan.replace.is_none() {
+        control.check()?;
+        if link.seen(plan.to).await.is_ok() {
+            let _ = link.delete(&part, true).await;
+            return Err(FilesError(format!("'{}' already exists (it appeared while the copy ran).", leaf(plan.to, false))));
+        }
+    }
     link.put_in_place(&part, plan.to).await?;
     if let Some(total) = total {
         report(total, total);
@@ -409,16 +460,24 @@ pub(crate) async fn carry(plan: Plan<'_>, control: &Control, report: &mut (dyn F
         return Ok(Carried { link_itself: true, ..Carried::default() });
     }
     let is_dir = seen.dir && !seen.link;
-    // A file gives way to a whole file at the end. A folder, and whatever
-    // a folder or a rename is to take the place of, goes first.
+    // A file over a file gives way only when the new one is whole (it is put
+    // in its place at the end). A folder, and whatever a folder is to take the
+    // place of, goes first.
+    let file_over_file = plan.replace == Some(false) && !is_dir;
     if let Some(existing_is_dir) = plan.replace
-        && (existing_is_dir || is_dir || in_place_move)
+        && !file_over_file
     {
         control.check()?;
         guard(control, REMOVAL, dst.remove(to, existing_is_dir)).await?;
     }
     if in_place_move {
-        match guard(control, REMOVAL, dst.rename(from, to)).await {
+        // A rename onto a name that was free must not write over what came
+        // since.
+        if plan.replace.is_none() {
+            ensure_free(dst, to, control).await?;
+        }
+        let rename = async { if file_over_file { dst.put_in_place(from, to).await } else { dst.rename(from, to).await } };
+        match guard(control, REMOVAL, rename).await {
             Ok(()) => {
                 report(1, 1);
                 return Ok(Carried::default());
@@ -454,7 +513,8 @@ pub(crate) async fn carry(plan: Plan<'_>, control: &Control, report: &mut (dyn F
                 within_file += bytes;
                 report((before + within_file).min(tree.total), tree.total);
             };
-            copy_file(src, &src.nested(from, &file.rel), dst, &dst.nested(to, &file.rel), file.size, control, &mut moved).await?;
+            let (one_from, one_to) = (src.nested(from, &file.rel), dst.nested(to, &file.rel));
+            copy_file(OneFile { src, from: &one_from, dst, to: &one_to, size: file.size, overwrite: false }, control, &mut moved).await?;
             before += file.size;
         }
         carried.links = tree.links;
@@ -465,7 +525,7 @@ pub(crate) async fn carry(plan: Plan<'_>, control: &Control, report: &mut (dyn F
             sent += bytes;
             report(sent.min(seen.size), seen.size);
         };
-        copy_file(src, from, dst, to, seen.size, control, &mut moved).await?;
+        copy_file(OneFile { src, from, dst, to, size: seen.size, overwrite: file_over_file }, control, &mut moved).await?;
     }
     if plan.is_move {
         // Only what arrived whole is taken from where it was.

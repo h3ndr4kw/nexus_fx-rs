@@ -663,8 +663,10 @@ impl Workspace {
         self.inner.transfers.retry(id)
     }
 
-    pub fn resolve_transfer_conflict(&self, id: u64, choice: ConflictChoice, for_all: bool) {
-        self.inner.transfers.resolve(id, choice, for_all);
+    /// Answers the name the job waits on, `dest_path`: another name, asked
+    /// since, is not answered by it.
+    pub fn resolve_transfer_conflict(&self, id: u64, choice: ConflictChoice, for_all: bool, dest_path: &str) {
+        self.inner.transfers.resolve(id, choice, for_all, dest_path);
     }
 
     /// Every receiver gets every event emitted after it was created.

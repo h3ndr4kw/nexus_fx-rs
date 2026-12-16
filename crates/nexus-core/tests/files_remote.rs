@@ -753,8 +753,10 @@ mod transfers {
                 match rx.recv().await.expect("events") {
                     TransferEvent::Finished(done) => return *done,
                     TransferEvent::Changed => {
-                        for job in lab.ws.transfers().into_iter().filter(|job| job.conflict.is_some()) {
-                            lab.ws.resolve_transfer_conflict(job.id, choice, false);
+                        for job in lab.ws.transfers() {
+                            if let Some(conflict) = &job.conflict {
+                                lab.ws.resolve_transfer_conflict(job.id, choice, false, &conflict.dest_path);
+                            }
                         }
                     }
                 }
@@ -945,5 +947,97 @@ mod transfers {
         assert!(ended.contains(&(second, TransferStatus::Cancelled)), "{ended:?}");
         assert!(ended.contains(&(first, TransferStatus::Completed)), "{ended:?}");
         assert!(!lab.local.path().join("big.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_moved_into_itself_and_nothing_is_lost() {
+        let lab = lab(Exec::Bash, true, tree()).await;
+        let local = lab.local.path();
+        let (x, sub) = (local.join("x"), local.join("x").join("sub"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(x.join("f.txt"), b"keep").unwrap();
+        let (x_text, sub_text) = (x.to_string_lossy().into_owned(), sub.to_string_lossy().into_owned());
+        let local_text = local_dir(&lab);
+        for is_move in [true, false] {
+            let job = request(vec![entry(&x_text, true, 0)], &NodeTarget::Local, &local_text, &NodeTarget::Local, &sub_text, is_move);
+            let done = run(&lab, job, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Failed, "move {is_move}");
+            assert!(done.error.unwrap().contains("into itself"), "move {is_move}");
+            assert_eq!(std::fs::read(x.join("f.txt")).unwrap(), b"keep");
+            assert!(!sub.join("x").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn replacing_a_folder_that_holds_the_item_is_refused() {
+        let lab = lab(Exec::Bash, true, tree()).await;
+        let data = lab.local.path().join("data");
+        let inner = data.join("x").join("x");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("f.txt"), b"keep").unwrap();
+        let (inner_text, outer) = (inner.to_string_lossy().into_owned(), data.to_string_lossy().into_owned());
+        let from = data.join("x").to_string_lossy().into_owned();
+        let job = request(vec![entry(&inner_text, true, 0)], &NodeTarget::Local, &from, &NodeTarget::Local, &outer, false);
+        let done = run(&lab, job, ConflictChoice::Replace).await;
+        assert_eq!(done.status, TransferStatus::Failed);
+        assert!(done.error.unwrap().contains("holds the item"));
+        assert_eq!(std::fs::read(inner.join("f.txt")).unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn a_file_really_called_nexus_part_is_carried_and_never_written_over() {
+        let mut files = tree();
+        files.put("/w/d/a.nexus-part", b"one".to_vec()).unwrap();
+        files.put("/w/d/a", b"two".to_vec()).unwrap();
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, files.clone()).await;
+            let down = request(vec![entry("/w/d", true, 0)], &lab.node, "/w", &NodeTarget::Local, &local_dir(&lab), false);
+            let done = run(&lab, down, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            let at = lab.local.path().join("d");
+            assert_eq!(std::fs::read(at.join("a.nexus-part")).unwrap(), b"one", "sftp {sftp}");
+            assert_eq!(std::fs::read(at.join("a")).unwrap(), b"two", "sftp {sftp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn names_that_differ_only_in_case_are_not_written_over_each_other_on_windows() {
+        let mut files = tree();
+        files.put("/w/d/Makefile", b"upper".to_vec()).unwrap();
+        files.put("/w/d/makefile", b"lower".to_vec()).unwrap();
+        let lab = lab(Exec::Bash, true, files).await;
+        let down = request(vec![entry("/w/d", true, 0)], &lab.node, "/w", &NodeTarget::Local, &local_dir(&lab), true);
+        let done = run(&lab, down, ConflictChoice::Skip).await;
+        assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+        if cfg!(windows) {
+            assert_eq!(done.unnamed, 1);
+            // A move keeps its source when something did not come along.
+            assert_eq!(done.kept, 1);
+            assert_eq!(node_bytes(&lab, "/w/d/Makefile"), b"upper");
+            assert_eq!(node_bytes(&lab, "/w/d/makefile"), b"lower");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_gives_way_stays_until_the_new_one_is_whole() {
+        // Replace of a file by a file: no step takes the old one first.
+        let lab = lab(Exec::Bash, true, tree()).await;
+        let old = lab.local.path().join("a.txt");
+        std::fs::write(&old, b"old").unwrap();
+        let down = request(vec![entry("/w/a.txt", false, 5)], &lab.node, "/w", &NodeTarget::Local, &local_dir(&lab), false);
+        let done = run(&lab, down, ConflictChoice::Replace).await;
+        assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+        assert_eq!(std::fs::read(&old).unwrap(), b"alpha");
+        no_leftovers(&lab);
+        // And one that was cut short leaves the old one as it was.
+        let mut cut = tree();
+        cut.cut_reads_at = Some(2);
+        let lab = self::lab(Exec::Bash, true, cut).await;
+        let old = lab.local.path().join("a.txt");
+        std::fs::write(&old, b"old").unwrap();
+        let down = request(vec![entry("/w/a.txt", false, 5)], &lab.node, "/w", &NodeTarget::Local, &local_dir(&lab), false);
+        let done = run(&lab, down, ConflictChoice::Replace).await;
+        assert_eq!(done.status, TransferStatus::Failed);
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
     }
 }

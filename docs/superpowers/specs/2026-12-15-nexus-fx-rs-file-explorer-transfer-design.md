@@ -154,16 +154,19 @@ Jalur menurut sumber dan tujuan:
 | node → node yang sama | pindah: rename SFTP, bila gagal `mv`; salin: `cp -R` di node, progress dari ukuran tujuan tiap 800 ms, 1% terakhir ditahan |
 | lokal → node | SFTP; tanpa SFTP `cat > berkas` dengan isi lewat stdin (tmsh: lewat `run util bash`) |
 | node → lokal | SFTP; tanpa SFTP `cat berkas` ke disk (tmsh: lewat `run util bash`) |
-| node → node lain | unduh ke folder sementara lalu unggah (progress 50% + 50%), sementara dihapus |
+| node → node lain | dialirkan langsung dari node sumber ke node tujuan lewat pipa di memori (tanpa folder sementara); progress mengikuti sisi unduh |
 
 Folder ditelusuri per isi; progress satu butir adalah byte terkirim dibanding ukuran
 seluruh pohonnya (diukur dulu).
 
 ### 4.3 Keutuhan (lebih ketat daripada Dart)
 
-- Setiap berkas ditulis dulu dengan nama `<nama>.nexus-part` di folder tujuan, lalu
-  diganti namanya setelah ukurannya sama dengan sumber. Berkas setengah jadi tidak pernah
-  memakai nama akhir, dan dihapus bila gagal atau batal.
+- Setiap berkas ditulis dulu dengan nama sementara `<nama>.<pid>-<n>.nexus-part` (unik per
+  berkas dan per job, jadi berkas asli bernama `a.nexus-part` atau job lain tidak tertimpa)
+  di folder tujuan, lalu diganti namanya setelah ukurannya sama dengan sumber. Berkas
+  setengah jadi tidak pernah memakai nama akhir, dan dihapus bila gagal atau batal. Bila
+  nama tujuan ternyata terisi saat akan diberi nama (job lain), butir itu gagal, bukan
+  menimpa. Sisa `.nexus-part` dari aplikasi yang ditutup paksa tidak dibersihkan.
 - `Replace` pada berkas: berkas lama baru diganti setelah yang baru utuh. `Replace` pada
   folder: folder lama dihapus dulu, seperti Dart dan seperti kata baris konflik.
 - Unduhan lewat `cat`: ukuran diminta dulu lewat shell; jumlah byte harus sama dan
@@ -182,8 +185,20 @@ seluruh pohonnya (diukur dulu).
   Windows`). Pada Move, sumber butir yang isinya ada yang dilewati tidak dihapus.
 - Di dalam folder yang ditransfer: link ke folder tidak dimasuki dan dicatat sebagai
   dilewati; link ke berkas disalin sebagai isinya.
-- Unggah lewat tmsh tanpa batas 50 MB Dart, karena isi dialirkan lewat stdin, bukan
-  potongan base64. Bila `run util bash` ditolak: pesan bagian 1.
+- Unggah lewat tmsh tanpa batas 50 MB Dart bila tmsh meneruskan isi lewat stdin (diperiksa
+  sekali per koneksi); bila tidak, dikirim sebagai potongan base64 seperti Dart, dengan
+  batas 50 MB dan pesan Dart. Bila `run util bash` ditolak: pesan bagian 1.
+- Tidak pernah ke dirinya sendiri: Copy/Move folder ke dalam folder itu sendiri atau
+  subfoldernya menggagalkan job dengan pesan (sumber utuh); `Replace` atas folder yang
+  memuat butir yang dibawa juga ditolak. Satu host (host, port, user sama) lewat dua sesi
+  dianggap tempat yang sama untuk pemeriksaan ini.
+- Di Windows, dua nama yang hanya beda huruf besar/kecil di satu folder sumber (`Makefile`,
+  `makefile`): yang kedua dilewati dan dihitung seperti nama tak sah, jadi Move menyimpan
+  sumbernya.
+- Jawaban konflik hanya berlaku untuk nama yang ditanyakan (klik ganda tidak menjawab
+  konflik berikutnya yang belum terlihat).
+- Pindah di tempat yang sama dengan `Replace` pada berkas: berkas lama tidak dihapus lebih
+  dulu, melainkan diganti saat yang baru siap (`rename`/`mv -f`).
 
 ### 4.4 Batal dan jeda
 
@@ -236,4 +251,4 @@ seluruh pohonnya (diukur dulu).
 3. Daftar tujuan yang gagal dibaca menggagalkan job; Dart lanjut dan menimpa.
 4. Nama node yang tidak sah di Windows dilewati dan dilaporkan; Move tidak menghapus
    sumbernya (disetujui pemilik 2026-12-15).
-5. Tidak ada `SLOW MODE` dan tidak ada batas 50 MB di tmsh.
+5. Tidak ada `SLOW MODE`. Batas 50 MB di tmsh hanya berlaku bila tmsh tidak meneruskan stdin.

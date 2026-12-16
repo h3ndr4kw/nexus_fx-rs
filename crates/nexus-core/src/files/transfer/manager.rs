@@ -297,6 +297,17 @@ fn same_path(local: bool, a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+/// Whether `child` is `parent` or lies below it.
+pub(crate) fn inside(local: bool, parent: &str, child: &str) -> bool {
+    let norm = |path: &str| {
+        let path = if local { path.replace('\\', "/") } else { path.to_string() };
+        let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
+        if local && cfg!(windows) { path.to_lowercase() } else { path }
+    };
+    let (parent, child) = (norm(parent), norm(child));
+    child == parent || parent == "/" || child.starts_with(&format!("{parent}/"))
+}
+
 impl Center {
     pub(crate) fn new(
         runtime: tokio::runtime::Handle,
@@ -465,6 +476,8 @@ impl Center {
         let src = self.end_for(&request.src, &control).await?;
         let dst = self.end_for(&request.dst, &control).await?;
         let same = request.src.same_target(&request.dst);
+        // One host, user and port, even through two sessions: the same files.
+        let same_place = same || matches!((request.src.endpoint(), request.dst.endpoint()), (Some(a), Some(b)) if a == b);
         let (src_local, dst_local) = (src.is_local(), dst.is_local());
         let total = request.items.len();
         let ratio = |done: f64| if total == 0 { 1.0 } else { (done / total as f64).clamp(0.0, 1.0) };
@@ -493,9 +506,15 @@ impl Center {
             };
             let straight = dst.child(&request.dst_dir, &name);
             // A copy onto itself would empty the file; a move is nothing.
-            if same && same_path(dst_local, &straight, &item.path) {
+            if same_place && same_path(dst_local, &straight, &item.path) {
                 pass(0, 0);
                 continue;
+            }
+            // Into itself: the copy would grow inside what it copies, and a
+            // move would then remove both.
+            if same_place && inside(dst_local, &item.path, &request.dst_dir) {
+                let verb = if request.is_move { "move" } else { "copy" };
+                return Err(FilesError(format!("Cannot {verb} '{name}' into itself or one of its subfolders.")));
             }
             if dst_local && !windows_name(&name) {
                 pass(1, 0);
@@ -530,7 +549,13 @@ impl Center {
                         taken.extend(request.items[i + 1..].iter().map(|later| name_key(dst_local, leaf(&later.path, src_local))));
                         dest_name = unique_name(&name, item.is_dir, &taken, |n| name_key(dst_local, n));
                     }
-                    ConflictChoice::Replace => replace = Some(existing_is_dir),
+                    ConflictChoice::Replace => {
+                        // Replacing what holds the item would remove the item.
+                        if same_place && inside(dst_local, &straight, &item.path) {
+                            return Err(FilesError(format!("Cannot replace '{name}': it holds the item being carried.")));
+                        }
+                        replace = Some(existing_is_dir);
+                    }
                 }
                 self.changed();
             }
@@ -701,8 +726,14 @@ impl Center {
 
     /// Answers the name a job waits on; with `for_all`, every later one
     /// of that job too.
-    pub(crate) fn resolve(&self, id: u64, choice: ConflictChoice, for_all: bool) {
+    pub(crate) fn resolve(&self, id: u64, choice: ConflictChoice, for_all: bool, dest_path: &str) {
         let answered = self.with_job(id, |job| {
+            // The word is for the name that was asked: a second click on a
+            // button that has since been given the next name does not answer
+            // that one unseen.
+            if !job.conflict.as_ref().is_some_and(|(conflict, _)| conflict.dest_path == dest_path) {
+                return false;
+            }
             let Some((_, answer)) = job.conflict.take() else { return false };
             if for_all {
                 job.policy = Some(choice);
@@ -739,6 +770,19 @@ mod tests {
         assert_eq!(unique_name("d", true, &taken, same), "d (2)");
         let folded: HashSet<String> = ["a (1).txt".to_string()].into();
         assert_eq!(unique_name("A.TXT", false, &folded, |n| n.to_lowercase()), "A (2).TXT");
+    }
+
+    #[test]
+    fn a_path_is_inside_itself_and_what_it_holds_only() {
+        assert!(inside(false, "/a/x", "/a/x"));
+        assert!(inside(false, "/a/x", "/a/x/sub/deep"));
+        assert!(inside(false, "/a/x/", "/a/x/sub"));
+        assert!(inside(false, "/", "/anything"));
+        assert!(!inside(false, "/a/x", "/a/xy"));
+        assert!(!inside(false, "/a/x", "/a"));
+        assert!(!inside(false, "/a/X", "/a/x/sub"));
+        assert_eq!(inside(true, r"C:\Dev\x", r"c:/dev/x/sub"), cfg!(windows));
+        assert!(!inside(true, r"C:\Dev\x", r"C:\Dev\xy"));
     }
 
     #[test]

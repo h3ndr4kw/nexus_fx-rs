@@ -133,9 +133,9 @@ impl TransferBar {
         cx.notify();
     }
 
-    fn resolve(&mut self, id: u64, choice: ConflictChoice, cx: &mut Context<Self>) {
+    fn resolve(&mut self, id: u64, dest_path: &str, choice: ConflictChoice, cx: &mut Context<Self>) {
         let all = self.apply_all.contains(&id);
-        self.workspace.resolve_transfer_conflict(id, choice, all);
+        self.workspace.resolve_transfer_conflict(id, choice, all, dest_path);
         cx.notify();
     }
 }
@@ -327,6 +327,7 @@ impl TransferBar {
             message.push_str(" (Replace deletes the existing folder first)");
         }
         let ticked = self.apply_all.contains(&id);
+        let (for_replace, for_keep, for_skip) = (conflict.dest_path.clone(), conflict.dest_path.clone(), conflict.dest_path.clone());
         let apply = (conflict.remaining_items > 0).then(|| {
             div()
                 .id(("transfer-apply-all", key))
@@ -359,9 +360,9 @@ impl TransferBar {
                 .child(glyph(IconName::WarningAmberRounded, 14.0, p.warning))
                 .child(mono(11.0).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(p.warning.hsla()).child(message))
                 .children(apply)
-                .child(self.text_button(("transfer-replace", key), "Replace", p.error, p, move |this, cx| this.resolve(id, ConflictChoice::Replace, cx), cx))
-                .child(self.text_button(("transfer-keep-both", key), "Keep both", p.primary, p, move |this, cx| this.resolve(id, ConflictChoice::KeepBoth, cx), cx))
-                .child(self.text_button(("transfer-skip", key), "Skip", p.success, p, move |this, cx| this.resolve(id, ConflictChoice::Skip, cx), cx))
+                .child(self.text_button(("transfer-replace", key), "Replace", p.error, p, move |this, cx| this.resolve(id, &for_replace, ConflictChoice::Replace, cx), cx))
+                .child(self.text_button(("transfer-keep-both", key), "Keep both", p.primary, p, move |this, cx| this.resolve(id, &for_keep, ConflictChoice::KeepBoth, cx), cx))
+                .child(self.text_button(("transfer-skip", key), "Skip", p.success, p, move |this, cx| this.resolve(id, &for_skip, ConflictChoice::Skip, cx), cx))
                 .child(self.icon_button(("transfer-conflict-cancel", key), IconName::Close, "Cancel transfer", Some(p.error), move |this, cx| {
                     this.workspace.cancel_transfer(id);
                     cx.notify();
