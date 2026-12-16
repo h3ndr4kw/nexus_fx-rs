@@ -112,7 +112,8 @@ included (as `enc:v1:` values).
 The File Explorer page (File Explorer in the sidebar, Alt+3, Ctrl+Shift+E)
 browses folders in one or two panes, in tabs. A pane shows this computer or an
 SSH node: a saved SSH session or a host typed in the node picker. It browses,
-and it deletes, renames and makes files and folders.
+it deletes, renames and makes files and folders, and it copies and moves them
+between panes, this computer and nodes.
 
 | What | How |
 |---|---|
@@ -126,7 +127,10 @@ and it deletes, renames and makes files and folders.
 | Look | `Ctrl+Shift+S` (or the button in the status bar): density, font, icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
 | Delete | `d` or `Delete`: the marked rows, or the row of the cursor. It asks first (`Cancel` has the focus; `y` / `n`) and cannot be undone: nothing goes to the Recycle Bin. |
 | Rename, new | `r` renames one item; `n` makes a file, `Shift+N` a folder. A name that is taken is refused. |
-| Menus | The right button on a row or below the rows: the same, and `Copy Path`. |
+| Copy, move | `c` / `m`: the marked rows, or the row of the cursor, to the folder of the other pane (with one pane, the one that is hidden). It asks first (`y` / `n`). The job goes on in the background. |
+| Drag | A row (or the marked rows) is dragged to a folder of its pane (asks, moves) or to the other pane (asks Copy, Move or Cancel; `c`, `m`, `Esc`). A folder lights up where it can be dropped. |
+| Clipboard | `Ctrl+C` puts the rows on the Windows clipboard as files (a node's rows are downloaded first); `Ctrl+V` pastes files, or an image as `image_YYYYMMDD_HHMMSS.png`, into the folder of the pane. They go to and come from Windows Explorer. |
+| Menus | The right button on a row or below the rows: the same, `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
 | Help | `F1` or `?`. |
 | Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
 
@@ -143,9 +147,31 @@ command that fails, or does not say how it ended, is reported as failed. A link
 to a folder is removed or renamed itself; what it leads to stays. A pane takes
 one operation at a time, and every pane showing a changed folder is read again.
 
-Not there yet, though the Dart app has them: copying and moving, and uploads
-and downloads (part 3); editing, comparing, archives, the terminal beside a pane
-and "open in the other pane" (part 4). Their buttons, menu items and shortcuts
+### Transfers
+
+Copies and moves (between this computer and a node, in either direction, and
+from one node to another) are jobs in one queue for the whole app, shown in the
+strip at the bottom of every page. Up to three run at once; jobs that use the
+same node run one after another. Each can be paused (after the file in hand),
+cancelled, and retried for what it left; `Pause all`, `Resume all`, `Cancel
+all` and `Clear finished` act on all. A name that is taken asks `Replace`,
+`Keep both` (`name (1).ext`) or `Skip`, for one item or, with `Apply to all`,
+for the rest of the job. A job that ended well leaves the list after 5 s.
+
+A file is written under `<name>.nexus-part` and takes its name only when its
+size is the source's, so a name never holds half a file; a failed or cancelled
+copy removes what it wrote. A move removes the source only after the copy is
+whole, and keeps it when something inside was passed over. Links to folders are
+not followed, and names Windows cannot hold (`a:b`, a trailing dot or space,
+`CON`) are passed over, with a count in the result. On an F5 the bytes go
+through `run util bash` (as a stream when tmsh hands on what it is sent, else in
+pieces of 48 KB, up to 50 MB a file); on other nodes through SFTP, or
+`cat` over the shell. The taskbar button shows the mean progress, and closing
+the window asks first while a transfer is under way.
+
+Not there yet, though the Dart app has them: editing, comparing, archives,
+the terminal beside a pane and "open in the other pane" (part 4); Windows
+toast notifications when a transfer ends. Their buttons, menu items and shortcuts
 are not shown until they work. `Enter` on a file does nothing yet.
 
 ## Commands
