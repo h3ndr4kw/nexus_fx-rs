@@ -1060,6 +1060,19 @@ mod transfers {
     }
 
     #[tokio::test]
+    async fn bytes_of_a_node_file_are_read_for_a_compare_up_to_the_limit() {
+        let files = tree().with_file("/w/bin", &[0x41, 0, 0x42]).with_file("/w/big", &vec![b'z'; 20 * 1024 * 1024 + 1]);
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, files.clone()).await;
+            assert_eq!(lab.ws.read_bytes(&lab.node, "/w/bin", "bin").await.unwrap(), [0x41, 0, 0x42], "sftp {sftp}");
+            assert_eq!(lab.ws.read_bytes(&lab.node, "/w/d", "d").await.unwrap_err().0, "'d' is a folder.");
+        }
+        let lab = lab(Exec::Bash, true, files).await;
+        let said = lab.ws.read_bytes(&lab.node, "/w/big", "big").await.unwrap_err().0;
+        assert_eq!(said, "'big' is too large to compare (20.0 MB, limit 20.0 MB).");
+    }
+
+    #[tokio::test]
     async fn a_file_over_the_limit_is_not_read() {
         let files = tree().with_file("/w/huge.log", &vec![b'x'; 10 * 1024 * 1024 + 1]).with_file("/w/limit.log", &vec![b'y'; 10 * 1024 * 1024]);
         let lab = lab(Exec::Bash, true, files).await;
