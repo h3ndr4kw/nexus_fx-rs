@@ -718,7 +718,7 @@ impl Render for AppearanceDialog {
 // ---- help ----
 
 /// The shortcuts that work, with Dart's words, in its two columns.
-pub const HELP_LEFT: [(&str, &str); 11] = [
+pub const HELP_LEFT: [(&str, &str); 12] = [
     ("Tab", "Switch Pane"),
     ("Ctrl+h/l", "Focus Left/Right"),
     ("Ctrl+t", "New Tab"),
@@ -730,8 +730,9 @@ pub const HELP_LEFT: [(&str, &str); 11] = [
     ("Ctrl+c", "Copy to Clipboard"),
     ("d/Del", "Delete Selected"),
     ("r", "Rename Active"),
+    ("Ctrl+j", "Merge Selected"),
 ];
-pub const HELP_RIGHT: [(&str, &str); 9] = [
+pub const HELP_RIGHT: [(&str, &str); 10] = [
     ("Ctrl+d", "Dual Pane"),
     ("Ctrl+Shift+S", "Appearance/Font"),
     ("Ctrl +/-", "Zoom In / Out"),
@@ -740,6 +741,7 @@ pub const HELP_RIGHT: [(&str, &str); 9] = [
     ("m", "Move Selected"),
     ("Ctrl+v", "Paste from Clipboard"),
     ("n/N", "New File/Dir"),
+    ("o/v", "Edit File"),
     ("q", "Exit Explorer (Esc only clears selection)"),
 ];
 
@@ -844,9 +846,9 @@ mod tests {
     #[test]
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
-        for later in ["Ctrl+j", "=", "o/v", "z", "x"] {
+        for later in ["=", "z", "x"] {
             assert!(!keys.contains(&later), "{later} is not built yet");
         }
-        assert_eq!(keys.len(), 20);
+        assert_eq!(keys.len(), 22);
     }
 }

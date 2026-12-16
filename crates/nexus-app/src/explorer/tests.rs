@@ -125,9 +125,10 @@ fn keys_move_the_cursor_and_go_in_and_out_of_folders(cx: &mut TestAppContext) {
     assert_eq!(cursor(&page, cx), Some(3));
     cx.simulate_keystrokes("home");
     assert_eq!(cursor(&page, cx), Some(0));
-    // A file does nothing yet.
+    // A file asks which program opens it; the folder stays.
     cx.simulate_keystrokes("end enter");
     assert_eq!(path(&page, cx), home.join("work").to_string_lossy());
+    cx.simulate_keystrokes("escape");
     // Into the folder, and back with Backspace: the cursor is on the
     // first row, not on the folder left.
     cx.simulate_keystrokes("home j enter");
@@ -981,4 +982,188 @@ fn closing_with_a_transfer_under_way_asks_first(cx: &mut TestAppContext) {
     assert!(!workspace.has_active_transfers());
     assert_eq!(workspace.transfer_progress(), None);
     assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"mine");
+}
+
+// ---- opening files (4A) ----
+
+use std::path::Path as StdPath;
+use std::sync::{Arc, Mutex};
+
+use nexus_core::files::external::{Editor, Launcher};
+
+use crate::explorer::open::{NoticeDialog, OpenWithDialog};
+use crate::explorer::viewer::ViewerDialog;
+
+/// A launcher that starts nothing and writes down what it was asked.
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<String>>,
+    installed: Vec<Editor>,
+}
+
+impl Launcher for Fake {
+    fn editor_path(&self, editor: Editor) -> Option<PathBuf> {
+        self.installed.contains(&editor).then(|| PathBuf::from("fake"))
+    }
+    fn wireshark_path(&self) -> Option<PathBuf> {
+        None
+    }
+    fn launch_editor(&self, editor: Editor, file: &StdPath) -> bool {
+        self.calls.lock().unwrap().push(format!("{editor:?} {}", file.file_name().unwrap().to_string_lossy()));
+        self.installed.contains(&editor)
+    }
+    fn launch_args(&self, editor: Editor, args: &[String]) -> bool {
+        self.calls.lock().unwrap().push(format!("{editor:?} {}", args.join(" ")));
+        true
+    }
+    fn launch_wireshark(&self, _: &StdPath) -> bool {
+        false
+    }
+    fn open_default(&self, file: &StdPath) -> bool {
+        self.calls.lock().unwrap().push(format!("default {}", file.file_name().unwrap().to_string_lossy()));
+        true
+    }
+}
+
+fn files(home: &Path) {
+    work(home);
+    let dir = home.join("work");
+    std::fs::write(dir.join("notes.md"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(dir.join("bin.md"), [0u8, 159, 146, 150]).unwrap();
+    std::fs::write(dir.join("doc.pdf"), b"%PDF").unwrap();
+    std::fs::write(dir.join("a.md"), "A").unwrap();
+    std::fs::write(dir.join("b.md"), "B").unwrap();
+}
+
+fn with_fake(page: &Entity<ExplorerPage>, installed: Vec<Editor>, cx: &mut VisualTestContext) -> Arc<Fake> {
+    let fake = Arc::new(Fake { installed, ..Default::default() });
+    let launcher = fake.clone();
+    page.update(cx, |p, _| p.set_launcher(launcher));
+    fake
+}
+
+/// Moves the left cursor onto `name` with `j`.
+fn goto(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str) {
+    let at = names(page, cx).iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}"));
+    let now = cursor(page, cx).unwrap_or(0);
+    for _ in now..at {
+        cx.simulate_keystrokes("j");
+    }
+}
+
+fn until<T>(cx: &mut VisualTestContext, what: &str, mut f: impl FnMut(&mut VisualTestContext) -> Option<T>) -> T {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if let Some(found) = f(cx) {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[gpui::test]
+fn enter_on_a_document_opens_it_with_the_default_application(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    let fake = with_fake(&page, vec![], cx);
+    goto(&page, cx, "doc.pdf");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the default app", |_| (!fake.calls.lock().unwrap().is_empty()).then_some(()));
+    assert_eq!(fake.calls.lock().unwrap().as_slice(), ["default doc.pdf"]);
+}
+
+#[gpui::test]
+fn a_log_asks_which_editor_and_the_answer_launches_it(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    let fake = with_fake(&page, vec![Editor::VsCode], cx);
+    goto(&page, cx, "gamma.log");
+    cx.simulate_keystrokes("o");
+    assert!(top_modal::<OpenWithDialog>(&root, cx).is_some());
+    // The third row is VS Code.
+    cx.simulate_keystrokes("3");
+    until(cx, "the launch", |_| (!fake.calls.lock().unwrap().is_empty()).then_some(()));
+    assert_eq!(fake.calls.lock().unwrap().as_slice(), ["VsCode gamma.log"]);
+    assert_eq!(modal_count(&root, cx), 0);
+}
+
+#[gpui::test]
+fn an_editor_that_is_not_installed_gets_a_notice(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    let fake = with_fake(&page, vec![], cx);
+    goto(&page, cx, "gamma.log");
+    cx.simulate_keystrokes("v 3");
+    until(cx, "the notice", |cx| top_modal::<NoticeDialog>(&root, cx));
+    assert_eq!(fake.calls.lock().unwrap().as_slice(), ["VsCode gamma.log"]);
+}
+
+#[gpui::test]
+fn the_viewer_edits_a_file_and_saves_it_whole_with_its_line_breaks(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    with_fake(&page, vec![], cx);
+    goto(&page, cx, "notes.md");
+    cx.simulate_keystrokes("enter");
+    let viewer = until(cx, "the viewer", |cx| top_modal::<ViewerDialog>(&root, cx));
+    assert_eq!(viewer.read_with(cx, |v, cx| v.area_text(cx)), "one\ntwo\n");
+    cx.update(|window, cx| viewer.update(cx, |v, cx| v.type_text("three\n", window, cx)));
+    cx.update(|window, cx| viewer.update(cx, |v, cx| v.save_for_test(window, cx)));
+    let file = home.join("work").join("notes.md");
+    until(cx, "the save", |_| (std::fs::read(&file).unwrap().len() > 10).then_some(()));
+    assert_eq!(std::fs::read(&file).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+}
+
+#[gpui::test]
+fn a_file_that_is_not_text_is_not_opened_in_the_viewer(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    with_fake(&page, vec![], cx);
+    goto(&page, cx, "bin.md");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the notice", |cx| top_modal::<NoticeDialog>(&root, cx));
+    assert!(top_modal::<ViewerDialog>(&root, cx).is_none());
+}
+
+#[gpui::test]
+fn closing_the_viewer_with_unsaved_text_asks_first(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    with_fake(&page, vec![], cx);
+    goto(&page, cx, "a.md");
+    cx.simulate_keystrokes("enter");
+    let viewer = until(cx, "the viewer", |cx| top_modal::<ViewerDialog>(&root, cx));
+    cx.update(|window, cx| viewer.update(cx, |v, cx| v.type_text("x", window, cx)));
+    cx.update(|window, cx| viewer.update(cx, |v, cx| v.close_for_test(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 2);
+    assert_eq!(std::fs::read(home.join("work").join("a.md")).unwrap(), b"A");
+}
+
+#[gpui::test]
+fn ctrl_j_merges_the_marked_files_and_refuses_a_name_in_use(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+    cx.simulate_keystrokes("ctrl-j");
+    assert_eq!(status(&page, cx), "Please select at least 2 files to merge.");
+    goto(&page, cx, "a.md");
+    cx.simulate_keystrokes("shift-down");
+    cx.simulate_keystrokes("ctrl-j");
+    assert!(top_modal::<PromptDialog>(&root, cx).is_some());
+    assert_eq!(answer(&root, cx, "a.md"), None);
+    until(cx, "the refusal", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Merge failed")).then_some(())));
+    assert_eq!(std::fs::read(dir.join("a.md")).unwrap(), b"A");
+}
+
+#[gpui::test]
+fn a_merge_name_that_leaves_the_folder_is_refused_here(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, files);
+    in_work(&page, &home, cx);
+    goto(&page, cx, "a.md");
+    cx.simulate_keystrokes("shift-down ctrl-j");
+    assert_eq!(answer(&root, cx, "C:out.txt"), None);
+    until(cx, "the refusal", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Merge failed")).then_some(())));
+    assert!(!home.join("work").join("C:out.txt").exists());
 }

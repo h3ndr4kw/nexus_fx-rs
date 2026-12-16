@@ -3,7 +3,9 @@
 //! `main_screen.dart`, commit eec7d17). The drawing is in `view.rs`.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -11,6 +13,7 @@ use gpui::{
     ScrollHandle, SharedString, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::external::{Editor, Launcher, System};
 use nexus_core::files::{
     FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, normalize_remote_dir, remote_parent,
 };
@@ -66,6 +69,10 @@ pub struct ExplorerPage {
     _transfers: Task<()>,
     /// Downloads for the clipboard: what each is to put there.
     pub(super) clipboard_jobs: std::collections::HashMap<u64, Vec<std::path::PathBuf>>,
+    /// Starts the programs files are opened with.
+    pub(super) launcher: Arc<dyn Launcher>,
+    /// Which of the editors the menus offer are installed, once looked for.
+    pub(super) editors: HashMap<Editor, bool>,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -112,6 +119,8 @@ impl ExplorerPage {
             divider_hover: false,
             _transfers: transfers,
             clipboard_jobs: Default::default(),
+            launcher: Arc::new(System),
+            editors: HashMap::new(),
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -190,6 +199,7 @@ impl ExplorerPage {
             self.load(tab, Side::Left, cx);
             self.load(tab, Side::Right, cx);
         }
+        self.probe_editors(cx);
     }
 
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -452,8 +462,8 @@ impl ExplorerPage {
         cx.notify();
     }
 
-    /// Enter on the cursor row: into a folder, or up from `..`. A file
-    /// does nothing yet.
+    /// Enter on the cursor row: into a folder, up from `..`, or a file is
+    /// opened.
     pub(super) fn open_cursor(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.tab().pane(side).state.cursor_entry().cloned() else { return };
         if entry.is_parent() {
@@ -461,6 +471,8 @@ impl ExplorerPage {
         } else if entry.is_dir {
             self.close_filter(side, window, cx);
             self.go_to(side, entry.path, cx);
+        } else {
+            self.open_file(side, entry, window, cx);
         }
     }
 
@@ -690,7 +702,7 @@ impl ExplorerPage {
         cx.notify();
     }
 
-    fn menu_item(
+    pub(super) fn menu_item(
         &self,
         cx: &mut Context<Self>,
         label: impl Into<SharedString>,
@@ -723,14 +735,28 @@ impl ExplorerPage {
             pane.state.focus_index(index);
         }
         let mut items = Vec::new();
-        if entry.is_dir {
-            items.push(self.menu_item(cx, "Open", Some(IconName::Folder), Some("Enter"), true, move |this, window, cx| {
+        let (open_label, open_icon) =
+            if entry.is_dir { ("Open", IconName::Folder) } else { ("Open / View", IconName::InsertDriveFileOutlined) };
+        let opened = entry.clone();
+        items.push(self.menu_item(cx, open_label, Some(open_icon), Some("Enter"), true, move |this, window, cx| {
+            // The entry itself: the pane may have been read again meanwhile.
+            if opened.is_parent() {
                 this.tab_mut().pane_mut(side).state.focus_index(index);
                 this.open_cursor(side, window, cx);
-            }));
-        }
+            } else if opened.is_dir {
+                this.go_to(side, opened.path.clone(), cx);
+            } else {
+                this.open_file(side, opened.clone(), window, cx);
+            }
+        }));
         if !entry.is_parent() {
             let targets = self.targets(side);
+            // An editor takes files, or a folder of a node it can reach.
+            let all_files = targets.iter().all(|e| !e.is_dir);
+            let all_dirs = targets.iter().all(|e| e.is_dir);
+            if self.tab().pane(side).target.is_local() || all_files || all_dirs {
+                items.extend(self.editor_items(cx, side, targets.clone()));
+            }
             let suffix = if targets.len() > 1 { format!(" ({} items)", targets.len()) } else { String::new() };
             let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
             items.push(self.menu_item(cx, format!("Copy to Clipboard{suffix}"), Some(IconName::CopyRounded), Some("Ctrl+C"), true, move |this, _, cx| {
@@ -779,10 +805,12 @@ impl ExplorerPage {
         let dual = self.tab().dual;
         let dir = self.tab().pane(side).path.clone();
         let mut items = Vec::from(self.new_items(side, cx));
+        let here = FileEntry { name: dir.clone(), path: dir.clone(), is_dir: true, size: 0, modified: None, modified_text: None };
+        items.push(self.menu_item(cx, "Copy Path", Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
+            this.copy_paths(vec![dir.clone()], cx)
+        }));
+        items.extend(self.editor_items(cx, side, vec![here]));
         items.extend([
-            self.menu_item(cx, "Copy Path", Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
-                this.copy_paths(vec![dir.clone()], cx)
-            }),
             MenuItem::Divider,
             self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)),
             self.menu_item(cx, "Select All", None, Some("Ctrl+A"), any, move |this, _, cx| {
@@ -940,6 +968,7 @@ impl ExplorerPage {
                 ("=" | "+" | "add", _) => self.zoom(true, cx),
                 ("-" | "subtract", _) => self.zoom(false, cx),
                 ("s", true) => self.show_appearance(window, cx),
+                ("j", false) => self.ask_merge(side, window, cx),
                 ("c", false) => self.copy_to_clipboard(side, cx),
                 ("v", false) => self.paste_from_clipboard(side, cx),
                 ("a", false) => {
@@ -1012,7 +1041,11 @@ impl ExplorerPage {
             "pagedown" => step(self, 10, cx),
             "home" => step(self, -all, cx),
             "end" => step(self, all, cx),
-            "enter" | "right" | "l" => self.open_cursor(side, window, cx),
+            "enter" | "right" | "l" | "o" | "v" => {
+                if !e.is_held {
+                    self.open_cursor(side, window, cx)
+                }
+            }
             "backspace" | "left" | "h" => self.go_parent(side, cx),
             "escape" | "q" => {
                 let state = &mut self.tab_mut().pane_mut(side).state;
@@ -1035,6 +1068,12 @@ impl ExplorerPage {
     #[cfg(test)]
     pub(crate) fn status_text(&self) -> Option<String> {
         self.status.as_ref().map(|(text, _)| text.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_launcher(&mut self, launcher: Arc<dyn Launcher>) {
+        self.launcher = launcher;
+        self.editors.clear();
     }
 
     #[cfg(test)]

@@ -3,6 +3,7 @@
 //! 2292, commit eec7d17). The work itself is the workspace's.
 
 use gpui::{ClipboardItem, Context, Window};
+use nexus_core::files::external::merged_name;
 use nexus_core::files::{FileEntry, FilesError, NodeTarget, validate_new_name};
 
 use crate::assets::IconName;
@@ -130,6 +131,62 @@ impl ExplorerPage {
                 let _ = this.update(cx, |this, cx| this.create(place.clone(), folder, name, cx));
             });
         });
+    }
+
+    /// `Ctrl+J`: the marked files, one after the other, as a new file.
+    pub(super) fn ask_merge(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_change(side, cx) {
+            return;
+        }
+        let targets = self.targets(side);
+        if targets.len() < 2 {
+            return self.set_status("Please select at least 2 files to merge.", Tone::Info, cx);
+        }
+        if targets.iter().any(|e| e.is_dir) {
+            return self.set_status("Merge works on files, not folders.", Tone::Info, cx);
+        }
+        let place = self.place(side);
+        let first = leaf(&targets[0].path, place.target.is_local()).to_string();
+        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let spec = PromptSpec {
+            title: "MERGE FILES",
+            icon: IconName::EditOutlined,
+            label: "Enter new filename for merged output:",
+            value: merged_name(&first, millis),
+        };
+        let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            PromptDialog::open(window, cx, spec, validate_new_name, move |name, _, cx| {
+                let _ = this.update(cx, |this, cx| this.merge(place.clone(), paths.clone(), name, cx));
+            });
+        });
+    }
+
+    fn merge(&mut self, place: Place, paths: Vec<String>, name: String, cx: &mut Context<Self>) {
+        if !self.may_change_at(&place, cx) {
+            return;
+        }
+        self.set_busy(&place, true);
+        let count = paths.len();
+        self.set_status(format!("Merging {count} files into {name}..."), Tone::Info, cx);
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let result = workspace.merge_files(&place.target, &paths, &place.dir, &name).await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok()
+                    && let Some(tab) = this.tab_by_id(place.tab)
+                {
+                    for path in &paths {
+                        tab.pane_mut(place.side).state.unmark(path);
+                    }
+                }
+                let done = format!("Successfully merged {count} files into '{name}'.");
+                this.named(place, name, result, done, "Merge failed", cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The paths as plain text, one to a line.

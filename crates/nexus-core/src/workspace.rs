@@ -15,6 +15,7 @@ use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::files::links::LinkCache;
 use crate::files::transfer::manager::{Center, Nodes};
 use crate::files::transfer::{ConflictChoice, LINGER, TransferEvent, TransferRequest, TransferSnapshot};
+use crate::files::text::{self, Loaded, SaveError};
 use crate::files::ops::{already_exists, local_create_dir, local_create_file, local_delete, local_rename, no_longer_exists};
 use crate::files::{FileEntry, FilesError, NodeTarget, RemoteLink, remote_child, remote_parent, validate_new_name};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
@@ -301,6 +302,124 @@ impl Inner {
         match tokio::time::timeout(limit, done).await {
             Ok(result) => result,
             Err(_) => Err(FilesError(format!("The node did not answer within {} s", limit.as_secs()))),
+        }
+    }
+
+    /// The text of the file `path`, if it is UTF-8 text the viewer holds.
+    async fn read_file_text(&self, target: &NodeTarget, path: &str, name: &str) -> Result<Loaded, FilesError> {
+        if target.is_local() {
+            let (path, name) = (path.to_string(), name.to_string());
+            return tokio::task::spawn_blocking(move || text::local_read(&path, &name))
+                .await
+                .unwrap_or_else(|_| Err(FilesError::new("The read was stopped")));
+        }
+        async fn read(link: &RemoteLink, path: &str, name: &str) -> Result<Loaded, FilesError> {
+            let seen = link.seen(path).await?;
+            if seen.dir {
+                return Err(FilesError(format!("'{name}' is a folder.")));
+            }
+            text::check_size(name, seen.size)?;
+            text::decode(name, link.read_all(path, seen.size).await?)
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        match read(&link, path, name).await {
+            // The connection had gone and nobody knew: nothing is changed by
+            // a read, so once more, on a new one.
+            Err(_) if link.is_closed() => {
+                drop(link);
+                let link = self.links.get(target, &self.verifier).await?;
+                read(&link, path, name).await
+            }
+            read => read,
+        }
+    }
+
+    /// `text` as the whole content of the file `path`. `was` is the fingerprint
+    /// of what was read: a file that has changed since is `Changed`; `None`
+    /// writes over it.
+    async fn save_file_text(&self, target: &NodeTarget, path: &str, new: &str, was: Option<u64>) -> Result<(), SaveError> {
+        if target.is_local() {
+            let (path, new) = (path.to_string(), new.to_string());
+            return tokio::task::spawn_blocking(move || text::local_save(&path, &new, was))
+                .await
+                .unwrap_or_else(|_| Err(SaveError::Failed(FilesError::new("The save was stopped"))));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        if let Some(was) = was {
+            let seen = link.seen(path).await?;
+            if seen.size > text::TEXT_LIMIT || text::fingerprint(&link.read_all(path, seen.size).await?) != was {
+                return Err(SaveError::Changed);
+            }
+        }
+        Ok(link.write_whole(path, new.as_bytes()).await?)
+    }
+
+    /// The files `paths` in `dir`, one after the other, as the new file `name`.
+    async fn merge_files(&self, target: &NodeTarget, paths: &[String], dir: &str, name: &str) -> Result<(), FilesError> {
+        if target.is_local() {
+            let (paths, dir, name) = (paths.to_vec(), dir.to_string(), name.to_string());
+            return tokio::task::spawn_blocking(move || text::local_merge(&paths, &dir, &name))
+                .await
+                .unwrap_or_else(|_| Err(FilesError::new("The merge was stopped")));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        let mut sources = Vec::new();
+        for path in paths {
+            let shown = crate::files::transfer::engine::leaf(path, false);
+            let seen = link.seen(path).await.map_err(|_| no_longer_exists(shown))?;
+            if seen.dir {
+                return Err(FilesError(format!("'{shown}' is not a file.")));
+            }
+            sources.push((path.clone(), seen.size));
+        }
+        link.join_files(&sources, &remote_child(dir, name)).await
+    }
+
+    /// A copy of the file `path` of a node in a folder of this computer's
+    /// temp folder, to hand to a program. The copy is whole or not there.
+    async fn download_copy(&self, target: &NodeTarget, path: &str, name: &str) -> Result<PathBuf, FilesError> {
+        use crate::files::transfer::control::Control;
+        use tokio::io::AsyncWriteExt;
+        if !crate::files::transfer::engine::windows_name(name) {
+            return Err(FilesError(format!("'{name}' has a name Windows cannot give a file.")));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        let seen = link.seen(path).await?;
+        if seen.dir {
+            return Err(FilesError(format!("'{name}' is a folder.")));
+        }
+        let root = text::open_root();
+        let dir = {
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || {
+                text::clean_old_copies(&root, std::time::Duration::from_secs(24 * 3600));
+                text::new_copy_dir(&root)
+            })
+            .await
+            .unwrap_or_else(|_| Err(FilesError::new("The download was stopped")))?
+        };
+        let file = dir.join(name);
+        let part = dir.join(format!("{name}{}", crate::files::transfer::PART));
+        let done = async {
+            let mut out = tokio::fs::File::create(&part).await.map_err(|e| FilesError(format!("Cannot write {}: {e}", part.display())))?;
+            let control = Control::new(|| {});
+            let mut moved = |_: u64| {};
+            let mut flow = crate::files::remote::Flow { control: &control, moved: &mut moved };
+            let got = link.download(path, seen.size, &mut out, &mut flow).await?;
+            out.flush().await.map_err(|e| FilesError(format!("Cannot write {}: {e}", part.display())))?;
+            drop(out);
+            if got != seen.size {
+                return Err(FilesError(format!("Transfer incomplete: {name} gave {got} of {} bytes.", seen.size)));
+            }
+            tokio::fs::rename(&part, &file).await.map_err(|e| FilesError(format!("Cannot write {}: {e}", file.display())))
+        }
+        .await;
+        match done {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                Err(e)
+            }
         }
     }
 
@@ -955,6 +1074,43 @@ impl Workspace {
         let (inner, target) = (self.inner.clone(), target.clone());
         let task = self.inner.runtime.spawn(async move { inner.change(&target, change).await });
         task.await.unwrap_or_else(|_| Err(FilesError::new("The operation was stopped")))
+    }
+
+    /// The text of the file `path` on `target`. A file that is a folder, is
+    /// not UTF-8 text or is over 10 MiB is refused, with the reason.
+    pub async fn read_file_text(&self, target: &NodeTarget, path: &str, name: &str) -> Result<Loaded, FilesError> {
+        let (inner, target, path, name) = (self.inner.clone(), target.clone(), path.to_string(), name.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.read_file_text(&target, &path, &name).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The read was stopped")))
+    }
+
+    /// `new` as the whole content of the file `path`: written beside it and
+    /// measured first. `was` is the fingerprint the text was read with; a
+    /// file that is not what it was is `SaveError::Changed`. `None` writes
+    /// over it. Not stopped when the caller goes away.
+    pub async fn save_file_text(&self, target: &NodeTarget, path: &str, new: &str, was: Option<u64>) -> Result<(), SaveError> {
+        let (inner, target, path, new) = (self.inner.clone(), target.clone(), path.to_string(), new.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.save_file_text(&target, &path, &new, was).await });
+        task.await.unwrap_or_else(|_| Err(SaveError::Failed(FilesError::new("The save was stopped"))))
+    }
+
+    /// The files `paths` of `dir`, in this order with a line break between,
+    /// as the new file `name`. A name that is taken is refused.
+    pub async fn merge_files(&self, target: &NodeTarget, paths: &[String], dir: &str, name: &str) -> Result<(), FilesError> {
+        let name = validate_new_name(name).map_err(FilesError::new)?;
+        // On this computer a name must stay one name in the folder.
+        let name = if target.is_local() { crate::files::ops::local_name(&name)? } else { name };
+        let (inner, target, paths, dir) = (self.inner.clone(), target.clone(), paths.to_vec(), dir.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.merge_files(&target, &paths, &dir, &name).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The merge was stopped")))
+    }
+
+    /// A copy of the file `path` of a node, to open with a program on this
+    /// computer. Folders of copies older than a day are removed on the way.
+    pub async fn download_copy(&self, target: &NodeTarget, path: &str, name: &str) -> Result<PathBuf, FilesError> {
+        let (inner, target, path, name) = (self.inner.clone(), target.clone(), path.to_string(), name.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.download_copy(&target, &path, &name).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The download was stopped")))
     }
 
     /// Lets the node's connection go, so that the next listing connects

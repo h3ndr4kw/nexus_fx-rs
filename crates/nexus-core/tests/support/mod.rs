@@ -982,6 +982,48 @@ fn change(files: &mut FakeFiles, command: &str) -> (String, u32) {
         all.extend_from_slice(&bytes);
         return said("bash", &path, files.put(&path, all));
     }
+    // `cat -- 'part' > 'file'`: the file takes the bytes of the part.
+    if let Some(rest) = command.strip_prefix("cat -- ")
+        && let Some((from, to)) = rest.split_once(" > ")
+    {
+        let (from, to) = (words(from).remove(0), words(to).remove(0));
+        return match files.read(&from) {
+            Ok(bytes) => said("bash", &to, files.put(&to, bytes)),
+            Err(why) => (format!("cat: {from}: {why}\n"), 1),
+        };
+    }
+    // `{ cat -- 'a' && echo && cat -- 'b'; } > 'part'`: the files joined.
+    if let Some(rest) = command.strip_prefix("{ cat -- ")
+        && let Some((chain, to)) = rest.split_once("; } > ")
+    {
+        let to = words(to).remove(0);
+        let mut joined = Vec::new();
+        for (at, piece) in chain.split(" && echo && cat -- ").enumerate() {
+            let path = words(piece).remove(0);
+            match files.read(&path) {
+                Ok(bytes) => {
+                    if at > 0 {
+                        joined.push(b'\n');
+                    }
+                    joined.extend(bytes);
+                }
+                Err(why) => return (format!("cat: {path}: {why}\n"), 1),
+            }
+        }
+        return said("bash", &to, files.put(&to, joined));
+    }
+    // `test ! -e T && test ! -L T && mv -- P T`: moved only to a free name.
+    if let Some(rest) = command.strip_prefix("test ! -e ")
+        && let Some((to, tail)) = rest.split_once(" && test ! -L ")
+        && let Some((_, moves)) = tail.split_once(" && mv -- ")
+    {
+        let to = words(to).remove(0);
+        if files.exists(&to) {
+            return (String::new(), 1);
+        }
+        let paths = words(moves);
+        return said("mv", &paths[0], files.rename(&paths[0], &paths[1]));
+    }
     if let Some(rest) = command.strip_prefix("test -e ") {
         let path = &words(rest)[0];
         return (String::new(), if files.exists(path) { 0 } else { 1 });

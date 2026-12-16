@@ -130,7 +130,10 @@ between panes, this computer and nodes.
 | Copy, move | `c` / `m`: the marked rows, or the row of the cursor, to the folder of the other pane (with one pane, the one that is hidden). It asks first (`y` / `n`). The job goes on in the background. |
 | Drag | A row (or the marked rows) is dragged to a folder of its pane (asks, moves) or to the other pane (asks Copy, Move or Cancel; `c`, `m`, `Esc`). A folder lights up where it can be dropped. |
 | Clipboard | `Ctrl+C` puts the rows on the Windows clipboard as files (a node's rows are downloaded first); `Ctrl+V` pastes files, or an image as `image_YYYYMMDD_HHMMSS.png`, into the folder of the pane. They go to and come from Windows Explorer. |
-| Menus | The right button on a row or below the rows: the same, `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
+| Open | `Enter`, `o` or `v` on a file. Documents, pictures, media, archives, `exe` and `html` open with the Windows default application; `.log` and `.txt` ask which editor (Notepad++, Neovim, VS Code, Zed or the built-in viewer); `.pcap` goes to Wireshark; anything else opens in the built-in viewer. A file of a node is copied to a temporary folder first (copies older than 24 h are removed). A program or script from a node (`exe`, `msi`) asks before it runs. |
+| Viewer | The built-in viewer edits UTF-8 text up to 10 MiB. `Save` or `Ctrl+S` writes the file whole; it asks when the file changed since it was opened, and when closing with text not saved. A file that is not UTF-8 text is refused, never shown as text that could be saved over it. |
+| Merge | `Ctrl+J`: two or more marked files, one after the other (a line break between them), as a new file. A name that is taken is refused. On a node it runs on the node. |
+| Menus | The right button on a row or below the rows: the same, `Open / View`, `Open With Code` and `Open With Zed` (when installed), `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
 | Help | `F1` or `?`. |
 | Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
 

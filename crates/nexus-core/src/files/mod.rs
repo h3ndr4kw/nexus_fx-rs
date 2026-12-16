@@ -3,6 +3,7 @@
 //! are an earlier port that the app does not use.
 
 pub mod entry;
+pub mod external;
 pub(crate) mod links;
 pub mod local;
 pub mod models;
@@ -12,6 +13,7 @@ pub mod prefs;
 pub mod remote;
 pub mod service;
 pub mod shell;
+pub mod text;
 pub mod transfer;
 
 pub use entry::{FileEntry, SortKey, format_modified_in, format_size, sort_entries};

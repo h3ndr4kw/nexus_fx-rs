@@ -58,7 +58,7 @@ fn addressable(path: &Path) -> Result<(), FilesError> {
 }
 
 /// A typed name that stays one name in the folder it is given to.
-fn local_name(name: &str) -> Result<String, FilesError> {
+pub(crate) fn local_name(name: &str) -> Result<String, FilesError> {
     let name = validate_new_name(name).map_err(FilesError::new)?;
     // `C:x` leaves the folder, `a:b` writes a stream of `a`.
     if cfg!(windows) && (name.contains([':', '*', '?', '"', '<', '>', '|']) || name.contains(|c: char| c < ' ')) {
