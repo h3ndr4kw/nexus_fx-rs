@@ -70,6 +70,10 @@ impl ExplorerPage {
     /// A job ended. The tab that started it says how; any pane, in any tab,
     /// that shows a folder the job touched is listed again.
     pub(super) fn transfer_finished(&mut self, job: &TransferSnapshot, cx: &mut Context<Self>) {
+        // A download for the clipboard has nothing to show in the panes.
+        if let Some(paths) = self.clipboard_jobs.remove(&job.id) {
+            return self.finish_clipboard_download(job, paths, cx);
+        }
         if let Some(owner) = job.request.owner
             && self.tabs.iter().any(|tab| tab.id == owner)
         {

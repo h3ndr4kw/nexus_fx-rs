@@ -98,6 +98,8 @@ pub struct TransferBar {
     expanded: bool,
     /// "Apply to all" ticked, by job.
     apply_all: HashSet<u64>,
+    /// The percent last put on the taskbar button.
+    on_taskbar: Option<u32>,
     _events: Task<()>,
 }
 
@@ -113,7 +115,7 @@ impl TransferBar {
                 }
             }
         });
-        TransferBar { jobs: workspace.transfers(), workspace, expanded: false, apply_all: HashSet::new(), _events: task }
+        TransferBar { jobs: workspace.transfers(), workspace, expanded: false, apply_all: HashSet::new(), on_taskbar: None, _events: task }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -429,7 +431,13 @@ impl TransferBar {
 }
 
 impl Render for TransferBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The taskbar button shows the mean progress, in steps of one percent.
+        let percent = crate::shell::taskbar::step(self.workspace.transfer_progress());
+        if percent != self.on_taskbar {
+            self.on_taskbar = percent;
+            crate::shell::taskbar::show(window, percent);
+        }
         if self.jobs.is_empty() {
             return div().into_any_element();
         }

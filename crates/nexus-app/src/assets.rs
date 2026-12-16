@@ -51,6 +51,7 @@ icons! {
     Pause => "pause.svg",
     PauseCircle => "pause_circle.svg",
     Schedule => "schedule.svg",
+    SwapHoriz => "swap_horiz.svg",
     ArrowDropDown => "arrow_drop_down.svg",
     ArrowUpward => "arrow_upward.svg",
     Bolt => "bolt.svg",

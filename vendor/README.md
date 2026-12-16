@@ -2,14 +2,24 @@
 
 ## gpui-pre-windows 0.3.10, patched
 
-A copy of the crates.io package `gpui-pre-windows` 0.3.10 with one addition:
-a zoom factor on top of the display's scale, which is how the Dart app's
+A copy of the crates.io package `gpui-pre-windows` 0.3.10 with three additions.
+The first is a zoom factor on top of the display's scale, which is how the Dart app's
 `UiZoom` works (the window is laid out in `size / zoom` and drawn back up).
 gpui has no public way to do this: its scale comes from the platform window.
 The workspace uses the copy through `[patch.crates-io]` in the root
 `Cargo.toml`.
 
-The patch (search for `NexusFX patch` and `ui_zoom`):
+The second is writing files to the clipboard: `write_to_clipboard` ignored an
+`ExternalPaths` entry; it now puts a `CF_HDROP` list on the clipboard
+(`write_files` in `src/clipboard.rs`, search for `NexusFX patch`), which
+Windows Explorer and other apps paste as files. Reading files and images
+was already there.
+
+The third is the progress bar on the taskbar button (`src/taskbar_progress.rs`,
+`set_taskbar_progress(hwnd, Option<progress>)`, through `ITaskbarList3`), which
+the transfer bar of the File Explorer fills in.
+
+The zoom patch (search for `NexusFX patch` and `ui_zoom`):
 
 | File | Change |
 |---|---|

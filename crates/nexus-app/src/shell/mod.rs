@@ -3,6 +3,7 @@
 pub mod resize_handle;
 pub mod root;
 pub mod sidebar;
+pub mod taskbar;
 pub mod title_bar;
 pub mod toast;
 pub mod transfer_bar;

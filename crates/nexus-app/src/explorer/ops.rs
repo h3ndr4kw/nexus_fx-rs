@@ -23,7 +23,7 @@ struct Place {
 
 /// The name of what is at `path`: the name a row shows may carry more (a
 /// link on a node read with `ls`).
-fn leaf(path: &str, local: bool) -> &str {
+pub(super) fn leaf(path: &str, local: bool) -> &str {
     let name = if local { path.rsplit(['\\', '/']).next() } else { path.rsplit('/').next() };
     name.unwrap_or(path)
 }
