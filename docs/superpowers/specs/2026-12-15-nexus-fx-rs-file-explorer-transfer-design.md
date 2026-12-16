@@ -38,8 +38,8 @@ jadi `SLOW MODE` tidak ada dan tidak ditampilkan.
 
 | Tombol | Menu baris | Arti |
 |---|---|---|
-| `c` | `Copy to Left/Right Pane` (+ ` (N items)`) | salin ke folder pane sebelah |
-| `m` | `Move to Left/Right Pane` (+ ` (N items)`) | pindah ke folder pane sebelah |
+| `c` | `Copy to Other Pane` (+ ` (N items)`); dengan satu pane `Copy to <nama node pane lain>` | salin ke folder pane lain (juga bila tersembunyi) |
+| `m` | `Move to Other Pane` (+ ` (N items)`); satu pane: `Move to <nama node>` | pindah ke folder pane lain |
 | `Ctrl+C` | `Copy to Clipboard` (+ ` (N items)`) | berkas ke clipboard Windows |
 | `Ctrl+V` | `Paste from Clipboard` (juga di menu kosong) | tempel berkas atau gambar |
 

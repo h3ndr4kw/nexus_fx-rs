@@ -41,6 +41,16 @@ macro_rules! icons {
 
 icons! {
     Add => "add.svg",
+    Block => "block.svg",
+    CheckBox => "check_box.svg",
+    CheckBoxOutlineBlank => "check_box_outline_blank.svg",
+    CheckCircle => "check_circle.svg",
+    ErrorFilled => "error.svg",
+    ExpandLess => "expand_less.svg",
+    ExpandMore => "expand_more.svg",
+    Pause => "pause.svg",
+    PauseCircle => "pause_circle.svg",
+    Schedule => "schedule.svg",
     ArrowDropDown => "arrow_drop_down.svg",
     ArrowUpward => "arrow_upward.svg",
     Bolt => "bolt.svg",

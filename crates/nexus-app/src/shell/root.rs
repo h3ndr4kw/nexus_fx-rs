@@ -23,6 +23,7 @@ use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::explorer::page::ExplorerPage;
+use crate::shell::transfer_bar::TransferBar;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, render_title_bar};
@@ -164,6 +165,7 @@ pub struct Root {
     nexus_page: Entity<NexusView>,
     _nexus_events: gpui::Subscription,
     file_explorer_page: Entity<ExplorerPage>,
+    transfer_bar: Entity<TransferBar>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
 }
@@ -196,6 +198,10 @@ impl Root {
             let (workspace, focus) = (workspace.clone(), focus.clone());
             cx.new(|cx| ExplorerPage::new(workspace, focus, window, cx))
         };
+        let transfer_bar = {
+            let workspace = workspace.clone();
+            cx.new(|cx| TransferBar::new(workspace, cx))
+        };
         Root {
             title,
             nav: Nav::default(),
@@ -221,6 +227,7 @@ impl Root {
             nexus_page,
             _nexus_events: nexus_events,
             file_explorer_page,
+            transfer_bar,
             settings_page,
             _settings_events: settings_events,
             workspace,
@@ -1000,6 +1007,8 @@ impl Render for Root {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
             .child(title_bar)
             .child(row.child(body))
+            // App-wide, at the bottom of the window: every page sees it.
+            .child(self.transfer_bar.clone())
             .children(
                 self.modals
                     .layers()

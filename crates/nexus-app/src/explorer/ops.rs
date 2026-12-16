@@ -29,7 +29,7 @@ fn leaf(path: &str, local: bool) -> &str {
 }
 
 /// Whether two paths name one folder.
-fn same_dir(a: &str, b: &str, local: bool) -> bool {
+pub(super) fn same_dir(a: &str, b: &str, local: bool) -> bool {
     let trim = |s: &str| {
         let s = if local { s.trim_end_matches(['/', '\\']) } else { s.trim_end_matches('/') };
         if local && cfg!(windows) { s.to_lowercase().replace('/', "\\") } else { s.to_string() }

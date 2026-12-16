@@ -5,4 +5,5 @@ pub mod root;
 pub mod sidebar;
 pub mod title_bar;
 pub mod toast;
+pub mod transfer_bar;
 pub mod zoom;

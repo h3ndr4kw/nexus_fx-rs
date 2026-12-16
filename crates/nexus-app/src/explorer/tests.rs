@@ -797,3 +797,42 @@ fn the_menus_offer_the_operations(cx: &mut TestAppContext) {
     let dir = home.join("work");
     assert_eq!(text, [dir.join("beta.txt"), dir.join("gamma.log")].map(|p| p.to_string_lossy().into_owned()).join("\n"));
 }
+
+// ---- copy and move to the other pane ----
+
+#[gpui::test]
+fn c_and_m_carry_the_rows_to_the_folder_of_the_other_pane(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let (dir, dest) = (home.join("work"), home.join("dest"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let to = dest.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Right, to.clone(), cx));
+    wait(cx, &page, "dest on the right", loaded);
+
+    // On `..` there is nothing to carry.
+    cx.simulate_keystrokes("c");
+    assert_eq!(status(&page, cx), "No item selected to copy.");
+    cx.simulate_keystrokes("m");
+    assert_eq!(status(&page, cx), "No item selected to move.");
+    assert_eq!(modal_count(&root, cx), 0);
+
+    // Asked first; no starts it.
+    cx.simulate_keystrokes("j j c");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("n");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(!dest.join("beta.txt").exists());
+
+    cx.simulate_keystrokes("c y");
+    finished(cx, &page, &format!("Copied 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"12345");
+    assert!(dir.join("beta.txt").exists(), "a copy leaves the source");
+    page.read_with(cx, |p, _| assert!(p.names(Side::Right).contains(&"beta.txt".to_string())));
+
+    cx.simulate_keystrokes("j m y");
+    finished(cx, &page, &format!("Moved 1 item(s) to {to}"));
+    assert_eq!(std::fs::read(dest.join("gamma.log")).unwrap().len(), 3000);
+    assert!(!dir.join("gamma.log").exists(), "a move takes the source");
+    assert_eq!(names(&page, cx), ["..", "alpha", "beta.txt"]);
+}

@@ -63,6 +63,7 @@ pub struct ExplorerPage {
     status_timer: Option<Task<()>>,
     pub(super) drag: Option<Drag>,
     pub(super) divider_hover: bool,
+    _transfers: Task<()>,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -82,6 +83,14 @@ impl ExplorerPage {
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
             Prefs::read(settings.get())
         };
+        let mut events = workspace.subscribe_transfers();
+        let transfers = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                if this.update(cx, |page, cx| page.on_transfer_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut page = ExplorerPage {
             workspace,
             focus,
@@ -99,6 +108,7 @@ impl ExplorerPage {
             status_timer: None,
             drag: None,
             divider_hover: false,
+            _transfers: transfers,
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -723,6 +733,13 @@ impl ExplorerPage {
             items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
                 this.copy_paths(paths.clone(), cx)
             }));
+            let other = self.other_pane_label(side);
+            items.push(self.menu_item(cx, format!("Copy to {other}{suffix}"), Some(IconName::FileCopyOutlined), Some("C"), true, move |this, window, cx| {
+                this.ask_transfer(side, false, window, cx)
+            }));
+            items.push(self.menu_item(cx, format!("Move to {other}{suffix}"), Some(IconName::DriveFileMoveOutlined), Some("M"), true, move |this, window, cx| {
+                this.ask_transfer(side, true, window, cx)
+            }));
             let one = targets.len() == 1;
             items.push(self.menu_item(cx, "Rename", Some(IconName::EditOutlined), Some("R"), one, move |this, window, cx| {
                 this.ask_rename(side, window, cx)
@@ -953,6 +970,11 @@ impl ExplorerPage {
             "r" if !m.shift => {
                 if !e.is_held {
                     self.ask_rename(side, window, cx);
+                }
+            }
+            "c" | "m" if !m.shift && !m.control && !m.alt => {
+                if !e.is_held {
+                    self.ask_transfer(side, key == "m", window, cx);
                 }
             }
             "n" => {
