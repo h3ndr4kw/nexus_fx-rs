@@ -73,6 +73,9 @@ pub struct ExplorerPage {
     pub(super) launcher: Arc<dyn Launcher>,
     /// Which of the editors the menus offer are installed, once looked for.
     pub(super) editors: HashMap<Editor, bool>,
+    /// The file picked with "Select for Compare"; it stays picked across
+    /// folders, panes and nodes until another pick replaces it.
+    pub(super) compare_mark: Option<crate::explorer::compare::CompareFile>,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -121,6 +124,7 @@ impl ExplorerPage {
             clipboard_jobs: Default::default(),
             launcher: Arc::new(System),
             editors: HashMap::new(),
+            compare_mark: None,
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -781,6 +785,32 @@ impl ExplorerPage {
                 this.tab_mut().pane_mut(side).state.toggle_select(index);
                 cx.notify();
             }));
+            if targets.iter().all(|e| !e.is_dir) && targets.len() <= 2 {
+                let mark = self.compare_mark.clone();
+                let current = (targets.len() == 1).then(|| self.compare_file_of(side, &targets[0]));
+                let with_mark = match (&mark, &current) {
+                    (Some(m), Some(c)) if !m.same_as(c) => Some(m.name.clone()),
+                    _ => None,
+                };
+                items.push(MenuItem::Divider);
+                if targets.len() == 2 {
+                    items.push(self.menu_item(cx, "Compare Selected", Some(IconName::CompareArrows), Some("="), true, move |this, window, cx| {
+                        this.initiate_compare(side, window, cx)
+                    }));
+                }
+                if let Some(name) = &with_mark {
+                    items.push(self.menu_item(cx, format!("Compare with '{name}'"), Some(IconName::CompareArrows), Some("="), true, move |this, window, cx| {
+                        this.initiate_compare(side, window, cx)
+                    }));
+                }
+                if targets.len() == 1 {
+                    let key = with_mark.is_none().then_some("=");
+                    items.push(self.menu_item(cx, "Select for Compare", Some(IconName::CompareArrows), key, true, move |this, _, cx| {
+                        this.select_for_compare(side, cx)
+                    }));
+                }
+                items.push(MenuItem::Divider);
+            }
             let mut delete = self.menu_item(cx, format!("Delete{suffix}"), Some(IconName::DeleteOutline), Some("Del"), true, move |this, window, cx| {
                 this.ask_delete(side, window, cx)
             });
@@ -1041,6 +1071,11 @@ impl ExplorerPage {
             "pagedown" => step(self, 10, cx),
             "home" => step(self, -all, cx),
             "end" => step(self, all, cx),
+            "=" => {
+                if !e.is_held {
+                    self.initiate_compare(side, window, cx)
+                }
+            }
             "enter" | "right" | "l" | "o" | "v" => {
                 if !e.is_held {
                     self.open_cursor(side, window, cx)
