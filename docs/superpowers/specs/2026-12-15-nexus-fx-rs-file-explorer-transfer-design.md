@@ -171,14 +171,15 @@ seluruh pohonnya (diukur dulu).
 - Unggahan lewat `cat`: ukuran di node diperiksa setelahnya.
 - Pindah lintas node atau lintas drive: sumber dihapus hanya setelah seluruh butir itu
   terkirim dan terperiksa. Gagal di tengah: sumber utuh.
-- Diam 60 detik tanpa data (nilai `transferIdleTimeout` Dart dibaca saat membangun)
+- Diam 30 detik tanpa data (`transferIdleTimeout` Dart)
   menggagalkan butir dengan pesan Dart (`Download stalled: ...`, `Upload stalled: ...`).
 - Semua path dalam perintah shell dikutip tunggal dengan `--` (Dart memakai kutip ganda,
   yang menjalankan `$(...)` dalam nama berkas). Status perintah dibaca dari penanda
   bagian 2.
 - Nama dari node yang tidak sah di Windows (`a:b`, berakhir titik atau spasi, memuat
-  `\`, nama perangkat seperti `CON`) menggagalkan butir itu dengan pesan jelas; tidak
-  ditulis dengan nama lain.
+  `\`, nama perangkat seperti `CON`): berkas itu dilewati dan transfer lanjut; tidak
+  ditulis dengan nama lain. Ringkasan hasil menyebut jumlahnya (`, N not valid on
+  Windows`). Pada Move, sumber butir yang isinya ada yang dilewati tidak dihapus.
 - Di dalam folder yang ditransfer: link ke folder tidak dimasuki dan dicatat sebagai
   dilewati; link ke berkas disalin sebagai isinya.
 - Unggah lewat tmsh tanpa batas 50 MB Dart, karena isi dialirkan lewat stdin, bukan
@@ -222,7 +223,8 @@ seluruh pohonnya (diukur dulu).
 
 1. Core: I/O berkas per jalur (lokal, SFTP, shell, tmsh) dengan progress, batal, jeda.
 2. Core: job, antrean, konflik, ulang, permukaan `Workspace`.
-3. App: `c`/`m`, menu, dialog, bilah transfer, baca ulang pane.
+3. App: `c`/`m`, menu, dialog, bilah transfer, baca ulang pane. **Berhenti di sini:**
+   build release diberikan ke pemilik untuk mencoba unduh dan unggah di F5 asli.
 4. App: clipboard (termasuk tambalan vendor) dan seret-lepas.
 5. App: taskbar, tanya saat menutup, bantuan, README, ledger visual.
 6. Review, perbaikan, release, smoke, tangkapan layar.
@@ -232,5 +234,6 @@ seluruh pohonnya (diukur dulu).
 1. Notifikasi toast Windows saat transfer selesai di latar ditunda ke pencocokan akhir.
 2. Berkas ditulis dengan nama sementara `.nexus-part` lalu diganti nama (4.3).
 3. Daftar tujuan yang gagal dibaca menggagalkan job; Dart lanjut dan menimpa.
-4. Nama node yang tidak sah di Windows menggagalkan butir itu.
+4. Nama node yang tidak sah di Windows dilewati dan dilaporkan; Move tidak menghapus
+   sumbernya (disetujui pemilik 2026-12-15).
 5. Tidak ada `SLOW MODE` dan tidak ada batas 50 MB di tmsh.

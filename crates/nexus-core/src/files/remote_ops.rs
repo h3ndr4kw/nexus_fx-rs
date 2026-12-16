@@ -25,14 +25,14 @@ pub(crate) fn marked(command: &str) -> String {
 
 /// The first line of what a command said, without the name of the
 /// command in front.
-fn reason(output: &str) -> Option<String> {
+pub(super) fn reason(output: &str) -> Option<String> {
     let line = output.lines().map(str::trim).find(|l| !l.is_empty())?;
     let said = ["rm: ", "mv: ", "mkdir: ", "bash: ", "sh: "].iter().find_map(|p| line.strip_prefix(p)).unwrap_or(line);
     Some(said.to_string())
 }
 
 impl RemoteLink {
-    fn sftp(&self) -> Option<&SftpSession> {
+    pub(super) fn sftp(&self) -> Option<&SftpSession> {
         match &self.road {
             Road::Sftp(sftp) => Some(sftp),
             Road::Shell | Road::Tmsh => None,
@@ -40,7 +40,7 @@ impl RemoteLink {
     }
 
     /// Runs `command` and gives its status and what it said.
-    async fn said(&self, command: &str) -> Result<(u32, String), FilesError> {
+    pub(super) async fn said(&self, command: &str) -> Result<(u32, String), FilesError> {
         let out = self.run(&marked(command)).await?;
         if let Some(at) = out.stdout.rfind(MARKER)
             && let Some(status) = out.stdout[at + MARKER.len()..].trim().parse().ok()
@@ -52,7 +52,7 @@ impl RemoteLink {
     }
 
     /// Runs `command`; a status that is not 0 is its error.
-    async fn do_in_shell(&self, command: &str) -> Result<(), FilesError> {
+    pub(super) async fn do_in_shell(&self, command: &str) -> Result<(), FilesError> {
         match self.said(command).await? {
             (0, _) => Ok(()),
             (status, output) => Err(FilesError(reason(&output).unwrap_or_else(|| format!("The command ended with status {status}")))),
@@ -62,7 +62,7 @@ impl RemoteLink {
     /// `by_sftp`'s failure is answered by the shell, where there is one:
     /// a server's SFTP may be fenced in, and the shell says why it could
     /// not.
-    async fn or_shell(&self, by_sftp: Result<(), SftpError>, command: &str) -> Result<(), FilesError> {
+    pub(super) async fn or_shell(&self, by_sftp: Result<(), SftpError>, command: &str) -> Result<(), FilesError> {
         match by_sftp {
             Ok(()) => Ok(()),
             Err(_) if self.shell => self.do_in_shell(command).await,

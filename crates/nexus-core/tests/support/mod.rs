@@ -102,12 +102,113 @@ pub struct FakeFiles {
     pub read_only: Vec<String>,
     /// The shell does not say how a command that changes things ended.
     pub mute: bool,
+    /// What files hold, by path. A file without an entry holds zeros.
+    pub contents: std::collections::BTreeMap<String, Vec<u8>>,
+    /// tmsh does not pass what is sent to a command on to bash.
+    pub deaf_stdin: bool,
+    /// A file that is read ends after this many bytes.
+    pub cut_reads_at: Option<usize>,
 }
 
 impl FakeFiles {
     pub fn with(mut self, dir: &str, files: Vec<FakeFile>) -> FakeFiles {
         self.dirs.insert(dir.to_string(), files);
         self
+    }
+
+    pub fn with_file(mut self, path: &str, bytes: &[u8]) -> FakeFiles {
+        self.put(path, bytes.to_vec()).expect("a folder for the file");
+        self
+    }
+
+    /// The file at `path` with these bytes; made when it is not there.
+    pub fn put(&mut self, path: &str, bytes: Vec<u8>) -> Result<(), &'static str> {
+        if let Some(why) = self.locked(path) {
+            return Err(why);
+        }
+        if self.dirs.contains_key(path) {
+            return Err("Is a directory");
+        }
+        let (parent, name) = Self::split(path);
+        let list = self.dirs.get_mut(&parent).ok_or("No such file or directory")?;
+        match list.iter_mut().find(|f| f.name == name) {
+            Some(f) => f.size = bytes.len() as u64,
+            None => list.push(FakeFile::file(&name, bytes.len() as u64, 0)),
+        }
+        self.contents.insert(path.to_string(), bytes);
+        Ok(())
+    }
+
+    /// What a link at `path` leads to, or `path`.
+    pub fn real(&self, path: &str) -> String {
+        self.find(path).and_then(|f| f.link.clone()).unwrap_or_else(|| path.to_string())
+    }
+
+    pub fn is_dir(&self, path: &str) -> bool {
+        self.dirs.contains_key(&self.real(path))
+    }
+
+    /// The bytes of the file at `path`, as a reader gets them.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, &'static str> {
+        let path = self.real(path);
+        if self.dirs.contains_key(&path) {
+            return Err("Is a directory");
+        }
+        let file = self.find(&path).ok_or("No such file or directory")?;
+        if self.denied.contains(&Self::split(&path).0) {
+            return Err("Permission denied");
+        }
+        let mut bytes = self.contents.get(&path).cloned().unwrap_or_else(|| vec![0u8; file.size as usize]);
+        if let Some(cut) = self.cut_reads_at {
+            bytes.truncate(cut);
+        }
+        Ok(bytes)
+    }
+
+    /// The bytes of every file at or below `path`.
+    pub fn tree_size(&self, path: &str) -> u64 {
+        if !self.dirs.contains_key(path) {
+            return self.find(path).map(|f| f.size).unwrap_or(0);
+        }
+        let under = format!("{path}/");
+        self.dirs
+            .iter()
+            .filter(|(dir, _)| *dir == path || dir.starts_with(&under))
+            .flat_map(|(_, list)| list.iter().filter(|f| !f.is_dir).map(|f| f.size))
+            .sum()
+    }
+
+    /// `cp -RP`: `from` and all below it once more, at `to`.
+    pub fn copy(&mut self, from: &str, to: &str) -> Result<(), &'static str> {
+        if let Some(why) = self.locked(to) {
+            return Err(why);
+        }
+        if self.exists(to) {
+            return Err("File exists");
+        }
+        let Some(mut entry) = self.find(from).cloned() else { return Err("No such file or directory") };
+        let (to_parent, to_name) = Self::split(to);
+        entry.name = to_name;
+        self.dirs.get_mut(&to_parent).ok_or("No such file or directory")?.push(entry);
+        let under = format!("{from}/");
+        let below = |path: &String| *path == from || path.starts_with(&under);
+        let dirs: Vec<(String, Vec<FakeFile>)> = self.dirs.iter().filter(|(d, _)| below(d)).map(|(d, l)| (d.clone(), l.clone())).collect();
+        for (dir, list) in dirs {
+            self.dirs.insert(format!("{to}{}", &dir[from.len()..]), list);
+        }
+        let contents: Vec<(String, Vec<u8>)> = self.contents.iter().filter(|(p, _)| below(p)).map(|(p, b)| (p.clone(), b.clone())).collect();
+        for (path, bytes) in contents {
+            self.contents.insert(format!("{to}{}", &path[from.len()..]), bytes);
+        }
+        Ok(())
+    }
+
+    /// Every path there is, for a test to look for what should not be.
+    pub fn paths(&self) -> Vec<String> {
+        self.dirs
+            .iter()
+            .flat_map(|(dir, list)| list.iter().map(move |f| if dir == "/" { format!("/{}", f.name) } else { format!("{dir}/{}", f.name) }))
+            .collect()
     }
 
     /// The folder `path` is in and its name there.
@@ -161,6 +262,7 @@ impl FakeFiles {
         }
         let under = format!("{path}/");
         self.dirs.retain(|dir, _| dir != path && !dir.starts_with(&under));
+        self.contents.retain(|file, _| file != path && !file.starts_with(&under));
         Ok(())
     }
 
@@ -179,6 +281,11 @@ impl FakeFiles {
         for dir in moved {
             let list = self.dirs.remove(&dir).expect("listed above");
             self.dirs.insert(format!("{to}{}", &dir[from.len()..]), list);
+        }
+        let held: Vec<String> = self.contents.keys().filter(|p| *p == from || p.starts_with(&under)).cloned().collect();
+        for path in held {
+            let bytes = self.contents.remove(&path).expect("listed above");
+            self.contents.insert(format!("{to}{}", &path[from.len()..]), bytes);
         }
         Ok(())
     }
@@ -413,6 +520,7 @@ impl server::Server for Factory {
             user: String::new(),
             forwarded: Default::default(),
             fresh: Default::default(),
+            taking: Default::default(),
         }
     }
 }
@@ -426,6 +534,16 @@ struct Conn {
     /// Session channels nothing was asked of yet. SFTP needs the channel
     /// itself; a shell or a command lets it go, as before.
     fresh: std::collections::HashMap<ChannelId, Channel<Msg>>,
+    /// Commands that are sent bytes, and what came so far.
+    taking: std::collections::HashMap<ChannelId, (Taking, Vec<u8>)>,
+}
+
+/// What a command does with the bytes it is sent.
+enum Taking {
+    /// `cat > path`
+    File(String),
+    /// `cat | wc -c`
+    Count,
 }
 
 impl Drop for Conn {
@@ -435,6 +553,39 @@ impl Drop for Conn {
 }
 
 impl Conn {
+    fn tmsh(&self) -> bool {
+        matches!(self.options.exec, Exec::Tmsh { .. })
+    }
+
+    /// The end of a command: what it said, its status, and the close.
+    fn end(&self, channel: ChannelId, out: Vec<u8>, err: String, status: u32, session: &mut Session) -> Result<(), russh::Error> {
+        if !out.is_empty() {
+            session.data(channel, out)?;
+        }
+        if !err.is_empty() {
+            // tmsh prints bash's errors among its output.
+            if self.tmsh() {
+                session.data(channel, err.into_bytes())?;
+            } else {
+                session.extended_data(channel, 1, err.into_bytes())?;
+            }
+        }
+        session.exit_status_request(channel, if self.tmsh() { 0 } else { status })?;
+        session.eof(channel)?;
+        session.close(channel)
+    }
+
+    /// The input of a command has ended.
+    fn taken(&self, channel: ChannelId, taking: Taking, bytes: Vec<u8>, session: &mut Session) -> Result<(), russh::Error> {
+        match taking {
+            Taking::Count => self.end(channel, format!("{}\n", bytes.len()).into_bytes(), String::new(), 0, session),
+            Taking::File(path) => match self.options.files.lock().unwrap().put(&path, bytes) {
+                Ok(()) => self.end(channel, Vec::new(), String::new(), 0, session),
+                Err(why) => self.end(channel, Vec::new(), format!("bash: {path}: {why}\n"), 1, session),
+            },
+        }
+    }
+
     fn attempt(&self, what: &str, user: &str) {
         self.recorded.auth_attempts.lock().unwrap().push(format!("{what}:{user}"));
     }
@@ -573,6 +724,31 @@ impl server::Handler for Conn {
             return session.channel_failure(channel);
         }
         session.channel_success(channel)?;
+        if let Some((script, kept_input)) = script_of(&self.options, &command) {
+            if let Some(quoted) = script.strip_prefix("cat -- ") {
+                let path = words(quoted).remove(0);
+                let read = self.options.files.lock().unwrap().read(&path);
+                return match read {
+                    Ok(bytes) => self.end(channel, bytes, String::new(), 0, session),
+                    Err(why) => self.end(channel, Vec::new(), format!("cat: {path}: {why}\n"), 1, session),
+                };
+            }
+            // Through tmsh the channel's input is descriptor 3, where it
+            // was kept; a plain shell hands it to the command.
+            let fed = if self.tmsh() { script.strip_prefix("cat <&3 ").filter(|_| kept_input) } else { script.strip_prefix("cat ") };
+            let taking = match fed {
+                Some("| wc -c") => Some(Taking::Count),
+                Some(rest) => rest.strip_prefix("> ").map(|quoted| Taking::File(words(quoted).remove(0))),
+                None => None,
+            };
+            if let Some(taking) = taking {
+                if self.tmsh() && self.options.files.lock().unwrap().deaf_stdin {
+                    return self.taken(channel, taking, Vec::new(), session);
+                }
+                self.taking.insert(channel, (taking, Vec::new()));
+                return Ok(());
+            }
+        }
         // A folder that hangs: the command is taken and never answered.
         let Some((out, err, status)) = answer(&self.options, &command) else { return Ok(()) };
         if !out.is_empty() {
@@ -602,7 +778,7 @@ impl server::Handler for Conn {
         // Its bytes are SFTP's: not the shell's to echo.
         self.forwarded.insert(channel);
         self.recorded.sftp_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let sftp = Sftp { files: self.options.files.clone(), open: Default::default(), next: 0 };
+        let sftp = Sftp { files: self.options.files.clone(), open: Default::default(), reading: Default::default(), next: 0 };
         russh_sftp::server::run(stream.into_stream(), sftp).await;
         Ok(())
     }
@@ -639,8 +815,19 @@ impl server::Handler for Conn {
         if self.forwarded.contains(&channel) {
             return Ok(());
         }
+        if let Some((_, bytes)) = self.taking.get_mut(&channel) {
+            bytes.extend_from_slice(data);
+            return Ok(());
+        }
         self.recorded.received.lock().unwrap().extend_from_slice(data);
         session.data(channel, data.to_vec())
+    }
+
+    async fn channel_eof(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+        match self.taking.remove(&channel) {
+            Some((taking, bytes)) => self.taken(channel, taking, bytes, session),
+            None => Ok(()),
+        }
     }
 
     async fn channel_close(
@@ -650,6 +837,26 @@ impl server::Handler for Conn {
     ) -> Result<(), Self::Error> {
         *self.recorded.channel_closed.lock().unwrap() = true;
         Ok(())
+    }
+}
+
+/// The bash script in `command`, and whether the channel's input was
+/// kept for it as descriptor 3. `None` when no bash runs it.
+fn script_of(options: &ServerOptions, command: &str) -> Option<(String, bool)> {
+    use base64::Engine;
+    match options.exec {
+        Exec::Bash => Some((command.to_string(), false)),
+        Exec::Refused | Exec::Tmsh { bash: false } => None,
+        Exec::Tmsh { bash: true } => {
+            let inner = command.strip_prefix("run util bash -c \"").and_then(|c| c.strip_suffix('"'))?;
+            let (inner, kept) = match inner.strip_prefix("exec 3<&0; ") {
+                Some(rest) => (rest, true),
+                None => (inner, false),
+            };
+            let encoded = inner.strip_prefix("echo ").and_then(|c| c.strip_suffix(" | base64 -d | bash"))?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+            Some((String::from_utf8(bytes).ok()?, kept))
+        }
     }
 }
 
@@ -715,6 +922,66 @@ fn change(files: &mut FakeFiles, command: &str) -> (String, u32) {
         Ok(()) => (String::new(), 0),
         Err(why) => (format!("{name}: cannot change '{path}': {why}\n"), 1),
     };
+    if let Some(rest) = command.strip_prefix("if test -L ") {
+        let path = words(rest).remove(0).trim_end_matches(';').to_string();
+        let mut out = String::new();
+        if files.find(&path).is_some_and(|f| f.link.is_some()) {
+            out.push_str("L\n");
+        }
+        if files.is_dir(&path) {
+            out.push_str("D\n");
+        } else if files.find(&files.real(&path)).is_some() {
+            match files.read(&path) {
+                Ok(_) => out.push_str(&format!("{}\n", files.find(&files.real(&path)).map(|f| f.size).unwrap_or(0))),
+                Err(why) => return (format!("bash: {path}: {why}\n"), 1),
+            }
+        } else if files.find(&path).is_none() {
+            out.push_str("G\n");
+        }
+        return (out, 0);
+    }
+    if let Some(rest) = command.strip_prefix("du -sb -- ") {
+        let path = &words(rest)[0];
+        if !files.exists(path) {
+            return (format!("du: cannot access '{path}': No such file or directory\n"), 1);
+        }
+        return (format!("{}\t{path}\n", files.tree_size(path)), 0);
+    }
+    if let Some(rest) = command.strip_prefix("mkdir -p -- ") {
+        let path = &words(rest)[0];
+        if files.dirs.contains_key(path) {
+            return (String::new(), 0);
+        }
+        return said("mkdir", path, files.add(path, true));
+    }
+    if let Some(rest) = command.strip_prefix("mv -f -- ") {
+        let paths = words(rest);
+        if files.find(&paths[1]).is_some()
+            && !files.dirs.contains_key(&paths[1])
+            && let Err(why) = files.remove(&paths[1])
+        {
+            return said("mv", &paths[1], Err(why));
+        }
+        return said("mv", &paths[0], files.rename(&paths[0], &paths[1]));
+    }
+    if let Some(rest) = command.strip_prefix("cp -RP -- ") {
+        let paths = words(rest);
+        return said("cp", &paths[0], files.copy(&paths[0], &paths[1]));
+    }
+    if let Some(rest) = command.strip_prefix("echo ")
+        && let Some((encoded, to)) = rest.split_once(" | base64 -d ")
+    {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).expect("base64 from the client");
+        let (append, quoted) = match to.strip_prefix(">> ") {
+            Some(quoted) => (true, quoted),
+            None => (false, to.strip_prefix("> ").expect("a redirection")),
+        };
+        let path = words(quoted).remove(0);
+        let mut all = if append { files.contents.get(&path).cloned().unwrap_or_default() } else { Vec::new() };
+        all.extend_from_slice(&bytes);
+        return said("bash", &path, files.put(&path, all));
+    }
     if let Some(rest) = command.strip_prefix("test -e ") {
         let path = &words(rest)[0];
         return (String::new(), if files.exists(path) { 0 } else { 1 });
@@ -813,6 +1080,8 @@ fn sftp_error(why: &str) -> russh_sftp::protocol::StatusCode {
 struct Sftp {
     files: Arc<Mutex<FakeFiles>>,
     open: std::collections::HashMap<String, (String, usize)>,
+    /// Open files, by handle: their paths.
+    reading: std::collections::HashMap<String, String>,
     next: usize,
 }
 
@@ -878,6 +1147,7 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn close(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
         self.open.remove(&handle);
+        self.reading.remove(&handle);
         Ok(russh_sftp::protocol::Status {
             id,
             status_code: russh_sftp::protocol::StatusCode::Ok,
@@ -902,12 +1172,75 @@ impl russh_sftp::server::Handler for Sftp {
         &mut self,
         id: u32,
         filename: String,
-        _pflags: russh_sftp::protocol::OpenFlags,
+        pflags: russh_sftp::protocol::OpenFlags,
         _attrs: russh_sftp::protocol::FileAttributes,
     ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
-        self.files.lock().unwrap().add(&filename, false).map_err(sftp_error)?;
+        use russh_sftp::protocol::{OpenFlags, StatusCode};
+        {
+            let mut files = self.files.lock().unwrap();
+            let there = files.exists(&filename);
+            if pflags.contains(OpenFlags::CREATE) {
+                if !there {
+                    files.add(&filename, false).map_err(sftp_error)?;
+                } else if pflags.contains(OpenFlags::TRUNCATE) {
+                    files.put(&filename, Vec::new()).map_err(sftp_error)?;
+                } else {
+                    return Err(StatusCode::Failure);
+                }
+            } else if !there {
+                return Err(StatusCode::NoSuchFile);
+            } else {
+                files.read(&filename).map_err(sftp_error)?;
+            }
+        }
         self.next += 1;
-        Ok(russh_sftp::protocol::Handle { id, handle: format!("h{}", self.next) })
+        let handle = format!("h{}", self.next);
+        self.reading.insert(handle.clone(), filename);
+        Ok(russh_sftp::protocol::Handle { id, handle })
+    }
+
+    async fn read(&mut self, id: u32, handle: String, offset: u64, len: u32) -> Result<russh_sftp::protocol::Data, Self::Error> {
+        use russh_sftp::protocol::StatusCode;
+        let path = self.reading.get(&handle).ok_or(StatusCode::Failure)?;
+        let bytes = self.files.lock().unwrap().read(path).map_err(sftp_error)?;
+        let from = offset as usize;
+        if from >= bytes.len() {
+            return Err(StatusCode::Eof);
+        }
+        let to = (from + len as usize).min(bytes.len());
+        Ok(russh_sftp::protocol::Data { id, data: bytes[from..to].to_vec() })
+    }
+
+    async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<russh_sftp::protocol::Status, Self::Error> {
+        use russh_sftp::protocol::StatusCode;
+        let path = self.reading.get(&handle).ok_or(StatusCode::Failure)?.clone();
+        let mut files = self.files.lock().unwrap();
+        let mut bytes = files.contents.get(&path).cloned().unwrap_or_default();
+        let from = offset as usize;
+        if bytes.len() < from + data.len() {
+            bytes.resize(from + data.len(), 0);
+        }
+        bytes[from..from + data.len()].copy_from_slice(&data);
+        files.put(&path, bytes).map_err(sftp_error)?;
+        Ok(ok(id))
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        use russh_sftp::protocol::{Attrs, StatusCode};
+        let files = self.files.lock().unwrap();
+        let real = files.real(&path);
+        if files.dirs.contains_key(&real) {
+            Ok(Attrs { id, attrs: attrs(&FakeFile::dir(&real, 0)) })
+        } else if let Some(f) = files.find(&real).filter(|f| f.link.is_none()) {
+            Ok(Attrs { id, attrs: attrs(f) })
+        } else {
+            Err(StatusCode::NoSuchFile)
+        }
+    }
+
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        let path = self.reading.get(&handle).ok_or(russh_sftp::protocol::StatusCode::Failure)?.clone();
+        self.stat(id, path).await
     }
 
     async fn mkdir(

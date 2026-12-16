@@ -673,3 +673,277 @@ mod changes {
         assert!(!lab.server.commands().iter().any(|c| c.contains("rm ")), "{error}");
     }
 }
+
+mod transfers {
+    use super::*;
+    use nexus_core::files::NodeTarget;
+    use nexus_core::files::transfer::{ConflictChoice, TransferEvent, TransferRequest, TransferSnapshot, TransferStatus};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::workspace::{Workspace, WorkspaceConfig};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn roads() -> [(Exec, bool); 3] {
+        [(Exec::Bash, true), (Exec::Bash, false), (Exec::Tmsh { bash: true }, false)]
+    }
+
+    /// More than one chunk, and not all one byte.
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn tree() -> FakeFiles {
+        FakeFiles::default()
+            .with("/", vec![FakeFile::dir("w", 1)])
+            .with("/w", vec![FakeFile::dir("d", 1), FakeFile::dir("empty", 1), FakeFile::link("to-d", "/w/d")])
+            .with("/w/d", vec![FakeFile::dir("deep", 1), FakeFile::link("to-deep", "/w/d/deep")])
+            .with("/w/d/deep", vec![])
+            .with("/w/empty", vec![])
+            .with_file("/w/big.bin", &pattern(700_000))
+            .with_file("/w/a.txt", b"alpha")
+            .with_file("/w/d/inside", b"in")
+            .with_file("/w/d/deep/x", b"xx")
+    }
+
+    struct Lab {
+        ws: Workspace,
+        node: NodeTarget,
+        files: Arc<Mutex<FakeFiles>>,
+        local: tempfile::TempDir,
+        _tmp: tempfile::TempDir,
+        _server: TestServer,
+    }
+
+    async fn lab(exec: Exec, sftp: bool, files: FakeFiles) -> Lab {
+        let files = Arc::new(Mutex::new(files));
+        let server = TestServer::start(ServerOptions { exec, sftp, files: files.clone(), ..ServerOptions::password("pw") }).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompter = Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) });
+        let ws = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(tmp.path(), &tmp.path().join("Documents")),
+            prompter,
+            runtime: Some(tokio::runtime::Handle::current()),
+        });
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        Lab { ws, node, files, local: tempfile::tempdir().unwrap(), _tmp: tmp, _server: server }
+    }
+
+    fn entry(path: &str, is_dir: bool, size: u64) -> FileEntry {
+        let name = path.rsplit(['/', '\\']).next().unwrap().to_string();
+        FileEntry { name, path: path.to_string(), is_dir, size, modified: None, modified_text: None }
+    }
+
+    fn local_dir(lab: &Lab) -> String {
+        lab.local.path().to_string_lossy().into_owned()
+    }
+
+    fn local_file(lab: &Lab, name: &str, bytes: &[u8]) -> String {
+        let path = lab.local.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn request(items: Vec<FileEntry>, src: &NodeTarget, src_dir: &str, dst: &NodeTarget, dst_dir: &str, is_move: bool) -> TransferRequest {
+        TransferRequest { items, src: src.clone(), src_dir: src_dir.into(), dst: dst.clone(), dst_dir: dst_dir.into(), is_move, owner: None }
+    }
+
+    /// Answers every name that is taken with `choice`, until the job ends.
+    async fn settle(lab: &Lab, rx: &mut UnboundedReceiver<TransferEvent>, choice: ConflictChoice) -> TransferSnapshot {
+        let wait = async {
+            loop {
+                match rx.recv().await.expect("events") {
+                    TransferEvent::Finished(done) => return *done,
+                    TransferEvent::Changed => {
+                        for job in lab.ws.transfers().into_iter().filter(|job| job.conflict.is_some()) {
+                            lab.ws.resolve_transfer_conflict(job.id, choice, false);
+                        }
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait).await.expect("the job ends")
+    }
+
+    async fn run(lab: &Lab, request: TransferRequest, choice: ConflictChoice) -> TransferSnapshot {
+        let mut rx = lab.ws.subscribe_transfers();
+        lab.ws.enqueue_transfer(request);
+        settle(lab, &mut rx, choice).await
+    }
+
+    fn node_bytes(lab: &Lab, path: &str) -> Vec<u8> {
+        lab.files.lock().unwrap().read(path).unwrap()
+    }
+
+    fn no_leftovers(lab: &Lab) {
+        let on_node: Vec<String> = lab.files.lock().unwrap().paths().into_iter().filter(|p| p.contains(".nexus-part")).collect();
+        assert!(on_node.is_empty(), "left on the node: {on_node:?}");
+        let here: Vec<String> = std::fs::read_dir(lab.local.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".nexus-part"))
+            .collect();
+        assert!(here.is_empty(), "left here: {here:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_down_and_up_on_every_road() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let local = local_dir(&lab);
+            let down = request(vec![entry("/w/big.bin", false, 700_000)], &lab.node, "/w", &NodeTarget::Local, &local, false);
+            let done = run(&lab, down, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            assert_eq!(std::fs::read(lab.local.path().join("big.bin")).unwrap(), pattern(700_000), "sftp {sftp}");
+            let made = local_file(&lab, "up.bin", &pattern(300_001));
+            let up = request(vec![entry(&made, false, 300_001)], &NodeTarget::Local, &local, &lab.node, "/w", false);
+            let done = run(&lab, up, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            assert_eq!(node_bytes(&lab, "/w/up.bin"), pattern(300_001), "sftp {sftp}");
+            assert_eq!(done.result_summary(), format!("Copied 1 item(s) to {}:/w", lab.node.label()));
+            no_leftovers(&lab);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tmsh_that_drops_what_it_is_sent_gets_the_file_in_pieces() {
+        let mut files = tree();
+        files.deaf_stdin = true;
+        let lab = lab(Exec::Tmsh { bash: true }, false, files).await;
+        let local = local_dir(&lab);
+        let made = local_file(&lab, "up.bin", &pattern(150_000));
+        let up = request(vec![entry(&made, false, 150_000)], &NodeTarget::Local, &local, &lab.node, "/w", false);
+        let done = run(&lab, up, ConflictChoice::Skip).await;
+        assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+        assert_eq!(node_bytes(&lab, "/w/up.bin"), pattern(150_000));
+        no_leftovers(&lab);
+    }
+
+    #[tokio::test]
+    async fn a_folder_comes_down_whole_without_following_links() {
+        for (exec, sftp) in roads() {
+            let mut files = tree();
+            files.put("/w/d/a:b", b"colon".to_vec()).unwrap();
+            let lab = lab(exec, sftp, files).await;
+            let local = local_dir(&lab);
+            let down = request(vec![entry("/w/d", true, 0)], &lab.node, "/w", &NodeTarget::Local, &local, false);
+            let done = run(&lab, down, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            let at = lab.local.path().join("d");
+            assert_eq!(std::fs::read(at.join("inside")).unwrap(), b"in");
+            assert_eq!(std::fs::read(at.join("deep").join("x")).unwrap(), b"xx");
+            assert!(!at.join("to-deep").exists(), "a link to a folder is not followed");
+            assert_eq!(done.links, 1);
+            if cfg!(windows) {
+                assert_eq!(done.unnamed, 1);
+                assert!(done.result_summary().contains("1 not valid on Windows"), "{}", done.result_summary());
+            }
+            no_leftovers(&lab);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_taken_is_replaced_kept_beside_or_skipped() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let local = local_dir(&lab);
+            let src = |lab: &Lab| request(vec![entry("/w/a.txt", false, 5)], &lab.node, "/w", &NodeTarget::Local, &local, false);
+            local_file(&lab, "a.txt", b"mine");
+            let done = run(&lab, src(&lab), ConflictChoice::Skip).await;
+            assert_eq!((done.status, done.skipped.len()), (TransferStatus::Completed, 1), "sftp {sftp}");
+            assert_eq!(std::fs::read(lab.local.path().join("a.txt")).unwrap(), b"mine");
+            run(&lab, src(&lab), ConflictChoice::KeepBoth).await;
+            assert_eq!(std::fs::read(lab.local.path().join("a.txt")).unwrap(), b"mine");
+            assert_eq!(std::fs::read(lab.local.path().join("a (1).txt")).unwrap(), b"alpha");
+            run(&lab, src(&lab), ConflictChoice::Replace).await;
+            assert_eq!(std::fs::read(lab.local.path().join("a.txt")).unwrap(), b"alpha");
+            no_leftovers(&lab);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_move_takes_the_source_only_after_the_copy_is_whole() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let local = local_dir(&lab);
+            let made = local_file(&lab, "m.bin", &pattern(1000));
+            let up = request(vec![entry(&made, false, 1000)], &NodeTarget::Local, &local, &lab.node, "/w", true);
+            let done = run(&lab, up, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            assert_eq!(node_bytes(&lab, "/w/m.bin"), pattern(1000));
+            assert!(!std::path::Path::new(&made).exists(), "the source is gone");
+            let down = request(vec![entry("/w/a.txt", false, 5)], &lab.node, "/w", &NodeTarget::Local, &local, true);
+            let done = run(&lab, down, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+            assert_eq!(std::fs::read(lab.local.path().join("a.txt")).unwrap(), b"alpha");
+            assert!(lab.files.lock().unwrap().read("/w/a.txt").is_err(), "the node's copy is gone");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_move_keeps_the_source_of_a_folder_that_did_not_all_arrive() {
+        let lab = lab(Exec::Bash, true, tree()).await;
+        let local = local_dir(&lab);
+        let down = request(vec![entry("/w/d", true, 0)], &lab.node, "/w", &NodeTarget::Local, &local, true);
+        let done = run(&lab, down, ConflictChoice::Skip).await;
+        assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+        // The link to a folder was not carried, so the folder stays.
+        assert_eq!(done.kept, 1);
+        assert_eq!(node_bytes(&lab, "/w/d/inside"), b"in");
+    }
+
+    #[tokio::test]
+    async fn a_copy_on_one_node_is_made_by_the_node() {
+        for (exec, sftp) in roads() {
+            let lab = lab(exec, sftp, tree()).await;
+            let same = request(vec![entry("/w/d", true, 0)], &lab.node, "/w", &lab.node, "/w/empty", false);
+            let done = run(&lab, same, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?} sftp {sftp}", done.error);
+            assert_eq!(node_bytes(&lab, "/w/empty/d/deep/x"), b"xx");
+            assert_eq!(node_bytes(&lab, "/w/d/deep/x"), b"xx");
+            let moved = request(vec![entry("/w/a.txt", false, 5)], &lab.node, "/w", &lab.node, "/w/empty", true);
+            let done = run(&lab, moved, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Completed, "{:?}", done.error);
+            assert_eq!(node_bytes(&lab, "/w/empty/a.txt"), b"alpha");
+            assert!(lab.files.lock().unwrap().read("/w/a.txt").is_err());
+            no_leftovers(&lab);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_cut_short_is_a_failure_and_leaves_nothing_under_its_name() {
+        for (exec, sftp) in roads() {
+            let mut files = tree();
+            files.cut_reads_at = Some(1000);
+            let lab = lab(exec, sftp, files).await;
+            let local = local_dir(&lab);
+            let down = request(vec![entry("/w/big.bin", false, 700_000)], &lab.node, "/w", &NodeTarget::Local, &local, false);
+            let done = run(&lab, down, ConflictChoice::Skip).await;
+            assert_eq!(done.status, TransferStatus::Failed, "sftp {sftp}");
+            assert!(done.error.is_some());
+            assert!(!lab.local.path().join("big.bin").exists());
+            no_leftovers(&lab);
+            assert_eq!(done.retryable().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_cancelled_in_the_queue_ends_at_once() {
+        let lab = lab(Exec::Bash, true, tree()).await;
+        let local = local_dir(&lab);
+        let mut rx = lab.ws.subscribe_transfers();
+        let job = |name: &str| request(vec![entry(name, false, 5)], &lab.node, "/w", &NodeTarget::Local, &local, false);
+        let first = lab.ws.enqueue_transfer(job("/w/a.txt"));
+        let second = lab.ws.enqueue_transfer(job("/w/big.bin"));
+        lab.ws.cancel_transfer(second);
+        let mut ended = Vec::new();
+        while ended.len() < 2 {
+            let event = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("events").expect("open");
+            if let TransferEvent::Finished(done) = event {
+                ended.push((done.id, done.status));
+            }
+        }
+        assert!(ended.contains(&(second, TransferStatus::Cancelled)), "{ended:?}");
+        assert!(ended.contains(&(first, TransferStatus::Completed)), "{ended:?}");
+        assert!(!lab.local.path().join("big.bin").exists());
+    }
+}

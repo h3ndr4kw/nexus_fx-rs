@@ -49,6 +49,14 @@ pub fn tmsh_wrap(command: &str) -> String {
     format!("run util bash -c \"echo {encoded} | base64 -d | bash\"")
 }
 
+/// As [`tmsh_wrap`], for a command that is sent bytes: bash reads its
+/// commands from the pipe, so what the channel sends is kept for the
+/// command as descriptor 3 (`cat <&3`). Nothing in it is tmsh's to read.
+pub fn tmsh_wrap_stdin(command: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(command.as_bytes());
+    format!("run util bash -c \"exec 3<&0; echo {encoded} | base64 -d | bash\"")
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
 }
