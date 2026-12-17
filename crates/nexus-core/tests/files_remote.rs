@@ -1108,16 +1108,18 @@ mod transfers {
     }
 
     #[tokio::test]
-    async fn a_save_that_the_node_refuses_leaves_the_file_and_no_part() {
+    async fn a_save_that_the_node_refuses_leaves_the_file_and_keeps_the_new_text() {
         let files = tree().with_file("/w/conf.txt", b"keep");
         let lab = lab(Exec::Bash, true, files).await;
-        // The folder takes no new names: the part cannot be made.
+        // The write over the file is refused.
         lab.files.lock().unwrap().denied.push("/w".to_string());
         let result = lab.ws.save_file_text(&lab.node, "/w/conf.txt", "lost", None).await;
-        assert!(matches!(result, Err(SaveError::Failed(_))), "{result:?}");
+        let Err(SaveError::Failed(error)) = result else { panic!("{result:?}") };
         lab.files.lock().unwrap().denied.clear();
         assert_eq!(node_bytes(&lab, "/w/conf.txt"), b"keep");
-        no_leftovers(&lab);
+        // The new text stays whole beside it, and the message says where.
+        let (_, kept) = error.0.split_once("The new text is kept whole in ").expect("says where");
+        assert_eq!(node_bytes(&lab, kept.trim_end_matches('.')), b"lost");
     }
 
     #[tokio::test]
