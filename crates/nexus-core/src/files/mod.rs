@@ -2,6 +2,7 @@
 //! the parity port of the Dart app at `eec7d17`; `models` and `service`
 //! are an earlier port that the app does not use.
 
+pub mod archive;
 pub mod entry;
 pub mod diff;
 pub mod external;
