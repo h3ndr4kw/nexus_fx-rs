@@ -497,3 +497,89 @@ Approved by the owner 2026-12-18: all four.
   starts with `-` is quoted as `./-name`. Not done, on purpose: the check-then-rename gap on the archive name (a
   file created in those milliseconds is replaced, as `mv` does anywhere), and a cut connection during a remote
   Extract leaves the folder (the quit question warns; Dart does the same).
+
+## 14. Part 4D: the terminal beside a pane, and "open this folder in the other pane"
+
+Read from `explorer_cli_controller.dart`, `explorer_cli_connection.dart`, `explorer_cli_pane.dart`,
+`file_explorer_view.dart` (`_openCli`, `_mirrorToOtherPane`, `_buildPaneSlot`, `handleCliShortcut`,
+`_refuseWhileCli`) and `main_screen.dart` (commit `eec7d17`).
+
+The open question of section 3 is answered: the Dart controller calls `SshService.registerConnection`,
+but nothing sets `onConnectionCreated`, so these terminals **never appear on the Nexus page**. They are the
+File Explorer's own.
+
+### 14.1 What the user does
+
+- **Open this folder in the other pane** (arrow button in each pane's header, `arrow_forward` on the left
+  pane and `arrow_back` on the right, tooltip as Dart's): the other pane opens the folder of this pane and
+  the view goes to two panes. Two nodes (or two local panes) keep their own source, so the same path can be
+  compared on both; a local path means nothing on a node, so then the other pane takes this pane's source too
+  (`mirrorTarget`). The other pane starts reading at once; this pane stays the active one.
+- **CLI** (`terminal` icon button, tooltip "CLI here, in the other pane's folder", next to the arrow): this
+  pane is covered by a terminal that opens in the folder of the pane beside it, and the view goes to two
+  panes. The file pane is not unmounted: it comes back, as it was, with `Files`.
+  - A terminal for that folder that is already open is brought forward; else a new tab is made. A local pane
+    gets this computer's shell, started in the folder. A node gets an SSH shell to the same node (a saved
+    session brings its keys, algorithms and jump; a typed host uses what was typed), and after every login
+    the shell is sent `cd -- '<folder>'` (so a restart lands back in the folder too).
+  - The strip over the terminal (36 px): a tab per terminal (a dot green while connected, the folder name,
+    `x` to close; right button: `Duplicate`, `Close`), `+` ("New tab in the folder of the file pane"), and
+    `Files`. Hiding the terminal keeps the sessions running.
+  - There is one terminal at a time: the CLI button, and the arrow, are not shown while it is.
+  - While the terminal has the keyboard: `Ctrl+T` / `Ctrl+Tab` (`Shift` backwards) step through its tabs
+    and `Ctrl+W` closes the tab, instead of acting on the File Explorer's tabs. A click on a file pane gives
+    the keyboard back to the files.
+  - `Tab` (switch pane) does nothing while the terminal is shown. Copy, move, drag and paste, which need the
+    folder of the other pane, are refused with "The other pane is a terminal. Click Files there first.".
+  - A shell that ends by itself (`exit`) takes its tab with it; a lost connection keeps the tab, with the
+    end screen, so the error stays readable. With the last tab gone the file pane comes back. The Settings
+    value "close the tab when the connection ends" also closes it, as on the Nexus page.
+  - Closing the File Explorer tab (or the window) closes its terminals.
+
+### 14.2 The engine
+
+- `nexus-core` `Workspace::open_explorer_shell(target, dir, size)`: a session like the Nexus page's, made from
+  a node target and a folder instead of a saved profile. It is **not** in `open_sessions()`, not in what the
+  sessions dialog or the session restore list, and has no tab on the Nexus page; it is closed with the
+  workspace (`close_all_and_flush`) and by `close_session`.
+  - Local: `spawn_local` gets a start folder (the child's current directory).
+  - Node: `spawn_ssh` with the node's `SshSpec`; on every `Connected` the `cd` is written.
+  - Logging as Dart: none for the local shell; a saved session as its profile says; a typed host per the
+    "automatic session logging" setting.
+- `nexus-app`: `explorer/cli.rs`: the terminals of a page (`Vec<SessionId>`, the active one, whether shown,
+  which side), the strip, and one `TerminalView` per tab (the one of the Nexus page, so colours, zoom, find,
+  copy, paste, the end screen and the log badge are the same). `page.rs`/`view.rs`: the two buttons, the
+  covered pane, the refusals. `shell/root.rs`: `Ctrl+T`/`Ctrl+Tab`/`Ctrl+W` ask the page first.
+- New icons: `Terminal` is there already; the arrows are added if missing.
+
+### 14.3 Differences from Dart
+
+1. The terminals are made by the workspace and drawn by the same terminal view as the Nexus page; Dart does the
+   same with `SshTabView`. Nothing to a user.
+2. Dart's `cd` is typed into whatever the shell is, an F5's `tmsh` included, where it fails. Kept as is (a
+   parity port); the ledger says so.
+3. Quit: the window does not ask because terminals are open (Dart does not either); they are closed with it.
+
+### 14.4 Not testable by me
+
+The look beside the Dart app; a real F5 and a real jump host; ConPTY of the user's own shells (`pwsh`, WSL);
+the keyboard of a real terminal program in the pane (`vim`, `htop`). The fake node and the local `cmd` cover the
+logic: the folder, the `cd` after login and a restart, closing, the keys.
+
+### 14.5 Order
+
+1. `nexus-core`: start folder of the local shell, `open_explorer_shell`, the flag that keeps it out of the lists,
+   `cd` on every login, tests (local shell in a temp folder; fake node for the `cd`).
+2. `nexus-app`: the arrow button (`mirror`) with its tests (needs no terminal).
+3. The CLI state, strip and covered pane, the button, the refusals.
+4. Keys (`Ctrl+T`, `Ctrl+Tab`, `Ctrl+W`, `Tab`), the end of a session, close of the page.
+5. README, visual ledger, clippy, full tests, independent review, release build and smoke.
+
+### 14.6 Decisions for you
+
+1. **The terminals stay off the Nexus page** (as Dart, where nothing registers them there), and the window does not ask
+   before it closes them. The alternative is a question like the one for transfers; it would differ from Dart.
+2. **The arrow button ("open this folder in the other pane") is part of 4D**, since the row of the plan names it
+   and it needs no terminal.
+3. **The local shell starts in the folder** (no `cd` typed), and a node gets the typed `cd` (as Dart), also where
+   it cannot work (tmsh).
