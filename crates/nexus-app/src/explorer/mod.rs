@@ -4,6 +4,7 @@
 pub mod clipboard;
 pub mod dialogs;
 pub mod drop;
+pub mod archive;
 pub mod compare;
 pub mod compare_view;
 pub mod open;

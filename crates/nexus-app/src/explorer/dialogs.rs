@@ -114,7 +114,7 @@ type OnCustomSsh = Rc<dyn Fn(String, u16, String, String, &mut Window, &mut App)
 pub struct PromptSpec {
     pub title: &'static str,
     pub icon: IconName,
-    pub label: &'static str,
+    pub label: SharedString,
     pub value: String,
 }
 
@@ -122,7 +122,7 @@ pub struct PromptDialog {
     input: Entity<InputState>,
     title: &'static str,
     icon: IconName,
-    label: &'static str,
+    label: SharedString,
     validate: Validator,
     error: Option<&'static str>,
     on_ok: OnText,
@@ -132,7 +132,7 @@ pub struct PromptDialog {
 impl PromptDialog {
     /// `CHANGE DIRECTORY`: a path typed instead of clicked.
     pub fn open_path(window: &mut Window, cx: &mut App, path: String, local: bool, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
-        let spec = PromptSpec { title: "CHANGE DIRECTORY", icon: IconName::EditOutlined, label: "Enter absolute path:", value: path };
+        let spec = PromptSpec { title: "CHANGE DIRECTORY", icon: IconName::EditOutlined, label: "Enter absolute path:".into(), value: path };
         let validate = move |value: &str| {
             let value = value.trim();
             if value.is_empty() {
@@ -196,6 +196,11 @@ impl PromptDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn value_for_test(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn type_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
         self.input.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -212,7 +217,7 @@ impl Render for PromptDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
         let mut rows = vec![
-            div().text_size(px(12.0)).text_color(p.text.hsla()).child(self.label).into_any_element(),
+            div().text_size(px(12.0)).text_color(p.text.hsla()).child(self.label.clone()).into_any_element(),
             gap(8.0),
             text_field(&self.input).dialog_style().error(self.error.is_some()).padding(12.0, 10.0).text_size(13.0).into_any_element(),
         ];

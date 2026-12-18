@@ -1273,3 +1273,140 @@ fn a_file_over_twenty_megabytes_is_refused(cx: &mut TestAppContext) {
     assert_eq!(status(&page, cx), "'cmp4.txt' is too large to compare (20.0 MB, limit 20.0 MB).");
     assert!(top_modal::<CompareDialog>(&root, cx).is_none());
 }
+
+// ---- compress and extract (4C) ----
+
+#[gpui::test]
+fn z_compresses_the_row_and_x_extracts_it_again(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+    goto(&page, cx, "beta.txt");
+    cx.simulate_keystrokes("z");
+    assert_eq!(modal_count(&root, cx), 1);
+    assert_eq!(answer(&root, cx, "b.tar.gz"), None);
+    finished(cx, &page, "Created archive 'b.tar.gz'.");
+    assert!(dir.join("b.tar.gz").is_file());
+    // The new archive is listed and the cursor is on it.
+    assert!(names(&page, cx).contains(&"b.tar.gz".to_string()));
+    let at = cursor(&page, cx).unwrap();
+    assert_eq!(names(&page, cx)[at], "b.tar.gz");
+    assert!(page.read_with(cx, |p, _| p.archive.is_none()));
+
+    cx.simulate_keystrokes("x");
+    assert_eq!(answer(&root, cx, "out"), None);
+    finished(cx, &page, "Extracted 'b.tar.gz' into 'out'.");
+    assert_eq!(std::fs::read(dir.join("out").join("beta.txt")).unwrap(), b"12345");
+    let at = cursor(&page, cx).unwrap();
+    assert_eq!(names(&page, cx)[at], "out");
+}
+
+#[gpui::test]
+fn the_format_of_settings_decides_zip_or_tar_gz_and_the_name_proposed(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let store = page.read_with(cx, |p, _| p.workspace.settings());
+    nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.file_explorer_archive_format = "zip".into()).unwrap();
+    goto(&page, cx, "alpha");
+    cx.simulate_keystrokes("z");
+    let prompt = top_modal::<PromptDialog>(&root, cx).expect("a prompt");
+    assert_eq!(prompt.read_with(cx, |p, cx| p.value_for_test(cx)), "alpha.zip");
+    assert_eq!(answer(&root, cx, "alpha.zip"), None);
+    finished(cx, &page, "Created archive 'alpha.zip'.");
+    assert!(home.join("work").join("alpha.zip").is_file());
+    // Several rows: the name of the folder they are in.
+    for _ in 0..8 {
+        cx.simulate_keystrokes("k");
+    }
+    goto(&page, cx, "beta.txt");
+    cx.simulate_keystrokes("shift-down z");
+    let prompt = top_modal::<PromptDialog>(&root, cx).expect("a prompt");
+    assert_eq!(prompt.read_with(cx, |p, cx| p.value_for_test(cx)), "work.zip");
+    cx.simulate_keystrokes("escape");
+}
+
+#[gpui::test]
+fn the_refusals_say_what_is_wrong_and_open_no_dialog(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    // The cursor is on `..`: nothing to compress or extract.
+    cx.simulate_keystrokes("z");
+    assert_eq!(status(&page, cx), "No item selected to compress.");
+    cx.simulate_keystrokes("x");
+    assert_eq!(status(&page, cx), "No archive selected to extract.");
+    goto(&page, cx, "alpha");
+    cx.simulate_keystrokes("x");
+    assert_eq!(status(&page, cx), "'alpha' is not an archive (tar.gz, tgz, tar, tar.bz2, tar.xz, zip).");
+    goto(&page, cx, "beta.txt");
+    cx.simulate_keystrokes("x");
+    assert_eq!(status(&page, cx), "'beta.txt' is not an archive (tar.gz, tgz, tar, tar.bz2, tar.xz, zip).");
+    cx.simulate_keystrokes("shift-down x");
+    assert_eq!(status(&page, cx), "Select a single archive to extract.");
+    assert_eq!(modal_count(&root, cx), 0);
+}
+
+#[gpui::test]
+fn a_taken_name_is_refused_and_a_bad_name_stays_in_the_prompt(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    goto(&page, cx, "beta.txt");
+    cx.simulate_keystrokes("z");
+    assert_eq!(answer(&root, cx, "a/b.zip"), Some("A name cannot contain / or \\."));
+    assert_eq!(answer(&root, cx, "gamma.log"), None);
+    assert_eq!(status(&page, cx), "Compress failed: 'gamma.log' already exists here.");
+    assert!(page.read_with(cx, |p, _| p.archive.is_none()));
+    assert_eq!(std::fs::read(home.join("work").join("gamma.log")).unwrap().len(), 3000);
+    // An extract into a folder that exists.
+    goto(&page, cx, "alpha");
+    cx.simulate_keystrokes("z");
+    assert_eq!(answer(&root, cx, "a.tar.gz"), None);
+    finished(cx, &page, "Created archive 'a.tar.gz'.");
+    cx.simulate_keystrokes("x");
+    assert_eq!(answer(&root, cx, "alpha"), None);
+    assert_eq!(status(&page, cx), "Extract failed: 'alpha' already exists here.");
+}
+
+#[gpui::test]
+fn a_failed_job_says_why_and_leaves_no_archive(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+    std::fs::write(dir.join("broken.tar.gz"), b"this is not gzip").unwrap();
+    page.update(cx, |p, cx| p.go_to(Side::Left, dir.to_string_lossy().into_owned(), cx));
+    wait(cx, &page, "the listing", loaded);
+    goto(&page, cx, "broken.tar.gz");
+    cx.simulate_keystrokes("x");
+    assert_eq!(answer(&root, cx, "fresh"), None);
+    until(cx, "the failure", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Extract failed: ")).then_some(())));
+    assert!(!dir.join("fresh").exists());
+    assert!(page.read_with(cx, |p, _| p.archive.is_none()));
+}
+
+#[gpui::test]
+fn a_running_job_shows_its_progress_and_keeps_a_second_one_out(cx: &mut TestAppContext) {
+    use nexus_core::files::archive::Progress;
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    assert!(cx.debug_bounds("fe-archive").is_none());
+    let sender = page.update(cx, |p, cx| p.begin_archive("Compressing", "x.zip", cx).1);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-archive").is_some() && cx.debug_bounds("fe-status-text").is_none());
+    let empty = cx.debug_bounds("fe-archive-bar").map(|b| f32::from(b.size.width));
+    // Half of the bytes: the bar is half as wide as its track.
+    sender.send(Progress { entries_done: 1, entries_total: Some(2), bytes_done: 50, bytes_total: Some(100), current: "a.txt".into() }).unwrap();
+    until(cx, "the progress", |cx| page.read_with(cx, |p, _| p.archive.as_ref().and_then(|r| r.progress.clone())));
+    cx.run_until_parked();
+    let half = cx.debug_bounds("fe-archive-bar").map(|b| f32::from(b.size.width));
+    assert_eq!(half, Some(60.0), "{empty:?}");
+    // One job at a time: both keys refuse, and no dialog opens.
+    goto(&page, cx, "beta.txt");
+    cx.simulate_keystrokes("z");
+    assert_eq!(status(&page, cx), "A compress or extract is still running.");
+    assert_eq!(modal_count(&root, cx), 0);
+    page.update(cx, |p, cx| {
+        p.archive = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-archive").is_none());
+}

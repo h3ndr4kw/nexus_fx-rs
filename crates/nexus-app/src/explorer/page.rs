@@ -76,6 +76,9 @@ pub struct ExplorerPage {
     /// The file picked with "Select for Compare"; it stays picked across
     /// folders, panes and nodes until another pick replaces it.
     pub(super) compare_mark: Option<crate::explorer::compare::CompareFile>,
+    /// The compress or extract that is running; only one runs at a time.
+    pub(super) archive: Option<crate::explorer::archive::ArchiveRun>,
+    pub(super) archive_seq: u64,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -125,6 +128,8 @@ impl ExplorerPage {
             launcher: Arc::new(System),
             editors: HashMap::new(),
             compare_mark: None,
+            archive: None,
+            archive_seq: 0,
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -1045,6 +1050,15 @@ impl ExplorerPage {
             "c" | "m" if !m.shift && !m.control && !m.alt => {
                 if !e.is_held {
                     self.ask_transfer(side, key == "m", window, cx);
+                }
+            }
+            "z" | "x" if !m.shift && !m.control && !m.alt => {
+                if !e.is_held {
+                    if key == "z" {
+                        self.ask_compress(side, window, cx);
+                    } else {
+                        self.ask_extract(side, window, cx);
+                    }
                 }
             }
             "n" => {
