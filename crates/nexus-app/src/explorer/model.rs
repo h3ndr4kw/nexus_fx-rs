@@ -141,6 +141,8 @@ pub struct Tab {
     /// What the tab is named after (Dart's `rightTarget`): the right pane's
     /// node, and also whatever node was last picked for the left pane.
     pub named_for: NodeTarget,
+    /// The terminals that can stand in place of one pane.
+    pub cli: crate::explorer::cli::Cli,
 }
 
 impl Tab {

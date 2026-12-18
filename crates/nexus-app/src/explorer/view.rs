@@ -254,11 +254,13 @@ impl ExplorerPage {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.ask_path(side, window, cx)))
                     .child(icon(IconName::EditOutlined, 14.0, p.muted())),
             );
+        // The arrow and the CLI button are not drawn while a terminal is shown.
+        let buttons = if self.tab().cli.shown { 0.0 } else { 2.0 * (CONTROL + 6.0) };
         let source = control(("fe-source", side.index()), accent.with_alpha(0.4), p)
             .debug_selector(move || format!("fe-source-{}", side.name()))
             .ml(px(6.0))
             .flex_shrink_0()
-            .max_w(px((pane_width - 84.0 - 90.0 - 24.0 - (CONTROL + 6.0)).max(40.0)))
+            .max_w(px((pane_width - 84.0 - 90.0 - 24.0 - buttons).max(40.0)))
             .px(px(8.0))
             .cursor_pointer()
             .tooltip(dart_tooltip("Change source (local or SSH host)"))
@@ -302,7 +304,30 @@ impl ExplorerPage {
             .tooltip(dart_tooltip("Open this folder in the other pane"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.mirror_to_other_pane(side, window, cx)))
             .child(icon(arrow, 16.0, p.text));
-        div().flex_shrink_0().flex().flex_row().items_center().child(path_bar).child(source).child(mirror).child(refresh)
+        let cli_id = match side {
+            Side::Left => "fe-cli-left",
+            Side::Right => "fe-cli-right",
+        };
+        let terminal = control(("fe-cli-button", side.index()), p.input_outline(), p)
+            .debug_selector(move || cli_id.to_string())
+            .ml(px(6.0))
+            .w(px(CONTROL))
+            .flex_shrink_0()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(dart_tooltip("CLI here, in the other pane's folder"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_cli(side, window, cx)))
+            .child(icon(IconName::Terminal, 16.0, p.text));
+        let shown = self.tab().cli.shown;
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(path_bar)
+            .child(source)
+            .when(!shown, |d| d.child(mirror).child(terminal))
+            .child(refresh)
     }
 
     fn filter_bar(&self, side: Side, pane: &Pane, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
@@ -666,8 +691,8 @@ impl ExplorerPage {
             .py(px(6.0))
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.activate(side, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.activate(side, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.pane_pressed(side, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.pane_pressed(side, window, cx)))
             .can_drop({
                 let (target, dir) = (pane.target.clone(), pane.path.clone());
                 move |any, _, _| any.downcast_ref::<FileDrag>().is_some_and(|drag| drag.side != side || can_drop_into(drag, &target, &dir))
@@ -685,6 +710,155 @@ impl ExplorerPage {
             .child(body)
             .child(self.footer(pane, p))
             .into_any_element()
+    }
+
+    /// A press on a file pane: it becomes the active one and, if a terminal
+    /// had the keyboard, the files get it back.
+    fn pane_pressed(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, cx);
+        if self.tab().cli.shown {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// One side of the panes: its file pane, or the terminal in its place.
+    fn slot(&self, side: Side, width: Option<f32>, pane_width: f32, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let cli = &self.tab().cli;
+        if cli.shown && cli.side == side {
+            self.cli_pane(width, p, cx)
+        } else {
+            self.pane(side, width, pane_width, p, cx)
+        }
+    }
+
+    /// The terminals (`ExplorerCliPane`): a strip of tabs over the active one.
+    fn cli_pane(&self, width: Option<f32>, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let cli = &self.tab().cli;
+        let active = cli.tabs.get(cli.active).map(|t| t.view.clone());
+        div()
+            .id(("fe-cli", cli.side.index()))
+            .debug_selector(|| "fe-cli".to_string())
+            .h_full()
+            .map(|d| match width {
+                Some(width) => d.w(px(width)).flex_shrink_0(),
+                None => d.flex_1().min_w_0(),
+            })
+            .flex()
+            .flex_col()
+            .child(self.cli_strip(p, cx))
+            .child(div().flex_1().min_h_0().children(active))
+            .into_any_element()
+    }
+
+    fn cli_strip(&self, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
+        let cli = &self.tab().cli;
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        for (i, tab) in cli.tabs.iter().enumerate() {
+            let selected = i == cli.active;
+            let up = matches!(self.workspace.status(tab.id), Some(nexus_core::connection::ConnectionStatus::Connected { .. }));
+            tabs.push(
+                div()
+                    .id(("fe-cli-tab", i))
+                    .debug_selector(move || format!("fe-cli-tab-{i}"))
+                    .max_w(px(180.0))
+                    .flex_shrink_0()
+                    .mx(px(2.0))
+                    .my(px(4.0))
+                    .pl(px(10.0))
+                    .pr(px(4.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if selected { p.input_outline().hsla() } else { gpui::transparent_black() })
+                    .when(selected, |d| d.bg(p.surface_secondary().hsla()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.cli_select(i, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| this.cli_tab_menu(i, e.position, window, cx)),
+                    )
+                    .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(if up { p.success } else { p.muted() }.hsla()))
+                    .child(
+                        div()
+                            .ml(px(6.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(if selected { p.primary_text() } else { p.muted() }.hsla())
+                            .child(tab.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("fe-cli-close", i))
+                            .debug_selector(move || format!("fe-cli-close-{i}"))
+                            .ml(px(4.0))
+                            .p(px(2.0))
+                            .flex_shrink_0()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.cli_close(i, window, cx)))
+                            .child(icon(IconName::Close, 13.0, p.muted())),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let new_tab = div()
+            .id("fe-cli-new")
+            .debug_selector(|| "fe-cli-new".to_string())
+            .size(px(28.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
+            .tooltip(dart_tooltip("New tab in the folder of the file pane"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cli_new_tab(window, cx)))
+            .child(icon(IconName::Add, 16.0, p.text));
+        let files = div()
+            .id("fe-cli-files")
+            .debug_selector(|| "fe-cli-files".to_string())
+            .px(px(8.0))
+            .py(px(6.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_files(window, cx)))
+            .child(icon(IconName::FolderOutlined, 15.0, p.primary))
+            .child(div().text_size(px(12.0)).text_color(p.primary.hsla()).child("Files"));
+        div()
+            .debug_selector(|| "fe-cli-strip".to_string())
+            .h(px(36.0))
+            .flex_shrink_0()
+            .px(px(4.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(p.border_subtle().hsla())
+            .child(
+                div()
+                    .id("fe-cli-tabs")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .children(tabs)
+                    .child(new_tab),
+            )
+            .child(files)
     }
 
     fn divider(&self, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -751,12 +925,12 @@ impl ExplorerPage {
             .child(sizer);
         let width = self.area_width.get();
         if !self.tab().dual {
-            return area.child(self.pane(Side::Left, None, width, p, cx)).into_any_element();
+            return area.child(self.slot(Side::Left, None, width, p, cx)).into_any_element();
         }
         let (total, _, left) = dual_widths(width, self.tab().share);
-        area.child(self.pane(Side::Left, Some(left), left, p, cx))
+        area.child(self.slot(Side::Left, Some(left), left, p, cx))
             .child(self.divider(p, cx))
-            .child(self.pane(Side::Right, None, total - left, p, cx))
+            .child(self.slot(Side::Right, None, total - left, p, cx))
             .into_any_element()
     }
 
@@ -877,8 +1051,12 @@ impl ExplorerPage {
 }
 
 impl Render for ExplorerPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_prefs();
+        if std::mem::take(&mut self.refocus_files) {
+            window.focus(&self.focus, cx);
+        }
+        self.sync_cli(cx);
         let p = cx.global::<Theme>().palette();
         let (style, width_setting) = {
             let settings = self.workspace.settings();

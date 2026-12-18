@@ -1549,3 +1549,172 @@ fn the_arrow_turns_dual_on_and_a_local_folder_never_goes_to_a_node(cx: &mut Test
         assert!(!p.tab().named_for.is_local(), "the tab is named after the node");
     });
 }
+
+// ---- the terminal beside a pane ----
+
+fn use_cmd(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    let store = root.read_with(cx, |r, _| r.workspace().settings());
+    nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.local_shell = "cmd.exe".into()).unwrap();
+}
+
+fn shells(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+    root.read_with(cx, |r, _| r.workspace().explorer_shells().len())
+}
+
+fn cli_tabs(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> usize {
+    page.read_with(cx, |p, _| p.tab().cli.tabs.len())
+}
+
+fn keyboard_in_terminal(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| page.read(cx).cli_has_keyboard(window, cx))
+}
+
+#[gpui::test]
+fn the_cli_button_covers_a_pane_with_a_terminal_in_the_folder_of_the_other(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    assert!(cx.debug_bounds("fe-cli-right").is_some() && cx.debug_bounds("fe-cli-left").is_some());
+    click(cx, "fe-cli-right");
+    page.read_with(cx, |p, _| {
+        let cli = &p.tab().cli;
+        assert!(cli.shown && cli.side == Side::Right);
+        assert_eq!(cli.tabs.len(), 1);
+        assert_eq!(cli.tabs[0].dir, home.join("work").to_string_lossy());
+        assert_eq!(cli.tabs[0].label, "work");
+        assert_eq!(p.tab().active, Side::Left, "the file pane beside stays the active one");
+    });
+    assert!(cx.debug_bounds("fe-cli").is_some() && cx.debug_bounds("fe-cli-strip").is_some());
+    assert!(cx.debug_bounds("fe-pane-right").is_none(), "the pane is covered");
+    for gone in ["fe-cli-left", "fe-cli-right", "fe-mirror-left", "fe-mirror-right"] {
+        assert!(cx.debug_bounds(gone).is_none(), "{gone} is not drawn while a terminal is shown");
+    }
+    // The terminal is the explorer's own: not an open session of the Nexus page.
+    assert_eq!(shells(&root, cx), 1);
+    assert_eq!(root.read_with(cx, |r, _| r.workspace().open_sessions().len()), 0);
+    // The keyboard is the terminal's.
+    cx.run_until_parked();
+    assert!(keyboard_in_terminal(&page, cx));
+}
+
+#[gpui::test]
+fn files_brings_the_pane_back_and_the_terminal_runs_on(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    click(cx, "fe-cli-files");
+    assert!(cx.debug_bounds("fe-pane-right").is_some() && cx.debug_bounds("fe-cli").is_none());
+    assert_eq!((cli_tabs(&page, cx), shells(&root, cx)), (1, 1), "hidden, not closed");
+    assert!(!keyboard_in_terminal(&page, cx));
+    // The same folder brings the same terminal forward; no second one.
+    click(cx, "fe-cli-right");
+    assert_eq!((cli_tabs(&page, cx), shells(&root, cx)), (1, 1));
+    assert!(page.read_with(cx, |p, _| p.tab().cli.shown));
+}
+
+#[gpui::test]
+fn terminal_tabs_are_added_duplicated_and_closed(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    click(cx, "fe-cli-new");
+    assert_eq!(cli_tabs(&page, cx), 2);
+    assert!(cx.debug_bounds("fe-cli-tab-0").is_some() && cx.debug_bounds("fe-cli-tab-1").is_some());
+    page.update_in(cx, |p, window, cx| p.cli_duplicate(0, window, cx));
+    page.read_with(cx, |p, _| {
+        let labels: Vec<_> = p.tab().cli.tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["work", "work (3)", "work"], "a copy goes after its source and takes the number");
+        assert_eq!(p.tab().cli.active, 1);
+    });
+    assert_eq!(shells(&root, cx), 3);
+    // `x` of a tab closes it and its session; the page stays on the terminal.
+    click(cx, "fe-cli-close-0");
+    assert_eq!((cli_tabs(&page, cx), shells(&root, cx)), (2, 2));
+    assert!(page.read_with(cx, |p, _| p.tab().cli.shown));
+    // The last one closed: the files come back.
+    click(cx, "fe-cli-close-0");
+    click(cx, "fe-cli-close-0");
+    assert_eq!((cli_tabs(&page, cx), shells(&root, cx)), (0, 0));
+    cx.run_until_parked();
+    assert!(!page.read_with(cx, |p, _| p.tab().cli.shown));
+    assert!(cx.debug_bounds("fe-pane-right").is_some());
+}
+
+#[gpui::test]
+fn keys_typed_in_the_terminal_never_reach_the_file_list(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    cx.run_until_parked();
+    assert!(keyboard_in_terminal(&page, cx));
+    let before = (names(&page, cx), cursor(&page, cx));
+    // None of these may act on the list: delete, rename, new, compress, move down.
+    cx.simulate_keystrokes("d r n z j delete down");
+    assert_eq!(modal_count(&root, cx), 0, "no dialog was asked for");
+    assert_eq!((names(&page, cx), cursor(&page, cx)), before);
+    // Ctrl+T steps through the terminal tabs, Ctrl+W closes one (not the explorer tab).
+    click(cx, "fe-cli-new");
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.tab().cli.active), 1);
+    cx.simulate_keystrokes("ctrl-t");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().cli.active), 0);
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().cli.active), 1);
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(cli_tabs(&page, cx), 1);
+    assert_eq!(page.read_with(cx, |p, _| p.tabs.len()), 1, "the File Explorer tab stays");
+}
+
+#[gpui::test]
+fn what_needs_the_other_pane_is_refused_while_it_is_a_terminal(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    // A click on the file pane gives the keyboard back to the files.
+    click(cx, "fe-pane-left");
+    assert!(!keyboard_in_terminal(&page, cx));
+    cx.simulate_keystrokes("c");
+    assert_eq!(page.read_with(cx, |p, _| p.status_text()), Some(crate::explorer::cli::REFUSED.to_string()));
+    assert_eq!(modal_count(&root, cx), 0);
+    cx.simulate_keystrokes("m");
+    assert_eq!(modal_count(&root, cx), 0);
+    // Tab has no second file list to go to.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().active), Side::Left);
+    // Ctrl+D (dual off) takes the terminal away; it runs on.
+    cx.simulate_keystrokes("ctrl-d");
+    assert!(!page.read_with(cx, |p, _| p.tab().cli.shown));
+    assert_eq!(shells(&root, cx), 1);
+}
+
+#[gpui::test]
+fn closing_a_file_explorer_tab_closes_its_terminals(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    assert_eq!(shells(&root, cx), 1);
+    page.update_in(cx, |p, window, cx| p.close_tab(0, window, cx));
+    assert_eq!(shells(&root, cx), 0);
+    assert!(page.read_with(cx, |p, _| p.tabs.len() == 1 && !p.tab().cli.shown && p.tab().cli.tabs.is_empty()));
+}
+
+#[gpui::test]
+fn a_shell_that_exits_takes_its_tab_and_the_files_come_back(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    let (workspace, id) = root.read_with(cx, |r, _| (r.workspace().clone(), r.workspace().explorer_shells()[0].id));
+    wait(cx, &page, "the shell", |p| matches!(p.workspace.status(id), Some(nexus_core::connection::ConnectionStatus::Connected { .. })));
+    workspace.send_bytes(&[id], b"exit\r");
+    wait(cx, &page, "the end of the shell", |p| p.tab().cli.tabs.is_empty());
+    cx.run_until_parked();
+    assert!(!page.read_with(cx, |p, _| p.tab().cli.shown));
+    assert!(cx.debug_bounds("fe-pane-right").is_some());
+    assert_eq!(shells(&root, cx), 0);
+}

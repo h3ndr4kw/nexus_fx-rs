@@ -67,6 +67,11 @@ pub struct ExplorerPage {
     pub(super) drag: Option<Drag>,
     pub(super) divider_hover: bool,
     _transfers: Task<()>,
+    /// What the workspace says of the terminals beside the panes.
+    _shells: Task<()>,
+    /// The keyboard goes back to the files when the page is drawn next (the
+    /// terminal that had it is gone).
+    pub(super) refocus_files: bool,
     /// Downloads for the clipboard: what each is to put there.
     pub(super) clipboard_jobs: std::collections::HashMap<u64, Vec<std::path::PathBuf>>,
     /// Starts the programs files are opened with.
@@ -106,6 +111,14 @@ impl ExplorerPage {
                 }
             }
         });
+        let mut shell_events = workspace.subscribe();
+        let shells = cx.spawn(async move |this, cx| {
+            while let Some(event) = shell_events.recv().await {
+                if this.update(cx, |page, cx| page.shell_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut page = ExplorerPage {
             workspace,
             focus,
@@ -124,6 +137,8 @@ impl ExplorerPage {
             drag: None,
             divider_hover: false,
             _transfers: transfers,
+            _shells: shells,
+            refocus_files: false,
             clipboard_jobs: Default::default(),
             launcher: Arc::new(System),
             editors: HashMap::new(),
@@ -189,7 +204,7 @@ impl ExplorerPage {
             self.new_pane(id, Side::Left, NodeTarget::Local, window, cx),
             self.new_pane(id, Side::Right, right.clone(), window, cx),
         ];
-        self.tabs.push(Tab { id, panes, active, dual: true, share: 0.5, named_for: right });
+        self.tabs.push(Tab { id, panes, active, dual: true, share: 0.5, named_for: right, cli: crate::explorer::cli::Cli::new() });
         self.active = self.tabs.len() - 1;
         if self.started {
             self.load(id, Side::Left, cx);
@@ -232,7 +247,8 @@ impl ExplorerPage {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
+        Self::close_shells_of(&self.workspace, &removed);
         if self.tabs.is_empty() {
             self.add_tab(NodeTarget::Local, window, cx);
             return;
@@ -246,6 +262,9 @@ impl ExplorerPage {
     pub fn close_other_tabs(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             let keep = self.tabs.remove(index);
+            for gone in &self.tabs {
+                Self::close_shells_of(&self.workspace, gone);
+            }
             self.tabs = vec![keep];
             self.active = 0;
             cx.notify();
@@ -253,6 +272,9 @@ impl ExplorerPage {
     }
 
     pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for gone in &self.tabs {
+            Self::close_shells_of(&self.workspace, gone);
+        }
         self.tabs.clear();
         self.add_tab(NodeTarget::Local, window, cx);
     }
@@ -613,6 +635,8 @@ impl ExplorerPage {
     pub(super) fn toggle_dual(&mut self, cx: &mut Context<Self>) {
         let tab = self.tab_mut();
         tab.dual = !tab.dual;
+        // Dart `_toggleDualPane`: the terminal goes too (it runs on).
+        tab.cli.shown = false;
         cx.notify();
     }
 
@@ -1028,6 +1052,30 @@ impl ExplorerPage {
         let ctrl = m.control || m.platform;
         let side = self.tab().active;
 
+        // The terminal has the keyboard: only its tab keys are the page's
+        // (`handleCliShortcut`); every other key is the terminal's.
+        if self.cli_has_keyboard(window, cx) {
+            if ctrl && !m.alt {
+                match (key, m.shift) {
+                    ("t" | "tab", shift) => {
+                        if !e.is_held {
+                            self.cli_step(if shift { -1 } else { 1 }, window, cx);
+                        }
+                        return true;
+                    }
+                    ("w", false) => {
+                        if !e.is_held {
+                            let active = self.tab().cli.active;
+                            self.cli_close(active, window, cx);
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            return false;
+        }
+
         if self.filter_focused(window, cx) {
             // In the filter field: these four are the list's, the rest is
             // the field's.
@@ -1095,7 +1143,8 @@ impl ExplorerPage {
         let all = self.tab().pane(side).state.shown().len() as i64;
         match key {
             "tab" => {
-                if !e.is_held {
+                // The other side is a terminal: there is no second file list to go to.
+                if !e.is_held && !self.tab().cli.shown {
                     self.activate(side.other(), cx);
                 }
             }
