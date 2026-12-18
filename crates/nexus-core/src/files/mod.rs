@@ -26,5 +26,5 @@ pub use local::{
 };
 pub use ops::validate_new_name;
 pub use pane::PaneState;
-pub use remote::{LIST_TIMEOUT, NodeTarget, REMOTE_START_DIR, RemoteLink};
+pub use remote::{LIST_TIMEOUT, NodeTarget, REMOTE_START_DIR, RemoteLink, mirror_target};
 pub use prefs::{Density, ExplorerFont, IconTheme, StatusBarStyle};

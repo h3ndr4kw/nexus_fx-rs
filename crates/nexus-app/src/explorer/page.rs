@@ -551,6 +551,45 @@ impl ExplorerPage {
         self.load(tab, side, cx);
     }
 
+    /// The arrow button of `side` (`_mirrorToOtherPane`): the other pane
+    /// opens this pane's folder, two panes are shown, and `side` stays the
+    /// active one. The other pane keeps its node unless a local folder would
+    /// be shown on a node (or the reverse): then it takes this pane's.
+    pub fn mirror_to_other_pane(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab().id;
+        let (source, path) = {
+            let pane = self.tab().pane(side);
+            (pane.target.clone(), pane.path.clone())
+        };
+        let other = side.other();
+        let current = self.tab().pane(other).target.clone();
+        let target = nexus_core::files::mirror_target(&source, &current);
+        let switched = target.is_local() != current.is_local();
+        let t = self.tab_mut();
+        t.dual = true;
+        t.active = side;
+        if switched {
+            t.named_for = target.clone();
+        }
+        let pane = t.pane_mut(other);
+        if switched {
+            pane.target = target;
+            // The first listing of the new node says so.
+            pane.announce = true;
+        }
+        pane.path = path;
+        pane.state.reset();
+        pane.top = 0;
+        pane.error = None;
+        let input = pane.filter_input.clone();
+        if input.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.load(tab, other, cx);
+        cx.notify();
+    }
+
     /// Other credentials for the pane's node: only the pane takes them;
     /// the saved session is not written.
     pub fn use_credentials(&mut self, tab: u64, side: Side, username: &str, password: &str, cx: &mut Context<Self>) {

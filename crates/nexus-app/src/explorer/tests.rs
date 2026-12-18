@@ -1491,3 +1491,61 @@ fn closing_the_window_with_an_archive_job_asks_first(cx: &mut TestAppContext) {
     });
     assert!(!root.read_with(cx, |r, cx| r.archive_running(cx)));
 }
+
+#[gpui::test]
+fn the_arrow_opens_this_folder_in_the_other_pane(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let work_dir = home.join("work").to_string_lossy().into_owned();
+    // The left pane is on `work`, the right on the home folder.
+    assert_ne!(page.read_with(cx, |p, _| p.tab().pane(Side::Right).path.clone()), work_dir);
+    assert!(cx.debug_bounds("fe-mirror-left").is_some() && cx.debug_bounds("fe-mirror-right").is_some());
+    click(cx, "fe-mirror-left");
+    wait(cx, &page, "the other pane", |p| p.tab().pane(Side::Right).body() == Body::List && !p.tab().pane(Side::Right).loading);
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tab().pane(Side::Right).path, work_dir);
+        assert_eq!(p.names(Side::Right), p.names(Side::Left), "the same folder is listed");
+        assert_eq!(p.tab().active, Side::Left, "this pane stays the active one");
+        assert!(p.tab().dual);
+    });
+    // The right pane's arrow points back: it sends its own folder to the left.
+    let sub = home.join("work").join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    page.update(cx, |p, cx| p.go_to(Side::Right, sub.to_string_lossy().into_owned(), cx));
+    wait(cx, &page, "the sub folder", |p| p.tab().pane(Side::Right).path.ends_with("sub") && !p.tab().pane(Side::Right).loading);
+    click(cx, "fe-mirror-right");
+    wait(cx, &page, "the left pane", |p| p.tab().pane(Side::Left).path.ends_with("sub") && !p.tab().pane(Side::Left).loading);
+    assert_eq!(page.read_with(cx, |p, _| p.tab().active), Side::Right);
+}
+
+#[gpui::test]
+fn the_arrow_turns_dual_on_and_a_local_folder_never_goes_to_a_node(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    // One pane shown: the arrow is the way to the second.
+    page.update(cx, |p, cx| p.toggle_dual(cx));
+    assert!(!page.read_with(cx, |p, _| p.tab().dual));
+    page.update_in(cx, |p, window, cx| p.mirror_to_other_pane(Side::Left, window, cx));
+    assert!(page.read_with(cx, |p, _| p.tab().dual));
+    // The right pane is on a node (a closed port: it fails to connect, which is not the point here).
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Right, node.clone(), window, cx));
+    wait(cx, &page, "the refusal", loaded);
+    // Local to a node: the node keeps its own source and gets the path.
+    page.update_in(cx, |p, window, cx| p.mirror_to_other_pane(Side::Left, window, cx));
+    page.read_with(cx, |p, _| {
+        assert!(p.tab().pane(Side::Left).target.is_local());
+        assert!(p.tab().pane(Side::Right).target.is_local(), "a local folder means nothing on a node: the pane takes the source");
+        assert!(p.tab().named_for.is_local());
+    });
+    // From the node to the local pane: the other pane takes the node.
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Left, node, window, cx));
+    wait(cx, &page, "the refusal", loaded);
+    page.update_in(cx, |p, window, cx| p.mirror_to_other_pane(Side::Left, window, cx));
+    page.read_with(cx, |p, _| {
+        assert!(!p.tab().pane(Side::Right).target.is_local());
+        assert!(!p.tab().named_for.is_local(), "the tab is named after the node");
+    });
+}

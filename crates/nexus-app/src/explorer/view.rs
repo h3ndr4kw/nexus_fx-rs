@@ -258,7 +258,7 @@ impl ExplorerPage {
             .debug_selector(move || format!("fe-source-{}", side.name()))
             .ml(px(6.0))
             .flex_shrink_0()
-            .max_w(px((pane_width - 84.0 - 90.0 - 24.0).max(40.0)))
+            .max_w(px((pane_width - 84.0 - 90.0 - 24.0 - (CONTROL + 6.0)).max(40.0)))
             .px(px(8.0))
             .cursor_pointer()
             .tooltip(dart_tooltip("Change source (local or SSH host)"))
@@ -287,7 +287,22 @@ impl ExplorerPage {
                 this.refresh(side, cx);
             }))
             .child(icon(IconName::Refresh, 16.0, p.text));
-        div().flex_shrink_0().flex().flex_row().items_center().child(path_bar).child(source).child(refresh)
+        // Open this folder in the other pane: the arrow points at it.
+        let (arrow, arrow_id) = match side {
+            Side::Left => (IconName::ArrowForward, "fe-mirror-left"),
+            Side::Right => (IconName::ArrowBack, "fe-mirror-right"),
+        };
+        let mirror = control(("fe-mirror", side.index()), p.input_outline(), p)
+            .debug_selector(move || arrow_id.to_string())
+            .ml(px(6.0))
+            .w(px(CONTROL))
+            .flex_shrink_0()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(dart_tooltip("Open this folder in the other pane"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.mirror_to_other_pane(side, window, cx)))
+            .child(icon(arrow, 16.0, p.text));
+        div().flex_shrink_0().flex().flex_row().items_center().child(path_bar).child(source).child(mirror).child(refresh)
     }
 
     fn filter_bar(&self, side: Side, pane: &Pane, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {

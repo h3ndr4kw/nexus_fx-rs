@@ -135,6 +135,8 @@ icons! {
     StorageRounded => "storage_rounded.svg",
     EditOutlined => "edit_outlined.svg",
     ArrowDownward => "arrow_downward.svg",
+    ArrowForward => "arrow_forward.svg",
+    ArrowBack => "arrow_back.svg",
     InsertDriveFileOutlined => "insert_drive_file_outlined.svg",
     CodeRounded => "code_rounded.svg",
     ArchiveOutlined => "archive_outlined.svg",
