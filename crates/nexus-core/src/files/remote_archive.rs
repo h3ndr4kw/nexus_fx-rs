@@ -16,24 +16,28 @@ use crate::files::archive::{
 use crate::files::local::FilesError;
 use crate::files::transfer::engine::part_name;
 
-/// The line a command ends with, before its status.
-const MARKER: &str = "__NEXUS_RC__";
 /// How long the node has to close a channel whose output has ended.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// Lines kept for the error text.
 const TAIL: usize = 40;
 
 /// `command` in a subshell, so that an `exit` in it ends only it, with its
-/// errors among its output and its status at the end.
-pub(crate) fn in_subshell(command: &str) -> String {
-    format!("( {command} ) 2>&1; echo \"{MARKER}$?\"")
+/// errors among its output and its status at the end, on a line of its own
+/// that starts with `marker`. The marker is made for the run: a file called
+/// `__NEXUS_RC__0` cannot say that the command ended.
+pub(crate) fn in_subshell(command: &str, marker: &str) -> String {
+    format!("( {command} ) 2>&1; rc=$?; echo; echo \"{marker}$rc\"")
+}
+
+fn new_marker() -> String {
+    format!("__NEXUS_RC_{:016x}__", rand::random::<u64>())
 }
 
 impl RemoteLink {
     /// How many entries and bytes `names` hold; nothing when the node does
     /// not say (it only costs the detail of the progress).
     async fn archive_stats(&self, dir: &str, names: &[String], probe_checkpoint: bool) -> RemoteStats {
-        match self.run(&in_subshell(&stats_command(dir, names, probe_checkpoint))).await {
+        match self.run(&in_subshell(&stats_command(dir, names, probe_checkpoint), &new_marker())).await {
             Ok(out) => parse_stats(&out.stdout),
             Err(_) => RemoteStats::default(),
         }
@@ -45,18 +49,15 @@ impl RemoteLink {
         if !self.shell {
             return Err(FilesError::new("This node gives no shell, so it cannot make or open archives."));
         }
-        let command = self.for_shell(&in_subshell(command)).await?;
+        let marker = new_marker();
+        let command = self.for_shell(&in_subshell(command, &marker)).await?;
         let mut channel = self.client.open_exec(&command).await.map_err(FilesError)?;
         let (mut bytes, mut tail, mut status, mut ended, mut closed) = (Vec::new(), VecDeque::<String>::new(), None, false, false);
         let mut handle = |line: &str, tail: &mut VecDeque<String>, status: &mut Option<u32>, marked: &mut bool| {
-            if let Some(at) = line.find(MARKER) {
-                // The last line of the tool may have no line break of its own.
-                let before = &line[..at];
-                if !before.trim().is_empty() {
-                    tail.push_back(before.to_string());
-                    on_line(before);
-                }
-                *status = line[at + MARKER.len()..].split_whitespace().next().and_then(|s| s.parse().ok());
+            if line.is_empty() {
+                // The line that keeps the marker on a line of its own.
+            } else if let Some(code) = line.strip_prefix(marker.as_str()).and_then(|rest| rest.trim().parse::<u32>().ok()) {
+                *status = Some(code);
                 *marked = true;
             } else if line.contains(TAR_CHECKPOINT_MARKER) {
                 on_line(line);

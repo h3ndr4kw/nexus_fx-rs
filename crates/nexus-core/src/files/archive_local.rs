@@ -31,6 +31,36 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Removes what a run made unless the run says it is whole: also when the
+/// run panics (a crate meeting a hostile archive), where nothing else would.
+struct Cleanup {
+    path: PathBuf,
+    folder: bool,
+    armed: bool,
+}
+
+impl Cleanup {
+    fn file(path: &Path) -> Cleanup {
+        Cleanup { path: path.to_path_buf(), folder: false, armed: true }
+    }
+
+    fn folder(path: &Path) -> Cleanup {
+        Cleanup { path: path.to_path_buf(), folder: true, armed: true }
+    }
+
+    fn done(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = if self.folder { fs::remove_dir_all(&self.path) } else { fs::remove_file(&self.path) };
+        }
+    }
+}
+
 /// A thing to put in an archive: its name inside (with `/`), where it is.
 struct Item {
     rel: String,
@@ -90,20 +120,17 @@ pub fn compress_local(dir: &str, names: &[String], archive_name: &str, format: A
     tracker.start();
 
     let part = dir.join(part_name(archive_name));
+    let mut guard = Cleanup::file(&part);
     let written = match format {
         ArchiveFormat::TarGz => write_tar_gz(&part, &items, &mut tracker),
         ArchiveFormat::Zip => write_zip(&part, &items, &mut tracker),
     };
-    let done = written.and_then(|()| {
-        if exists(&archive) {
-            return Err(FilesError(format!("'{archive_name}' already exists (it appeared while the archive was made).")));
-        }
-        fs::rename(&part, &archive).map_err(|e| fail(&archive, "Cannot write", e))
-    });
-    if done.is_err() {
-        let _ = fs::remove_file(&part);
-        return done;
+    written?;
+    if exists(&archive) {
+        return Err(FilesError(format!("'{archive_name}' already exists (it appeared while the archive was made).")));
     }
+    fs::rename(&part, &archive).map_err(|e| fail(&archive, "Cannot write", e))?;
+    guard.done();
     tracker.finish();
     Ok(())
 }
@@ -179,7 +206,7 @@ pub fn unsafe_entry(name: &str) -> Option<&'static str> {
             return Some("its name ends with a dot or a space");
         }
         let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
             || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit() && stem != "COM0" && stem != "LPT0");
         if reserved {
             return Some("its name is that of a device");
@@ -210,6 +237,35 @@ fn link_stays_inside(entry: &str, target: &str) -> bool {
     true
 }
 
+/// A name as the set of links keeps it: no `./`, no trailing `/`.
+fn plain(name: &str) -> String {
+    name.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
+}
+
+/// Whether the way a link at `entry` leads to `target` goes through a link
+/// made earlier and then up with `..`: where that ends is up to the link.
+fn goes_through_link(links: &std::collections::HashSet<String>, entry: &str, target: &str) -> bool {
+    let mut stack: Vec<&str> = entry.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    stack.pop();
+    let mut through = (1..=stack.len()).any(|n| links.contains(&stack[..n].join("/")));
+    for part in target.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if through {
+                    return true;
+                }
+                stack.pop();
+            }
+            _ => {
+                stack.push(part);
+                through |= links.contains(&stack.join("/"));
+            }
+        }
+    }
+    false
+}
+
 fn refused(name: &str, why: &str) -> FilesError {
     FilesError(format!("Refused '{name}': {why}."))
 }
@@ -225,6 +281,8 @@ pub fn extract_local(archive_path: &str, dest_dir: &str, kind: ArchiveKind, repo
         return Err(FilesError(format!("'{archive_path}' does not exist.")));
     }
     fs::create_dir(dest).map_err(|e| fail(dest, "Cannot create", e))?;
+    // From here the folder is this run's: it goes unless the run is whole.
+    let mut guard = Cleanup::folder(dest);
     let mut tracker = ProgressTracker::new(&mut *report).bsdtar(matches!(kind, ArchiveKind::TarBz2 | ArchiveKind::TarXz));
     tracker.start();
     let result = match kind {
@@ -232,16 +290,10 @@ pub fn extract_local(archive_path: &str, dest_dir: &str, kind: ArchiveKind, repo
         ArchiveKind::Zip => extract_zip(archive, dest, &mut tracker),
         ArchiveKind::TarBz2 | ArchiveKind::TarXz => extract_with_bsdtar(archive, dest, &mut tracker),
     };
-    match result {
-        Ok(()) => {
-            tracker.finish();
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_dir_all(dest);
-            Err(e)
-        }
-    }
+    result?;
+    guard.done();
+    tracker.finish();
+    Ok(())
 }
 
 fn extract_tar(archive: &Path, dest: &Path, gz: bool, tracker: &mut ProgressTracker<impl FnMut(Progress)>) -> Result<(), FilesError> {
@@ -251,6 +303,9 @@ fn extract_tar(archive: &Path, dest: &Path, gz: bool, tracker: &mut ProgressTrac
     tar.set_preserve_permissions(false);
     tar.set_unpack_xattrs(false);
     let bad = |e: io::Error| fail(archive, "Cannot read", e);
+    // The names of the symbolic links made so far: a later link may not
+    // lead through one of them (`a/b` -> `..`, then `x` -> `a/b/..`).
+    let mut links = std::collections::HashSet::<String>::new();
     for entry in tar.entries().map_err(bad)? {
         let mut entry = entry.map_err(bad)?;
         let name = entry.path().map_err(bad)?.to_string_lossy().into_owned();
@@ -262,9 +317,16 @@ fn extract_tar(archive: &Path, dest: &Path, gz: bool, tracker: &mut ProgressTrac
             let target = entry.link_name().map_err(bad)?.map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
             // A hard link names a file of the archive; a symbolic link is
             // read from the folder it is in.
-            let inside = if link.is_hard_link() { unsafe_entry(&target).is_none() } else { link_stays_inside(&name, &target) };
-            if !inside {
+            let inside = if link.is_hard_link() {
+                unsafe_entry(&target).is_none() && !links.contains(&plain(&target))
+            } else {
+                link_stays_inside(&name, &target)
+            };
+            if !inside || goes_through_link(&links, &name, &target) {
                 return Err(refused(&name, "it is a link that leads out of the folder"));
+            }
+            if link.is_symlink() {
+                links.insert(plain(&name));
             }
         }
         if !entry.unpack_in(dest).map_err(|e| fail(&dest.join(&name), "Cannot write", e))? {
@@ -526,22 +588,68 @@ mod tests {
 
     /// A tar with the raw name `name` (the builder refuses `..` itself).
     fn tar_with(path: &Path, name: &str, kind: tar::EntryType, link: Option<&str>) {
-        let mut header = tar::Header::new_gnu();
-        let mut bytes = [0u8; 100];
-        bytes[..name.len()].copy_from_slice(name.as_bytes());
-        header.as_old_mut().name = bytes;
-        header.set_entry_type(kind);
-        header.set_mode(0o644);
-        if let Some(link) = link {
-            header.set_link_name(link).unwrap();
-        }
-        let body: &[u8] = if kind == tar::EntryType::Regular { b"x" } else { b"" };
-        header.set_size(body.len() as u64);
-        header.set_cksum();
+        tar_all(path, &[(name, kind, link)]);
+    }
+
+    fn tar_all(path: &Path, entries: &[(&str, tar::EntryType, Option<&str>)]) {
         let mut out = File::create(path).unwrap();
-        out.write_all(header.as_bytes()).unwrap();
-        out.write_all(body).unwrap();
-        out.write_all(&vec![0u8; 512 - body.len() % 512 + 1024]).unwrap();
+        for (name, kind, link) in entries {
+            let mut header = tar::Header::new_gnu();
+            let mut bytes = [0u8; 100];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            header.as_old_mut().name = bytes;
+            header.set_entry_type(*kind);
+            header.set_mode(0o644);
+            if let Some(link) = link {
+                header.set_link_name(link).unwrap();
+            }
+            let body: &[u8] = if *kind == tar::EntryType::Regular { b"x" } else { b"" };
+            header.set_size(body.len() as u64);
+            header.set_cksum();
+            out.write_all(header.as_bytes()).unwrap();
+            out.write_all(body).unwrap();
+            if !body.is_empty() {
+                out.write_all(&[0u8; 511]).unwrap();
+            }
+        }
+        out.write_all(&[0u8; 1024]).unwrap();
+    }
+
+    #[test]
+    fn a_link_that_leads_up_through_a_link_made_before_is_seen() {
+        use std::collections::HashSet;
+        let none = HashSet::new();
+        assert!(!goes_through_link(&none, "a/l", "../x"));
+        let links: HashSet<String> = ["a/b".to_string()].into();
+        // `a/b` may lead anywhere inside; going up from it is where it ends that matters.
+        assert!(goes_through_link(&links, "x", "a/b/.."));
+        assert!(goes_through_link(&links, "./x", "./a/b/../.."));
+        assert!(!goes_through_link(&links, "x", "a/b"));
+        assert!(!goes_through_link(&links, "x", "a/c/.."));
+        // The folder the link is in is itself a link.
+        assert!(goes_through_link(&links, "a/b/l", ".."));
+        assert!(!goes_through_link(&links, "a/c/l", ".."));
+    }
+
+    #[test]
+    fn a_chain_of_links_that_ends_outside_is_refused_and_leaves_no_folder() {
+        let dir = temp();
+        let archive = dir.join("chain.tar");
+        tar_all(&archive, &[("a", tar::EntryType::Directory, None), ("a/b", tar::EntryType::Symlink, Some("..")), ("x", tar::EntryType::Symlink, Some("a/b/.."))]);
+        let into = dir.join("into");
+        let (result, _) = extract(&archive, &into, ArchiveKind::Tar);
+        // Where links cannot be made (no privilege on Windows) the first one fails; where they can, the second is refused.
+        let error = result.unwrap_err().0;
+        assert!(!into.exists(), "{error}");
+        if error.starts_with("Refused") {
+            assert!(error.contains("'x'") && error.contains("link"), "{error}");
+        }
+        // A hard link to a link made before is refused before anything is made of it.
+        let archive = dir.join("hard.tar");
+        tar_all(&archive, &[("l", tar::EntryType::Symlink, Some("f")), ("h", tar::EntryType::Link, Some("l"))]);
+        let (result, _) = extract(&archive, &dir.join("into2"), ArchiveKind::Tar);
+        assert!(result.is_err());
+        assert!(!dir.join("into2").exists());
     }
 
     #[test]
@@ -596,6 +704,7 @@ mod tests {
         assert!(unsafe_entry("").is_some());
         assert!(unsafe_entry("a/../b").is_some());
         assert!(unsafe_entry("Nul").is_some());
+        assert!(unsafe_entry("conin$").is_some());
         assert!(unsafe_entry("LPT1.log").is_some());
         assert!(unsafe_entry("a:b").is_some());
         assert!(unsafe_entry("a ").is_some());

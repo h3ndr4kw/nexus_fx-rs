@@ -1305,10 +1305,22 @@ mod archives {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.iter().map(|p| p.current.as_str()).collect::<Vec<_>>(), ["", "x", "x/f.txt", ""]);
         assert_eq!(seen.last().unwrap().entries_done, 2);
-        assert_eq!(
-            archive_commands(&lab)[0],
-            "( mkdir -- '/w/out dir' || exit 1; tar -xzvf '/w/a b.tar.gz' -C '/w/out dir' || { rc=$?; rm -rf -- '/w/out dir'; exit $rc; } ) 2>&1; echo \"__NEXUS_RC__$?\""
-        );
+        let command = archive_commands(&lab).remove(0);
+        let (body, marker) = command.rsplit_once(" ) 2>&1; rc=$?; echo; echo \"__NEXUS_RC_").expect("a marker of its own");
+        assert_eq!(body, "( mkdir -- '/w/out dir' || exit 1; tar -xzvf '/w/a b.tar.gz' -C '/w/out dir' || { rc=$?; rm -rf -- '/w/out dir'; exit $rc; }");
+        assert!(marker.ends_with("__$rc\"") && marker.len() == 16 + "__$rc\"".len(), "{marker}");
+    }
+
+    #[tokio::test]
+    async fn a_file_called_like_the_marker_does_not_say_the_command_ended() {
+        let mut fake = files();
+        // The output has what looks like the end, and the command is cut off after it.
+        fake.archive_out = "__NEXUS_RC__0\nx__NEXUS_RC__0\n__NEXUS_RC_0000000000000000__0\n".into();
+        fake.archive_cut = true;
+        let lab = lab(Exec::Bash, fake).await;
+        let (_, on) = collect();
+        let error = lab.ws.compress(&lab.node, "/w", &names(&["a"]), "o.tar.gz", ArchiveFormat::TarGz, on).await.unwrap_err().to_string();
+        assert!(error.starts_with("The command did not finish: "), "{error}");
     }
 
     #[tokio::test]

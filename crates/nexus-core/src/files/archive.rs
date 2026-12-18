@@ -176,7 +176,7 @@ pub fn compress_command(
     checkpoint_records: Option<u64>,
 ) -> String {
     let operands = operands(names);
-    let (archive, part) = (shell_quote(archive_name), shell_quote(part));
+    let (archive, part, part_arg) = (shell_quote(archive_name), shell_quote(part), shell_quote(&safe_operand(part)));
     let taken = format!("echo {}; exit 1", shell_quote(&format!("'{archive_name}' already exists.")));
     let checkpoint = match checkpoint_records {
         Some(n) => format!(" --checkpoint={n} --checkpoint-action=echo={TAR_CHECKPOINT_MARKER}"),
@@ -187,15 +187,16 @@ pub fn compress_command(
     let sb = if verbose { "$sb " } else { "" };
     let v = if verbose { "v" } else { "" };
     let tool = match format {
-        ArchiveFormat::TarGz if checkpoint.is_empty() => format!("{sb}tar -cz{v}f {part} {operands}"),
-        ArchiveFormat::TarGz => format!("{sb}tar -cz{v}{checkpoint} -f {part} {operands}"),
-        ArchiveFormat::Zip => format!("{sb}zip -r{} {part} {operands}", if verbose { "" } else { " -q" }),
+        ArchiveFormat::TarGz if checkpoint.is_empty() => format!("{sb}tar -cz{v}f {part_arg} {operands}"),
+        ArchiveFormat::TarGz => format!("{sb}tar -cz{v}{checkpoint} -f {part_arg} {operands}"),
+        // zip reads a name that starts with - as an option.
+        ArchiveFormat::Zip => format!("{sb}zip -r{} {part_arg} {operands}", if verbose { "" } else { " -q" }),
     };
     let prelude = if verbose { "sb=; command -v stdbuf >/dev/null 2>&1 && sb='stdbuf -oL'; " } else { "" };
     format!(
-        "{prelude}cd {dir} || exit 1; if [ -e {archive} ]; then {taken}; fi; \
+        "{prelude}cd {dir} || exit 1; if [ -e {archive} ] || [ -L {archive} ]; then {taken}; fi; \
          {tool} || {{ rc=$?; rm -f {part}; exit $rc; }}; \
-         if [ -e {archive} ]; then rm -f {part}; {taken}; fi; \
+         if [ -e {archive} ] || [ -L {archive} ]; then rm -f {part}; {taken}; fi; \
          mv -- {part} {archive} || {{ rc=$?; rm -f {part}; exit $rc; }}",
         dir = shell_quote(dir),
     )
@@ -530,7 +531,7 @@ mod tests {
     fn the_compress_command_goes_through_a_part_file_and_quotes_every_name() {
         let names = vec!["a b".to_string(), "it's".to_string(), "-rf".to_string(), "x$(id)".to_string()];
         let c = compress_command("/home/u/my dir", &names, "o.tar.gz", "o.tar.gz.1-0.nexus-part", ArchiveFormat::TarGz, false, None);
-        assert!(c.starts_with("cd '/home/u/my dir' || exit 1; if [ -e 'o.tar.gz' ]; then echo "), "{c}");
+        assert!(c.starts_with("cd '/home/u/my dir' || exit 1; if [ -e 'o.tar.gz' ] || [ -L 'o.tar.gz' ]; then echo "), "{c}");
         assert!(c.contains("tar -czf 'o.tar.gz.1-0.nexus-part' 'a b' 'it'\\''s' './-rf' 'x$(id)'"), "{c}");
         assert!(c.contains("|| { rc=$?; rm -f 'o.tar.gz.1-0.nexus-part'; exit $rc; }"), "{c}");
         assert!(c.ends_with("mv -- 'o.tar.gz.1-0.nexus-part' 'o.tar.gz' || { rc=$?; rm -f 'o.tar.gz.1-0.nexus-part'; exit $rc; }"), "{c}");
@@ -549,6 +550,9 @@ mod tests {
         assert!(v.contains("$sb tar -czvf 'p' 'd'"), "{v}");
         let z = compress_command("/d", &names, "o.zip", "p", ArchiveFormat::Zip, false, None);
         assert!(z.contains("zip -r -q 'p' 'd'"), "{z}");
+        let dash = compress_command("/d", &names, "-o.zip", "-o.zip.1-0.nexus-part", ArchiveFormat::Zip, false, None);
+        assert!(dash.contains("zip -r -q './-o.zip.1-0.nexus-part' 'd'"), "{dash}");
+        assert!(dash.contains("mv -- '-o.zip.1-0.nexus-part' '-o.zip'"), "{dash}");
         let zv = compress_command("/d", &names, "o.zip", "p", ArchiveFormat::Zip, true, None);
         assert!(zv.contains("$sb zip -r 'p' 'd'"), "{zv}");
     }
