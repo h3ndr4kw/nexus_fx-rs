@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::archive::ArchiveFormat;
 use nexus_core::files::{Density, ExplorerFont, IconTheme, StatusBarStyle, validate_typed_path};
 
 use crate::assets::IconName;
@@ -665,6 +666,26 @@ impl Render for AppearanceDialog {
                 |prefs| prefs.status = StatusBarStyle::Minimal,
             ),
         ];
+        let archive = vec![
+            self.tile(
+                "fe-archive-targz",
+                "tar.gz",
+                "Built into every Linux server".into(),
+                prefs.archive == ArchiveFormat::TarGz,
+                p,
+                cx,
+                |prefs| prefs.archive = ArchiveFormat::TarGz,
+            ),
+            self.tile(
+                "fe-archive-zip",
+                "zip",
+                "Opens on any Windows; needs zip on servers".into(),
+                prefs.archive == ArchiveFormat::Zip,
+                p,
+                cx,
+                |prefs| prefs.archive = ArchiveFormat::Zip,
+            ),
+        ];
         let body = div().pt(px(14.0)).px(px(20.0)).pb(px(16.0)).flex().flex_col().children(vec![
             section("DENSITY & SIZE", IconName::FormatSizeRounded, p),
             gap(8.0),
@@ -681,6 +702,10 @@ impl Render for AppearanceDialog {
             section("STATUS BAR", IconName::InfoOutline, p),
             gap(8.0),
             tiles(status),
+            gap(16.0),
+            section("COMPRESS FORMAT", IconName::ArchiveOutlined, p),
+            gap(8.0),
+            tiles(archive),
             gap(16.0),
             section("LIVE PREVIEW", IconName::RemoveRedEyeOutlined, p),
             gap(8.0),
@@ -738,7 +763,7 @@ pub const HELP_LEFT: [(&str, &str); 13] = [
     ("Ctrl+j", "Merge Selected"),
     ("=", "Compare Selected"),
 ];
-pub const HELP_RIGHT: [(&str, &str); 10] = [
+pub const HELP_RIGHT: [(&str, &str); 12] = [
     ("Ctrl+d", "Dual Pane"),
     ("Ctrl+Shift+S", "Appearance/Font"),
     ("Ctrl +/-", "Zoom In / Out"),
@@ -748,6 +773,8 @@ pub const HELP_RIGHT: [(&str, &str); 10] = [
     ("Ctrl+v", "Paste from Clipboard"),
     ("n/N", "New File/Dir"),
     ("o/v", "Edit File"),
+    ("z", "Compress Selected"),
+    ("x", "Extract Archive"),
     ("q", "Exit Explorer (Esc only clears selection)"),
 ];
 
@@ -852,9 +879,13 @@ mod tests {
     #[test]
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
-        for later in ["z", "x"] {
-            assert!(!keys.contains(&later), "{later} is not built yet");
+        for later in ["Ctrl+t"] {
+            assert!(keys.contains(&later));
         }
-        assert_eq!(keys.len(), 23);
+        // Dart's rows, with Compress Selected and Extract Archive after Edit File.
+        assert_eq!(keys.len(), 25);
+        let at = |key| HELP_RIGHT.iter().position(|(k, _)| *k == key).unwrap();
+        assert_eq!((HELP_RIGHT[at("z")].1, HELP_RIGHT[at("x")].1), ("Compress Selected", "Extract Archive"));
+        assert_eq!((at("o/v") + 1, at("z") + 1, at("x") + 1), (at("z"), at("x"), at("q")));
     }
 }

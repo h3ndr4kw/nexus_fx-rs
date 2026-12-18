@@ -49,6 +49,7 @@ pub struct Prefs {
     pub icons: IconTheme,
     pub status: StatusBarStyle,
     pub sort: (SortKey, bool),
+    pub archive: nexus_core::files::archive::ArchiveFormat,
 }
 
 impl Prefs {
@@ -59,6 +60,7 @@ impl Prefs {
             icons: settings.explorer_icons(),
             status: settings.explorer_status_bar(),
             sort: settings.explorer_sort(),
+            archive: nexus_core::files::archive::ArchiveFormat::from_name(&settings.file_explorer_archive_format),
         }
     }
 
@@ -68,6 +70,7 @@ impl Prefs {
         settings.set_explorer_icons(self.icons);
         settings.set_explorer_status_bar(self.status);
         settings.set_explorer_sort(self.sort.0, self.sort.1);
+        settings.file_explorer_archive_format = self.archive.name().to_string();
     }
 }
 

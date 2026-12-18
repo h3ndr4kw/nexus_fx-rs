@@ -1410,3 +1410,84 @@ fn a_running_job_shows_its_progress_and_keeps_a_second_one_out(cx: &mut TestAppC
     cx.run_until_parked();
     assert!(cx.debug_bounds("fe-archive").is_none());
 }
+
+fn menu_labels(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str) -> Vec<String> {
+    use crate::widgets::menu::MenuItem;
+    let index = names(page, cx).iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}"));
+    let items = page.update(cx, |p, cx| p.row_menu_items(Side::Left, index, cx)).expect("a menu");
+    items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Action { label, shortcut, .. } => format!("{label}|{}", shortcut.unwrap_or("")),
+            MenuItem::Divider => "-".to_string(),
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_row_menu_offers_compress_and_extract_where_they_apply(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    // A file: Compress, no Extract; the compare rows follow in their own group.
+    let file = menu_labels(&page, cx, "beta.txt");
+    let at = |labels: &[String], text: &str| labels.iter().position(|l| l.starts_with(text));
+    let compress = at(&file, "Compress...").expect("Compress");
+    assert_eq!(file[compress], "Compress...|Z");
+    assert_eq!(file[compress - 1], "-");
+    assert!(at(&file, "Extract Here").is_none());
+    assert!(at(&file, "Select for Compare").unwrap() > compress);
+    assert!(at(&file, "Delete").unwrap() > compress);
+    // A folder has no compare group, and a divider still sets Delete apart.
+    let folder = menu_labels(&page, cx, "alpha");
+    let compress = at(&folder, "Compress...").unwrap();
+    assert_eq!(folder[compress + 1], "-");
+    assert!(folder[compress + 2].starts_with("Delete"));
+    assert!(at(&folder, "Extract Here").is_none());
+    // An archive: Extract Here right after Compress.
+    std::fs::write(home.join("work").join("a.tar.gz"), b"x").unwrap();
+    std::fs::write(home.join("work").join("plain.gz"), b"x").unwrap();
+    page.update(cx, |p, cx| p.go_to(Side::Left, home.join("work").to_string_lossy().into_owned(), cx));
+    wait(cx, &page, "the listing", loaded);
+    let archive = menu_labels(&page, cx, "a.tar.gz");
+    let compress = at(&archive, "Compress...").unwrap();
+    assert_eq!(archive[compress + 1], "Extract Here|X");
+    assert!(at(&menu_labels(&page, cx, "plain.gz"), "Extract Here").is_none());
+    // `..` has none of it.
+    let parent = menu_labels(&page, cx, "..");
+    assert!(at(&parent, "Compress...").is_none() && at(&parent, "Extract Here").is_none());
+}
+
+#[gpui::test]
+fn the_appearance_dialog_chooses_the_compress_format_and_it_is_stored(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    cx.simulate_keystrokes("ctrl-shift-s");
+    until(cx, "the dialog", |cx| top_modal::<AppearanceDialog>(&root, cx));
+    assert!(cx.debug_bounds("fe-archive-targz").is_some() && cx.debug_bounds("fe-archive-zip").is_some());
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().archive), nexus_core::files::archive::ArchiveFormat::TarGz);
+    click(cx, "fe-archive-zip");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().archive), nexus_core::files::archive::ArchiveFormat::Zip);
+    let store = page.read_with(cx, |p, _| p.workspace.settings());
+    until(cx, "the save", |_| (store.lock().unwrap().get().file_explorer_archive_format == "zip").then_some(()));
+    click(cx, "fe-archive-targz");
+    until(cx, "the save", |_| (store.lock().unwrap().get().file_explorer_archive_format == "tarGz").then_some(()));
+}
+
+#[gpui::test]
+fn closing_the_window_with_an_archive_job_asks_first(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let _sender = page.update(cx, |p, cx| p.begin_archive("Compressing", "x.zip", cx).1);
+    root.update_in(cx, |r, window, cx| r.request_close(window, cx));
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 1, "it asks before the window goes");
+    // Keep running: the job stays and the window stays.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(page.read_with(cx, |p, _| p.archive_running()));
+    // Without a job the window goes at once (nothing to ask).
+    page.update(cx, |p, cx| {
+        p.archive = None;
+        cx.notify();
+    });
+    assert!(!root.read_with(cx, |r, cx| r.archive_running(cx)));
+}

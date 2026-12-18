@@ -58,6 +58,11 @@ fn dir_name(path: &str) -> String {
 }
 
 impl ExplorerPage {
+    /// Whether a compress or extract is running (the window asks before it closes).
+    pub(crate) fn archive_running(&self) -> bool {
+        self.archive.is_some()
+    }
+
     fn archive_format(&self) -> ArchiveFormat {
         let settings = self.workspace.settings();
         let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
