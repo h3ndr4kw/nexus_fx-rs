@@ -490,3 +490,10 @@ Approved by the owner 2026-12-18: all four.
 - On this computer a name inside an archive is refused if it is empty, absolute, goes up with `..`, has `\`,
   a control character, `: * ? " < > |`, ends with a dot or a space, or is a device name (`CON`, `NUL`, `COM1`, ...);
   a link must lead to a place inside the folder, and a zip link is refused.
+- Found by the independent review and settled: a tar link may not lead through a link made earlier in the same
+  archive (`a/b` -> `..`, then `x` -> `a/b/..`), nor may a hard link name one; a run that panics still removes its
+  part file or new folder (drop guard); on a node the status marker is made for each run (a file called
+  `__NEXUS_RC__0` cannot fake the end) and a dangling link at the archive name counts as taken; a zip part name that
+  starts with `-` is quoted as `./-name`. Not done, on purpose: the check-then-rename gap on the archive name (a
+  file created in those milliseconds is replaced, as `mv` does anywhere), and a cut connection during a remote
+  Extract leaves the folder (the quit question warns; Dart does the same).
