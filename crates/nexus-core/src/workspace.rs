@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::connection::local::spawn_local;
+use crate::connection::local::spawn_local_in;
 use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
 use crate::files::links::LinkCache;
@@ -148,9 +148,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What makes a session one of the File Explorer's terminals: the folder it
+/// opens in and, for a node, how to reach it. Such a session is not a tab of
+/// the Nexus page and is not listed with the open sessions.
+struct ExplorerShell {
+    dir: String,
+    spec: Option<SshSpec>,
+}
+
 struct Session {
     id: SessionId,
     profile_id: String,
+    explorer: Option<ExplorerShell>,
     label: String,
     is_local: bool,
     /// The route the session was last started with. A restart falls back
@@ -902,6 +911,51 @@ impl Workspace {
             let route = sessions.resolve_route(&profile)?;
             (profile, route)
         };
+        self.start_session(profile, route, size, None)
+    }
+
+    /// A terminal for the File Explorer: this computer's shell started in
+    /// `dir`, or a shell on the node, which is sent `cd` into `dir` at every
+    /// login. It is not among [`open_sessions`](Self::open_sessions).
+    pub fn open_explorer_shell(&self, target: &NodeTarget, dir: &str, size: (u16, u16)) -> Result<SessionId, WorkspaceError> {
+        let segments = dir.split(['/', '\\']).filter(|s| !s.is_empty());
+        let label = segments.last().unwrap_or(dir).to_string();
+        let now = chrono::Local::now().naive_local();
+        let mut profile = crate::sessions::model::SessionProfile::new(String::new(), label, now);
+        let (spec, route) = match target {
+            NodeTarget::Local => {
+                profile.protocol = crate::sessions::model::SessionProtocol::Local;
+                // Dart: no log for the local shell.
+                profile.enable_session_logging = false;
+                (None, ResolvedRoute::direct(profile.clone()))
+            }
+            NodeTarget::Ssh { session_id, spec, .. } => {
+                profile.host = spec.target.host.clone();
+                profile.port = spec.target.port;
+                profile.fallback_host = spec.target.fallback_host.clone();
+                profile.username = spec.target.username.clone();
+                // A saved session logs as its profile says, a typed host as
+                // the setting says (Dart `fromSessionProfile` / `nexusAutoSessionLogging`).
+                profile.enable_session_logging = match session_id {
+                    Some(id) => lock(&self.inner.sessions).session(id).is_none_or(|p| p.enable_session_logging),
+                    None => true,
+                };
+                let mut route = ResolvedRoute::direct(profile.clone());
+                route.jump_host = spec.jump.as_ref().map(|j| j.host.clone());
+                (Some(spec.as_ref().clone()), route)
+            }
+        };
+        self.start_session(profile, route, size, Some(ExplorerShell { dir: dir.to_string(), spec }))
+    }
+
+    fn start_session(
+        &self,
+        profile: crate::sessions::model::SessionProfile,
+        route: ResolvedRoute,
+        size: (u16, u16),
+        explorer: Option<ExplorerShell>,
+    ) -> Result<SessionId, WorkspaceError> {
+        let inner = &self.inner;
         let (mode, auto_log, local_shell) = {
             let settings = lock(&inner.settings);
             let s = settings.get();
@@ -949,6 +1003,7 @@ impl Workspace {
         let session = Arc::new(Session {
             id,
             profile_id: profile.id.clone(),
+            explorer,
             label: profile.name.clone(),
             is_local: profile.is_local(),
             started_with: Mutex::new(route.clone()),
@@ -1296,8 +1351,18 @@ impl Workspace {
     }
 
     pub fn open_sessions(&self) -> Vec<SessionInfo> {
+        self.sessions_where(false)
+    }
+
+    /// The File Explorer's terminals, which `open_sessions` leaves out.
+    pub fn explorer_shells(&self) -> Vec<SessionInfo> {
+        self.sessions_where(true)
+    }
+
+    fn sessions_where(&self, explorer: bool) -> Vec<SessionInfo> {
         lock(&self.inner.open)
             .values()
+            .filter(|s| s.explorer.is_some() == explorer)
             .map(|s| SessionInfo {
                 id: s.id,
                 profile_id: s.profile_id.clone(),
@@ -1599,9 +1664,13 @@ fn launch(
     });
     let io = ConnectionIo { terminal: session.terminal.clone(), status: tx };
     if session.is_local {
-        spawn_local(local_shell, size, io)
+        let dir = session.explorer.as_ref().map(|e| PathBuf::from(&e.dir));
+        spawn_local_in(local_shell, dir, size, io)
     } else {
-        let spec = SshSpec::from_route(route, inner.paths.home());
+        let spec = match session.explorer.as_ref().and_then(|e| e.spec.clone()) {
+            Some(spec) => spec,
+            None => SshSpec::from_route(route, inner.paths.home()),
+        };
         spawn_ssh(spec, size, io, inner.verifier.clone(), Some(id.0), &inner.runtime)
     }
 }
@@ -1620,22 +1689,40 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     }
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
+    // A node's shell lands in the folder at every login, restarts included.
+    if let (ConnectionStatus::Connected { .. }, Some(ExplorerShell { dir, spec: Some(_) })) = (&status, &session.explorer) {
+        let connection = lock(&session.connection).clone();
+        if let Some(connection) = connection {
+            connection.send(format!("{}\r", cd_command(dir)).into_bytes());
+        }
+    }
     let ever_connected = session.ever_connected.load(Ordering::Acquire);
     if let Some(text) = end_screen_text(&status, ever_connected) {
         session.terminal.feed_local(text.as_bytes().to_vec());
     }
     // An end after a connection (`_wasEverConnected`); an earlier one is the
     // tab's banner and never closes it.
-    if matches!(status, ConnectionStatus::Stopped { .. })
-        && ever_connected
-        && lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect
-    {
+    // A File Explorer shell that ended by itself takes its tab with it; a lost
+    // connection keeps it, so its error stays readable (unless the setting says).
+    let closes = match (&status, &session.explorer) {
+        (ConnectionStatus::Stopped { end }, Some(_)) => {
+            !end.is_connection_lost() || lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect
+        }
+        (ConnectionStatus::Stopped { .. }, None) => lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect,
+        _ => false,
+    };
+    if closes && ever_connected {
         if let Some(session) = inner.detach(id) {
             finish(session).await;
         }
         return false;
     }
     true
+}
+
+/// What to type after login to reach `dir` (Dart `cdCommand`).
+fn cd_command(dir: &str) -> String {
+    format!("cd -- {}", crate::files::shell::shell_quote(dir))
 }
 
 /// The bytes for a command: the text and Enter (a carriage return).

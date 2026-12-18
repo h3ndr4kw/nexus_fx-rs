@@ -497,13 +497,19 @@ impl Relay {
     pub async fn to(server: u16) -> Relay {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let port = listener.local_addr().unwrap().port();
-        let (cut, mut watching) = tokio::sync::watch::channel(false);
+        let (cut, watching) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
-            let (mut client, _) = listener.accept().await.expect("accept");
-            let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.expect("connect");
-            tokio::select! {
-                _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
-                _ = watching.wait_for(|cut| *cut) => {}
+            // Every connection is passed on, so a restart reaches the server
+            // again once the relay is healed.
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut watching = watching.clone();
+                tokio::spawn(async move {
+                    let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                        _ = watching.wait_for(|cut| *cut) => {}
+                    }
+                });
             }
         });
         Relay { port, cut }
@@ -512,6 +518,11 @@ impl Relay {
     /// Drops both sockets.
     pub fn cut(&self) {
         let _ = self.cut.send(true);
+    }
+
+    /// Lets new connections through again.
+    pub fn heal(&self) {
+        let _ = self.cut.send(false);
     }
 }
 

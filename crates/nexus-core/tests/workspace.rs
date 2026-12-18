@@ -1430,3 +1430,61 @@ async fn a_slow_reopening_does_not_replace_a_later_one() {
         assert_eq!(ws.sessions().lock().unwrap().storage_folder(), small, "round {round}");
     }
 }
+
+// ---- the File Explorer's terminals ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_explorer_shell_starts_in_the_folder_and_is_not_an_open_session() {
+    let env = Env::new();
+    let ws = env.start();
+    SettingsStore::update_blocking(&ws.settings(), |s| s.local_shell = "cmd.exe".into()).unwrap();
+    let dir = env.dir.path().join("fe-cli-dir");
+    std::fs::create_dir(&dir).unwrap();
+    let mut rx = ws.subscribe();
+    let id = ws
+        .open_explorer_shell(&nexus_core::files::NodeTarget::Local, dir.to_str().unwrap(), (200, 24))
+        .unwrap();
+    until(&mut rx, is_connected).await;
+    // Not a tab of the Nexus page, but its own list; the label is the folder.
+    assert!(ws.open_sessions().is_empty());
+    let shells = ws.explorer_shells();
+    assert_eq!((shells.len(), shells[0].id, shells[0].label.as_str(), shells[0].is_local), (1, id, "fe-cli-dir", true));
+    // `cd` with no argument prints the current folder of cmd.
+    ws.send_bytes(&[id], b"cd\r");
+    wait_text(&ws, id, "fe-cli-dir").await;
+    // A shell that ends by itself takes its session with it.
+    ws.send_bytes(&[id], b"exit\r");
+    until(&mut rx, |e| matches!(e, WorkspaceEvent::Closed { .. })).await;
+    assert!(ws.explorer_shells().is_empty());
+    assert!(ws.terminal(id).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_explorer_shell_is_sent_cd_at_every_login() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let relay = support::Relay::to(srv.port).await;
+    let node = ws.custom_node("127.0.0.1", Some(relay.port), "root", "pw");
+    let folder = "/home/o'neil/my dir";
+    let id = ws.open_explorer_shell(&node, folder, (100, 30)).unwrap();
+    until(&mut rx, is_connected).await;
+    assert!(ws.open_sessions().is_empty(), "not among the open sessions");
+    assert_eq!(ws.explorer_shells()[0].label, "my dir");
+    let line = "cd -- '/home/o'\\''neil/my dir'\r";
+    let count = |srv: &TestServer| String::from_utf8_lossy(&srv.received()).matches(line).count();
+    eventually("the cd", || count(&srv) == 1).await;
+    // A lost connection keeps the session; a restart lands in the folder again.
+    relay.cut();
+    until(&mut rx, is_stopped).await;
+    assert!(ws.terminal(id).is_some(), "a lost connection keeps the tab");
+    relay.heal();
+    ws.restart_session(id).unwrap();
+    until(&mut rx, is_connected).await;
+    eventually("the second cd", || count(&srv) == 2).await;
+    assert_eq!(count(&srv), 2, "once per login");
+    // Closing it closes the connection and forgets the session.
+    ws.close_session(id);
+    assert!(ws.explorer_shells().is_empty());
+}

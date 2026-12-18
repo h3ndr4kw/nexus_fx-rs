@@ -1,6 +1,7 @@
 //! A local shell on a Windows pseudo console (ConPTY), as in the Dart
 //! `LocalPty` / `_connectLocalPty`.
 
+use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
 use std::sync::OnceLock;
 use std::thread;
@@ -127,8 +128,13 @@ fn to_console_input(bytes: &[u8]) -> Vec<u8> {
 
 /// Starts the local shell from the Settings value and the real environment.
 pub fn spawn_local(setting: &str, size: (u16, u16), io: ConnectionIo) -> ConnectionHandle {
+    spawn_local_in(setting, None, size, io)
+}
+
+/// [`spawn_local`] with the shell started in `dir`.
+pub fn spawn_local_in(setting: &str, dir: Option<PathBuf>, size: (u16, u16), io: ConnectionIo) -> ConnectionHandle {
     let candidates = local_shell_candidates(setting, &|name| std::env::var(name).ok());
-    spawn_local_with(candidates, size, io)
+    spawn_local_in_with(candidates, dir, size, io)
 }
 
 /// Starts the first candidate that runs, reporting `Connecting`, then
@@ -138,22 +144,34 @@ pub fn spawn_local_with(
     size: (u16, u16),
     io: ConnectionIo,
 ) -> ConnectionHandle {
+    spawn_local_in_with(candidates, None, size, io)
+}
+
+pub fn spawn_local_in_with(
+    candidates: Vec<ShellCommand>,
+    dir: Option<PathBuf>,
+    size: (u16, u16),
+    io: ConnectionIo,
+) -> ConnectionHandle {
     let (handle, commands) = ConnectionHandle::channel();
     let exit_tx = handle.sender();
     let _ = io.status.send(ConnectionStatus::Connecting);
     thread::Builder::new()
         .name("nexus-local-shell".into())
-        .spawn(move || run(candidates, size, io, commands, exit_tx))
+        .spawn(move || run(candidates, dir, size, io, commands, exit_tx))
         .expect("could not start the local shell thread");
     handle
 }
 
 type Started = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
 
-fn start_one(pty: &dyn PtySystem, shell: &ShellCommand, cols: u16, rows: u16) -> anyhow::Result<Started> {
+fn start_one(pty: &dyn PtySystem, shell: &ShellCommand, dir: Option<&Path>, cols: u16, rows: u16) -> anyhow::Result<Started> {
     let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
     let mut cmd = CommandBuilder::new(&shell.program);
     cmd.args(&shell.args);
+    if let Some(dir) = dir {
+        cmd.cwd(dir);
+    }
     let child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     Ok((pair.master, child))
@@ -161,6 +179,7 @@ fn start_one(pty: &dyn PtySystem, shell: &ShellCommand, cols: u16, rows: u16) ->
 
 fn run(
     candidates: Vec<ShellCommand>,
+    dir: Option<PathBuf>,
     size: (u16, u16),
     io: ConnectionIo,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<ConnCommand>,
@@ -172,7 +191,7 @@ fn run(
     let mut failed_shell: Option<String> = None;
     let mut started: Option<(String, Started)> = None;
     for shell in &candidates {
-        match start_one(pty.as_ref(), shell, cols, rows) {
+        match start_one(pty.as_ref(), shell, dir.as_deref(), cols, rows) {
             Ok(s) => {
                 started = Some((shell.program.clone(), s));
                 break;
