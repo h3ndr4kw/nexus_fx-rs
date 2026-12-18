@@ -473,3 +473,5 @@ smoke; report with merge / PR / keep.
 3. The quit guard for a running job (difference 5).
 4. No cancel (as Dart). Say so if you want one; on this computer it is cheap, on a node it can
    only close the channel and the tool may run on a while.
+
+Approved by the owner 2026-12-18: all four.
