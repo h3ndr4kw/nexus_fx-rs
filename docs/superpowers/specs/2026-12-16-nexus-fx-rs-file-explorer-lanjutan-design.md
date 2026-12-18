@@ -583,3 +583,5 @@ logic: the folder, the `cd` after login and a restart, closing, the keys.
    and it needs no terminal.
 3. **The local shell starts in the folder** (no `cd` typed), and a node gets the typed `cd` (as Dart), also where
    it cannot work (tmsh).
+
+Approved by the owner 2026-12-19: all three.
