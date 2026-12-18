@@ -86,7 +86,7 @@ pub fn compress_local(dir: &str, names: &[String], archive_name: &str, format: A
         walk(&path, name, &mut items)?;
     }
     let sizes = items.iter().map(|i| (i.rel.clone(), if let Kind::File(n) = i.kind { n } else { 0 })).collect();
-    let mut tracker = ProgressTracker::new(|p| report(p)).sizes(sizes);
+    let mut tracker = ProgressTracker::new(&mut *report).sizes(sizes);
     tracker.start();
 
     let part = dir.join(part_name(archive_name));
@@ -225,7 +225,7 @@ pub fn extract_local(archive_path: &str, dest_dir: &str, kind: ArchiveKind, repo
         return Err(FilesError(format!("'{archive_path}' does not exist.")));
     }
     fs::create_dir(dest).map_err(|e| fail(dest, "Cannot create", e))?;
-    let mut tracker = ProgressTracker::new(|p| report(p)).bsdtar(matches!(kind, ArchiveKind::TarBz2 | ArchiveKind::TarXz));
+    let mut tracker = ProgressTracker::new(&mut *report).bsdtar(matches!(kind, ArchiveKind::TarBz2 | ArchiveKind::TarXz));
     tracker.start();
     let result = match kind {
         ArchiveKind::TarGz | ArchiveKind::Tar => extract_tar(archive, dest, kind == ArchiveKind::TarGz, &mut tracker),

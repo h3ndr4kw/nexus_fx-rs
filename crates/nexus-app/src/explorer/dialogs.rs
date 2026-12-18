@@ -879,9 +879,7 @@ mod tests {
     #[test]
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
-        for later in ["Ctrl+t"] {
-            assert!(keys.contains(&later));
-        }
+        assert!(keys.contains(&"Ctrl+t"));
         // Dart's rows, with Compress Selected and Extract Archive after Edit File.
         assert_eq!(keys.len(), 25);
         let at = |key| HELP_RIGHT.iter().position(|(k, _)| *k == key).unwrap();

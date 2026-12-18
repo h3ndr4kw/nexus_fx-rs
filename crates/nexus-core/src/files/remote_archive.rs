@@ -56,7 +56,7 @@ impl RemoteLink {
                     tail.push_back(before.to_string());
                     on_line(before);
                 }
-                *status = line[at + MARKER.len()..].trim().split_whitespace().next().and_then(|s| s.parse().ok());
+                *status = line[at + MARKER.len()..].split_whitespace().next().and_then(|s| s.parse().ok());
                 *marked = true;
             } else if line.contains(TAR_CHECKPOINT_MARKER) {
                 on_line(line);
@@ -136,7 +136,7 @@ impl RemoteLink {
             _ => None,
         };
         let command = compress_command(dir, names, archive_name, &part_name(archive_name), format, true, records);
-        let mut tracker = ProgressTracker::new(|p| on_progress(p))
+        let mut tracker = ProgressTracker::new(&mut *on_progress)
             .entries_total(stats.entries)
             .bytes_total(records.and(stats.bytes))
             .checkpoints(records.map_or(0, |r| r * TAR_RECORD_BYTES));
@@ -155,7 +155,7 @@ impl RemoteLink {
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), FilesError> {
         let command = extract_command(archive_path, dest_dir, kind, true);
-        let mut tracker = ProgressTracker::new(|p| on_progress(p));
+        let mut tracker = ProgressTracker::new(&mut *on_progress);
         tracker.start();
         self.stream(&command, extract_tool(kind), &mut |line| tracker.add_line(line)).await?;
         tracker.finish();

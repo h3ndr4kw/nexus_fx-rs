@@ -53,7 +53,7 @@ pub(crate) fn progress_text(verb: &str, name: &str, progress: Option<&Progress>)
 
 /// The name of a folder, or empty at a root (`_dirName`).
 fn dir_name(path: &str) -> String {
-    let last = path.split(['\\', '/']).filter(|p| !p.is_empty()).next_back().unwrap_or("");
+    let last = path.split(['\\', '/']).rfind(|p| !p.is_empty()).unwrap_or("");
     if last.ends_with(':') { String::new() } else { last.to_string() }
 }
 
@@ -181,6 +181,7 @@ impl ExplorerPage {
     }
 
     /// The job ended: the bar goes, the status says how, and a new item is shown.
+    #[allow(clippy::too_many_arguments)]
     fn archive_finished(&mut self, id: u64, place: Place, shown: String, ok: String, failed: &str, result: Result<(), FilesError>, cx: &mut Context<Self>) {
         if self.archive.as_ref().is_some_and(|run| run.id == id) {
             self.archive = None;

@@ -601,6 +601,7 @@ mod tests {
         assert_eq!(bsd("dir/f.txt"), Some("dir/f.txt".into()));
     }
 
+    #[allow(clippy::let_and_return)]
     fn run(tracker: impl FnOnce(Box<dyn FnMut(Progress)>) -> ProgressTracker<Box<dyn FnMut(Progress)>>, lines: &[&str]) -> Vec<Progress> {
         use std::cell::RefCell;
         use std::rc::Rc;

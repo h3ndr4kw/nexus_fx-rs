@@ -745,7 +745,7 @@ impl ExplorerPage {
     pub(super) fn row_menu_items(&mut self, side: Side, index: usize, cx: &mut Context<Self>) -> Option<Vec<MenuItem>> {
         self.activate(side, cx);
         let pane = self.tab_mut().pane_mut(side);
-        let Some(entry) = pane.state.shown().get(index).cloned() else { return None };
+        let entry = pane.state.shown().get(index).cloned()?;
         let marked = pane.state.is_selected(&entry);
         if !marked {
             pane.state.focus_index(index);
