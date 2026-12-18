@@ -918,8 +918,7 @@ impl Workspace {
     /// `dir`, or a shell on the node, which is sent `cd` into `dir` at every
     /// login. It is not among [`open_sessions`](Self::open_sessions).
     pub fn open_explorer_shell(&self, target: &NodeTarget, dir: &str, size: (u16, u16)) -> Result<SessionId, WorkspaceError> {
-        let segments = dir.split(['/', '\\']).filter(|s| !s.is_empty());
-        let label = segments.last().unwrap_or(dir).to_string();
+        let label = dir.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(dir).to_string();
         let now = chrono::Local::now().naive_local();
         let mut profile = crate::sessions::model::SessionProfile::new(String::new(), label, now);
         let (spec, route) = match target {
@@ -1690,7 +1689,9 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
     // A node's shell lands in the folder at every login, restarts included.
-    if let (ConnectionStatus::Connected { .. }, Some(ExplorerShell { dir, spec: Some(_) })) = (&status, &session.explorer) {
+    if let (ConnectionStatus::Connected { .. }, Some(ExplorerShell { dir, spec: Some(_) })) = (&status, &session.explorer)
+        && !dir.chars().any(char::is_control)
+    {
         let connection = lock(&session.connection).clone();
         if let Some(connection) = connection {
             connection.send(format!("{}\r", cd_command(dir)).into_bytes());

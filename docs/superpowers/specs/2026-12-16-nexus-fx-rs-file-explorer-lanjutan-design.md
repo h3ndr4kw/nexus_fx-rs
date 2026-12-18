@@ -585,3 +585,22 @@ logic: the folder, the `cd` after login and a restart, closing, the keys.
    it cannot work (tmsh).
 
 Approved by the owner 2026-12-19: all three.
+
+### 14.7 Settled while building 4D
+
+- Dart's refusal (`_refuseWhileCli`) is only for copy and move, not for drag, paste, merge or compare; so is ours
+  (14.1 said "copy, move, drag and paste").
+- The terminal pane is drawn in place of the pane's element; the file pane's state (listing, filter, cursor) lives
+  in the tab, so it is as it was when `Files` brings it back.
+- The shell of a typed or saved node is made from the pane's own node (`NodeTarget::Ssh` with its `SshSpec`), not
+  from a saved profile; the label is the folder, a duplicate is `<label> (<n>)`, as Dart.
+- A remote folder whose name has a control character is not sent as a `cd` (the line is typed into the shell, and
+  a Ctrl-C or Enter in a name would end the line early); the shell then opens in the login folder.
+- The keyboard: the page is asked first for every key (the root handles keys in the capture phase), and while a
+  terminal has it only `Ctrl+T`, `Ctrl+Tab` and `Ctrl+W` are the page's. When the terminal that had the keyboard
+  ends by itself, the next terminal takes it (or, with none left, the files); a terminal of a tab behind never takes
+  it. A click on a file pane gives it back only when a terminal had it, so a click into the filter field keeps it.
+- Found by the independent review and left as they are: the strip does not scroll the selected tab into view
+  (many tabs); a `LogFailed` of a typed host's terminal shows no toast (Nexus labels come from `open_sessions()`);
+  a local folder that no longer exists makes the shell fail to start with the OS error, without falling back to
+  another folder.

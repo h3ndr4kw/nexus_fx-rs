@@ -716,7 +716,8 @@ impl ExplorerPage {
     /// had the keyboard, the files get it back.
     fn pane_pressed(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.activate(side, cx);
-        if self.tab().cli.shown {
+        // Only a terminal that has the keyboard gives it up: a click into the filter field keeps its own.
+        if self.cli_has_keyboard(window, cx) {
             window.focus(&self.focus, cx);
         }
     }
@@ -1056,6 +1057,10 @@ impl Render for ExplorerPage {
         if std::mem::take(&mut self.refocus_files) {
             window.focus(&self.focus, cx);
         }
+        if std::mem::take(&mut self.refocus_terminal) {
+            self.focus_terminal(window, cx);
+        }
+        self.cli_keyboard = self.cli_has_keyboard(window, cx);
         self.sync_cli(cx);
         let p = cx.global::<Theme>().palette();
         let (style, width_setting) = {

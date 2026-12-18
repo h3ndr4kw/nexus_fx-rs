@@ -72,6 +72,10 @@ pub struct ExplorerPage {
     /// The keyboard goes back to the files when the page is drawn next (the
     /// terminal that had it is gone).
     pub(super) refocus_files: bool,
+    /// Another terminal takes the keyboard when the page is drawn next (the one that had it ended).
+    pub(super) refocus_terminal: bool,
+    /// Whether a terminal had the keyboard when the page was last drawn.
+    pub(super) cli_keyboard: bool,
     /// Downloads for the clipboard: what each is to put there.
     pub(super) clipboard_jobs: std::collections::HashMap<u64, Vec<std::path::PathBuf>>,
     /// Starts the programs files are opened with.
@@ -139,6 +143,8 @@ impl ExplorerPage {
             _transfers: transfers,
             _shells: shells,
             refocus_files: false,
+            refocus_terminal: false,
+            cli_keyboard: false,
             clipboard_jobs: Default::default(),
             launcher: Arc::new(System),
             editors: HashMap::new(),

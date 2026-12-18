@@ -170,21 +170,28 @@ impl ExplorerPage {
     /// Forgets the terminal of session `id`, wherever it is. With none left,
     /// the file pane comes back. False when it is not one of ours.
     fn remove_cli(&mut self, id: SessionId, cx: &mut Context<Self>) -> bool {
-        for tab in &mut self.tabs {
-            let Some(index) = tab.cli.tabs.iter().position(|t| t.id == id) else { continue };
-            let cli = &mut tab.cli;
-            cli.tabs.remove(index);
-            if index < cli.active || cli.active >= cli.tabs.len() {
-                cli.active = cli.active.saturating_sub(1);
-            }
-            if cli.tabs.is_empty() && cli.shown {
-                cli.shown = false;
+        let current = self.active;
+        let keyboard = self.cli_keyboard;
+        let Some((position, index)) = self.tabs.iter().enumerate().find_map(|(p, t)| t.cli.tabs.iter().position(|c| c.id == id).map(|i| (p, i))) else {
+            return false;
+        };
+        let cli = &mut self.tabs[position].cli;
+        cli.tabs.remove(index);
+        if index < cli.active || cli.active >= cli.tabs.len() {
+            cli.active = cli.active.saturating_sub(1);
+        }
+        if cli.tabs.is_empty() && cli.shown {
+            cli.shown = false;
+            // A terminal of a tab behind this one must not take the keyboard from where it is.
+            if position == current {
                 self.refocus_files = true;
             }
-            cx.notify();
-            return true;
+        } else if cli.shown && position == current && keyboard {
+            // The terminal that had the keyboard is gone: another takes it.
+            self.refocus_terminal = true;
         }
-        false
+        cx.notify();
+        true
     }
 
     /// `Files`: the file pane comes back; the terminals run on.
@@ -240,10 +247,8 @@ impl ExplorerPage {
             WorkspaceEvent::Closed { id } => {
                 self.remove_cli(id, cx);
             }
-            WorkspaceEvent::StateChanged { id, .. } => {
-                if self.tabs.iter().any(|t| t.cli.tabs.iter().any(|c| c.id == id)) {
-                    cx.notify();
-                }
+            WorkspaceEvent::StateChanged { id, .. } if self.tabs.iter().any(|t| t.cli.tabs.iter().any(|c| c.id == id)) => {
+                cx.notify();
             }
             _ => {}
         }

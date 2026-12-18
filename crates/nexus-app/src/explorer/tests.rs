@@ -1718,3 +1718,29 @@ fn a_shell_that_exits_takes_its_tab_and_the_files_come_back(cx: &mut TestAppCont
     assert!(cx.debug_bounds("fe-pane-right").is_some());
     assert_eq!(shells(&root, cx), 0);
 }
+
+#[gpui::test]
+fn a_shell_that_exits_with_tabs_left_hands_the_keyboard_to_another_terminal(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    click(cx, "fe-cli-right");
+    click(cx, "fe-cli-new");
+    cx.run_until_parked();
+    assert!(keyboard_in_terminal(&page, cx));
+    let (workspace, id) = root.read_with(cx, |r, _| {
+        let w = r.workspace().clone();
+        let id = w.explorer_shells().iter().map(|s| s.id).max().unwrap();
+        (w, id)
+    });
+    wait(cx, &page, "the shell", |p| matches!(p.workspace.status(id), Some(nexus_core::connection::ConnectionStatus::Connected { .. })));
+    workspace.send_bytes(&[id], b"exit\r");
+    wait(cx, &page, "one terminal left", |p| p.tab().cli.tabs.len() == 1);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| p.tab().cli.shown), "the terminal is still shown");
+    assert!(keyboard_in_terminal(&page, cx), "the keyboard did not fall to the file list");
+    // So a key typed now is still the terminal's.
+    cx.simulate_keystrokes("d");
+    assert_eq!(modal_count(&root, cx), 0);
+}
