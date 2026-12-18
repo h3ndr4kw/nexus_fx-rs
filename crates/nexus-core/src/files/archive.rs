@@ -377,6 +377,12 @@ impl<F: FnMut(Progress)> ProgressTracker<F> {
         self
     }
 
+    /// The totals, when they are learnt after the tracker was made.
+    pub fn set_totals(&mut self, entries: Option<u64>, bytes: Option<u64>) {
+        self.entries_total = entries;
+        self.bytes_total = bytes;
+    }
+
     pub fn start(&mut self) {
         (self.on_progress)(Progress { entries_total: self.entries_total, bytes_total: self.bytes_total, ..Progress::default() });
     }
