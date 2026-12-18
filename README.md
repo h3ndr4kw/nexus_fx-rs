@@ -134,7 +134,8 @@ between panes, this computer and nodes.
 | Viewer | The built-in viewer edits UTF-8 text up to 10 MiB. `Save` or `Ctrl+S` writes the file whole; it asks when the file changed since it was opened, and when closing with text not saved. A file that is not UTF-8 text is refused, never shown as text that could be saved over it. |
 | Merge | `Ctrl+J`: two or more marked files, one after the other (a line break between them), as a new file. A name that is taken is refused. On a node it runs on the node. |
 | Compare | `=` on two marked files compares them side by side (the one above on the left); on one file it picks that file, and `=` on another file compares it with the pick (the pick stays across folders, panes and nodes). Files over 20 MiB are refused; a file with a NUL in its first 8 KB is binary and gets a notice instead. In the view: `F7` / `Shift+F7` (or `Alt+Down` / `Alt+Up`) step through the changes, `Swap Sides`, `Ignore whitespace` (on), the strip at the right jumps. Nothing is written. |
-| Menus | The right button on a row or below the rows: the same, `Compare Selected`, `Compare with '<pick>'`, `Select for Compare`, `Open / View`, `Open With Code` and `Open With Zed` (when installed), `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
+| Compress, extract | `z` makes an archive of the marked rows (or the row of the cursor) in the folder of the pane: `tar.gz` or `zip`, as chosen under `Ctrl+Shift+S`, COMPRESS FORMAT. `x` unpacks one archive (`.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz`, `.tar`, `.zip`) into a new folder. Both ask for the name first and refuse one that is taken. On this computer the work is done by the app (`tar.bz2` and `tar.xz` are unpacked with `tar.exe` of Windows 10 1803 and later); on a node `tar`, `zip` and `unzip` run there. The status bar shows the progress, and the page stays usable; one job runs at a time. The archive is written under a part name and put in place when whole, so a run that fails or is cut off leaves no archive and no half-made folder. A name inside an archive that would land outside the new folder is refused on this computer. Closing the window asks first while a job runs. |
+| Menus | The right button on a row or below the rows: the same, `Compress...`, `Extract Here` (on an archive), `Compare Selected`, `Compare with '<pick>'`, `Select for Compare`, `Open / View`, `Open With Code` and `Open With Zed` (when installed), `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
 | Help | `F1` or `?`. |
 | Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
 
@@ -173,10 +174,10 @@ pieces of 48 KB, up to 50 MB a file); on other nodes through SFTP, or
 `cat` over the shell. The taskbar button shows the mean progress, and closing
 the window asks first while a transfer is under way.
 
-Not there yet, though the Dart app has them: editing, comparing, archives,
-the terminal beside a pane and "open in the other pane" (part 4); Windows
-toast notifications when a transfer ends. Their buttons, menu items and shortcuts
-are not shown until they work. `Enter` on a file does nothing yet.
+Not there yet, though the Dart app has them: the terminal beside a pane and
+"open in the other pane" (part 4D); Windows toast notifications when a
+transfer ends. Their buttons, menu items and shortcuts are not shown until
+they work.
 
 ## Commands
 

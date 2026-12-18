@@ -374,3 +374,126 @@ review; fixes; tests, clippy, release build, smoke, screenshots; report with mer
 - The strip at the right is drawn as one mark per run of pixels.
 - Not done: a diff that is replaced (Swap, toggle) or whose dialog was closed is not stopped; its
   answer is dropped.
+
+## 13. Part 4C: Compress (`z`) and Extract (`x`)
+
+Built from `archive_commands.dart` (620 lines), `file_explorer_service.dart` (`compressRemote`,
+`extractRemote`), `file_explorer_view.dart` (`_initiateCompress`, `_initiateExtract`, the menu, the
+status bar) and the Settings dialog, commit `eec7d17`. Two corrections to section 3: the Compress
+format in Settings has two values only (`tar.gz`, `zip`; section 3 listed five), and Extract reads
+five kinds (`.tar.gz` `.tgz`, `.tar.bz2` `.tbz2` `.tbz`, `.tar.xz` `.txz`, `.tar`, `.zip`).
+
+### 13.1 What the user does
+
+- `z` (also the menu row `Compress...`, with ` (N items)` for several) on the marked rows or the
+  cursor row, never `..`. A dialog `COMPRESS`: "Archive '<name>' as (tar.gz, change in Settings):"
+  or "Archive N items as (...)", filled with the suggested name: for one item its name without the
+  last extension (a folder: whole), for several the name of the current folder (`archive` at a
+  root), plus `.tar.gz` or `.zip`, made unique as `name (2).tar.gz`.
+- `x` (menu row `Extract Here`, only for one file whose name ends in an archive suffix; a suffix
+  alone, like `.zip`, is not an archive name). A dialog `EXTRACT`: "Extract '<archive>' into new
+  folder:", filled with the name without the suffix, made unique as `name (2)`. The folder is new:
+  an existing name is refused.
+- The name goes through the new-name rules of section 2 (no `/` or `\`, not `.` or `..`, not empty,
+  not one that exists in the folder); a refusal is the status "Compress failed: <why>" /
+  "Extract failed: <why>".
+- Statuses (as Dart): "No item selected to compress.", "No archive selected to extract.", "Select a
+  single archive to extract.", "'<name>' is not an archive (tar.gz, tgz, tar, tar.bz2, tar.xz,
+  zip).", "A compress or extract is still running.", then "Created archive '<name>'." /
+  "Extracted '<archive>' into '<folder>'." (success) or "Compress failed: <error>" / "Extract
+  failed: <error>" (error). After success the pane lists again with the cursor on the new item.
+- One job at a time on the page. While it runs the status bar shows, instead of the status text,
+  a 120 px bar (indeterminate until a total is known), "<Compressing|Extracting> '<name>'  ·  N%  ·
+  done/total items  ·  size / size" and the entry being handled at the right. The page stays usable.
+- Menu: `Compress...` (shortcut `Z`) with a divider before it; `Extract Here` (`X`) after it; then
+  the compare rows of 4B. Help rows: `z` "Compress", `x` "Extract".
+- Settings, File Explorer: a section COMPRESS FORMAT with two tiles, `tar.gz` ("Built into every
+  Linux server") and `zip` ("Opens on any Windows; needs zip on servers"). The value is already
+  stored (`file_explorer_archive_format`); only the control is new.
+
+### 13.2 The engine (`nexus-core/src/files/archive.rs`, no UI)
+
+- Pure parts, ported with Dart's tests: suffix to kind, base name, unique name, default archive
+  name, quoting for a POSIX shell, `./` in front of a name that starts with `-`, the commands for a
+  node (compress, extract, the probe for entry count, bytes and GNU tar checkpoints), the parsing
+  of verbose lines of tar, bsdtar, zip and unzip, the progress tracker (by bytes, by entries, by
+  tar checkpoints, the last 1% held back until the end), the exit-status marker and the text of a
+  failure ("'zip' is not installed on this node.").
+- On this computer: compress and extract of `tar.gz`, `tar` and `zip` with the crates already in
+  the tree (`tar`, `flate2`, `zip`), entry by entry, so progress and the failure text are exact and
+  no program is needed. `tar.bz2` and `tar.xz` are extracted with `tar.exe` (bsdtar, in
+  System32 since Windows 10 1803), run without a shell, its entry lines as progress; without it:
+  "tar.exe was not found. It ships with Windows 10 version 1803 and later." These crates are not
+  the unused `create_zip` / `extract_tar_gz` of `service.rs` (no progress, no clean-up, `unwrap`
+  on names); those are left alone.
+- On a node: the commands of Dart (`tar -cz`, `zip -r`, `tar -x*`, `unzip -o`) with a verbose
+  stream and the `__NEXUS_RC__` marker, over `open_exec` (the output arrives as it is printed).
+  GNU `tar` checkpoints for bytes on tar.gz when the probe says they exist.
+
+### 13.3 Differences from Dart
+
+1. **No half-made result under the final name.** Local: written to `<name>.<pid>-<n>.nexus-part`
+   in the folder and renamed when complete. Node: the tool writes to the same kind of part name and
+   `mv` puts it in place after the tool ended with 0. Dart writes to the final name and deletes it
+   on failure, so a killed run (or a lost connection) leaves a truncated archive that looks real.
+   An archive name that appears meanwhile is not overwritten ("'<name>' already exists.").
+2. **Extract is checked on this computer.** An entry that would land outside the new folder (`..`,
+   an absolute path, a link that points out) is refused with the entry's name and the folder
+   removed, instead of relying on the tool. On a node the tool decides (GNU tar and unzip strip a
+   leading `/` and refuse `..`), as in Dart.
+3. **The folder made by Extract is removed whole on failure only if this run made it**, as Dart
+   (`mkdir` without `-p`); stated here because the test must prove it.
+4. **A node archive of a name that starts with `-`** is handled by `./` (as Dart); a name with
+   a newline or a quote is quoted, never put in a shell as it is.
+5. **A job is part of what keeps the window from closing.** Closing the window or the tab with a
+   job running asks first, like a transfer under way (Dart closes without asking).
+6. **Not done** (as Dart): no cancel button, and no queue. The job of a closed tab runs to its end.
+
+### 13.4 Not testable by me
+
+The look of the status-bar bar and the Settings tiles beside the Dart app; `tar.exe` and `zip` /
+`unzip` of a real F5 and of other nodes (only a fake node that answers the commands); bsdtar
+output of every Windows build. The fake node of section 3 runs the commands with `sh` for tar.gz
+and tar; zip needs `zip` on the machine of the test and is skipped with a message when it is not
+there.
+
+### 13.5 Order
+
+Core engine and tests (names, commands, parsing, tracker, local tar.gz / tar / zip, safety of
+extract, part-and-rename, node commands against the fake node); the job on the page (statuses,
+dialogs, status-bar progress, one at a time, reload with the cursor, quit guard); menu, help,
+Settings tiles; README and visual ledger; independent review; fixes; tests, clippy, release build,
+smoke; report with merge / PR / keep.
+
+### 13.6 Decisions for you
+
+1. Compress and Extract on this computer use Rust crates, not `tar.exe`, except `tar.bz2` / `tar.xz`
+   (Dart uses `tar.exe` for all). Reason: exact progress and errors, no dependency; cost: two paths.
+2. The part-and-rename write (difference 1) and the extract check (difference 2).
+3. The quit guard for a running job (difference 5).
+4. No cancel (as Dart). Say so if you want one; on this computer it is cheap, on a node it can
+   only close the channel and the tool may run on a while.
+
+Approved by the owner 2026-12-18: all four.
+
+### 13.7 Settled while building 4C
+
+- The help rows are Dart's words: `z` "Compress Selected" and `x` "Extract Archive" (13.1 said "Compress" and
+  "Extract"), after `o/v`.
+- The quit question is asked for the window (close button, Alt+F4, and Ctrl+Q's sentence), not for a tab: a job
+  belongs to the page, as a transfer does, and closing a tab leaves it running (13.3, 5 and 6).
+- The format is part of `Prefs` (`archive`) and is written with the other `file_explorer_*` values; the dialog
+  reads the stored value each time `z` is pressed.
+- The node commands run in a subshell (`( ... ) 2>&1; echo "__NEXUS_RC__$?"`), not in braces: Dart's `exit` in
+  them would end the shell before the status was said. They are run for real by `sh` and `tar` in
+  `tests/archive_shell.rs` (skipped when the machine has none); the fake node only says what it is told.
+- On this computer a name inside an archive is refused if it is empty, absolute, goes up with `..`, has `\`,
+  a control character, `: * ? " < > |`, ends with a dot or a space, or is a device name (`CON`, `NUL`, `COM1`, ...);
+  a link must lead to a place inside the folder, and a zip link is refused.
+- Found by the independent review and settled: a tar link may not lead through a link made earlier in the same
+  archive (`a/b` -> `..`, then `x` -> `a/b/..`), nor may a hard link name one; a run that panics still removes its
+  part file or new folder (drop guard); on a node the status marker is made for each run (a file called
+  `__NEXUS_RC__0` cannot fake the end) and a dangling link at the archive name counts as taken; a zip part name that
+  starts with `-` is quoted as `./-name`. Not done, on purpose: the check-then-rename gap on the archive name (a
+  file created in those milliseconds is replaced, as `mv` does anywhere), and a cut connection during a remote
+  Extract leaves the folder (the quit question warns; Dart does the same).

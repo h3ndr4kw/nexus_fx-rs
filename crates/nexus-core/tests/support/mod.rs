@@ -108,6 +108,13 @@ pub struct FakeFiles {
     pub deaf_stdin: bool,
     /// A file that is read ends after this many bytes.
     pub cut_reads_at: Option<usize>,
+    /// What the node says to the probe before a compress.
+    pub archive_stats: String,
+    /// What a compress or extract prints, and the status it ends with.
+    pub archive_out: String,
+    pub archive_status: u32,
+    /// The archive command ends without saying its status (a lost connection).
+    pub archive_cut: bool,
 }
 
 impl FakeFiles {
@@ -1053,6 +1060,18 @@ fn change(files: &mut FakeFiles, command: &str) -> (String, u32) {
 }
 
 fn bash(files: &Mutex<FakeFiles>, command: &str) -> Option<(String, String, u32)> {
+    // A compress or extract: a subshell that ends by saying its status. The
+    // fake does not run it; it says what it was told to say.
+    if let Some(rest) = command.strip_prefix("( ")
+        && let Some((inner, tail)) = rest.rsplit_once(" ) 2>&1; rc=$?; echo; echo \"")
+        && let Some(marker) = tail.strip_suffix("$rc\"")
+    {
+        let files = files.lock().unwrap();
+        let probe = inner.contains("echo \"entries ");
+        let (out, status) = if probe { (files.archive_stats.clone(), 0) } else { (files.archive_out.clone(), files.archive_status) };
+        let end = if files.archive_cut && !probe { String::new() } else { format!("\n{marker}{status}\n") };
+        return Some((format!("{out}{end}"), String::new(), 0));
+    }
     if let Some(inner) = command.strip_prefix("{ ").and_then(|c| c.strip_suffix("; } 2>&1; echo \"__NEXUS_RC__$?\"")) {
         let mut files = files.lock().unwrap();
         let (out, status) = change(&mut files, inner);

@@ -355,6 +355,8 @@ mod ops;
 mod io;
 #[path = "remote_text.rs"]
 mod text;
+#[path = "remote_archive.rs"]
+mod archive;
 pub use io::{Child, Flow, IDLE, Seen};
 pub(crate) use io::pump;
 

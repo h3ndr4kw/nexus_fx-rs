@@ -15,11 +15,11 @@ use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 /// Where an operation was asked for. The pane may have moved on by the
 /// time it ends.
 #[derive(Clone)]
-struct Place {
-    tab: u64,
-    side: Side,
-    target: NodeTarget,
-    dir: String,
+pub(super) struct Place {
+    pub(super) tab: u64,
+    pub(super) side: Side,
+    pub(super) target: NodeTarget,
+    pub(super) dir: String,
 }
 
 /// The name of what is at `path`: the name a row shows may carry more (a
@@ -49,7 +49,7 @@ impl ExplorerPage {
         state.cursor_entry().filter(|e| !e.is_parent()).cloned().into_iter().collect()
     }
 
-    fn place(&self, side: Side) -> Place {
+    pub(super) fn place(&self, side: Side) -> Place {
         let tab = self.tab();
         let pane = tab.pane(side);
         Place { tab: tab.id, side, target: pane.target.clone(), dir: pane.path.clone() }
@@ -57,7 +57,7 @@ impl ExplorerPage {
 
     /// Whether the pane can take an operation now; if not, it says why.
     /// While it loads, its rows are still those of the folder before.
-    fn may_change(&mut self, side: Side, cx: &mut Context<Self>) -> bool {
+    pub(super) fn may_change(&mut self, side: Side, cx: &mut Context<Self>) -> bool {
         let pane = self.tab().pane(side);
         let refusal = if pane.busy {
             "Another operation is still running in this pane."
@@ -108,7 +108,7 @@ impl ExplorerPage {
         };
         let (place, this) = (self.place(side), cx.entity().downgrade());
         let name = leaf(&entry.path, place.target.is_local()).to_string();
-        let spec = PromptSpec { title: "RENAME", icon: IconName::EditOutlined, label: "Rename to:", value: name };
+        let spec = PromptSpec { title: "RENAME", icon: IconName::EditOutlined, label: "Rename to:".into(), value: name };
         window.defer(cx, move |window, cx| {
             PromptDialog::open(window, cx, spec, validate_new_name, move |name, _, cx| {
                 let _ = this.update(cx, |this, cx| this.rename(place.clone(), entry.path.clone(), name, cx));
@@ -121,9 +121,9 @@ impl ExplorerPage {
             return;
         }
         let spec = if folder {
-            PromptSpec { title: "NEW FOLDER", icon: IconName::CreateNewFolderOutlined, label: "Enter folder name:", value: String::new() }
+            PromptSpec { title: "NEW FOLDER", icon: IconName::CreateNewFolderOutlined, label: "Enter folder name:".into(), value: String::new() }
         } else {
-            PromptSpec { title: "NEW FILE", icon: IconName::InsertDriveFileOutlined, label: "Enter file name:", value: String::new() }
+            PromptSpec { title: "NEW FILE", icon: IconName::InsertDriveFileOutlined, label: "Enter file name:".into(), value: String::new() }
         };
         let (place, this) = (self.place(side), cx.entity().downgrade());
         window.defer(cx, move |window, cx| {
@@ -151,7 +151,7 @@ impl ExplorerPage {
         let spec = PromptSpec {
             title: "MERGE FILES",
             icon: IconName::EditOutlined,
-            label: "Enter new filename for merged output:",
+            label: "Enter new filename for merged output:".into(),
             value: merged_name(&first, millis),
         };
         let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
@@ -325,7 +325,7 @@ impl ExplorerPage {
 
     /// Lists again every pane, in any tab, that shows the folder of
     /// `place`. The pane of `place` puts its cursor on `focus`.
-    fn reload_showing(&mut self, place: &Place, focus: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn reload_showing(&mut self, place: &Place, focus: Option<String>, cx: &mut Context<Self>) {
         let local = place.target.is_local();
         let showing: Vec<(u64, Side)> = self
             .tabs

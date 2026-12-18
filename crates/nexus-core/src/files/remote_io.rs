@@ -113,7 +113,7 @@ fn shell_error_in(head: &[u8]) -> Option<String> {
 
 impl RemoteLink {
     /// `command` as this node's login shell takes it.
-    async fn for_shell(&self, command: &str) -> Result<String, FilesError> {
+    pub(super) async fn for_shell(&self, command: &str) -> Result<String, FilesError> {
         if !self.is_tmsh() {
             return Ok(command.to_string());
         }

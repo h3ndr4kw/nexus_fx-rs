@@ -745,6 +745,48 @@ impl ExplorerPage {
             .into_any_element()
     }
 
+    /// The status bar line of a running compress or extract
+    /// (`_buildArchiveProgress`): a bar, the verb and the numbers, and the
+    /// entry being handled. The bar has no motion: while the total is not
+    /// known it is a short block at the start.
+    fn archive_row(&self, run: &crate::explorer::archive::ArchiveRun, p: &'static AppPalette) -> gpui::AnyElement {
+        const BAR: f32 = 120.0;
+        let fraction = run.progress.as_ref().and_then(|progress| progress.fraction());
+        let filled = fraction.map_or(BAR * 0.3, |f| BAR * f as f32);
+        let text = crate::explorer::archive::progress_text(run.verb, &run.name, run.progress.as_ref());
+        let current = run.progress.as_ref().map(|progress| progress.current.clone()).unwrap_or_default();
+        div()
+            .debug_selector(|| "fe-archive".to_string())
+            .mx(px(8.0))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w(px(BAR))
+                    .h(px(4.0))
+                    .flex_shrink_0()
+                    .rounded(px(2.0))
+                    .overflow_hidden()
+                    .bg(p.border_subtle().hsla())
+                    .child(div().debug_selector(|| "fe-archive-bar".to_string()).h_full().w(px(filled)).bg(p.primary.hsla())),
+            )
+            .child(
+                mono(11.0)
+                    .debug_selector(|| "fe-archive-text".to_string())
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.primary_text().hsla())
+                    .child(text),
+            )
+            .when(!current.is_empty(), |row| row.child(mono(11.0).flex_1().min_w_0().truncate().text_color(p.muted().hsla()).child(current)))
+            .into_any_element()
+    }
+
     fn status_bar(&self, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
         let tab = self.tab();
         let (text, ink, failed): (SharedString, Rgba8, bool) = match &self.status {
@@ -787,16 +829,18 @@ impl ExplorerPage {
             .border_color(p.border_subtle().hsla())
             .bg(p.surface_secondary().hsla())
             .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(if failed { p.error } else { p.success }.hsla()))
-            .child(
-                mono(11.0)
+            .child(match &self.archive {
+                Some(run) => self.archive_row(run, p),
+                None => mono(11.0)
                     .debug_selector(|| "fe-status-text".to_string())
                     .mx(px(8.0))
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_color(ink.hsla())
-                    .child(text),
-            )
+                    .child(text)
+                    .into_any_element(),
+            })
             .child(
                 button(
                     "fe-toggle-dual",

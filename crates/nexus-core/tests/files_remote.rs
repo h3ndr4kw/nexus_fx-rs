@@ -1167,3 +1167,186 @@ mod transfers {
         }
     }
 }
+
+mod archives {
+    use super::*;
+    use nexus_core::files::NodeTarget;
+    use nexus_core::files::archive::{ArchiveFormat, ArchiveKind, Progress};
+    use nexus_core::paths::AppPaths;
+    use nexus_core::workspace::{Workspace, WorkspaceConfig};
+
+    struct Lab {
+        server: TestServer,
+        ws: Workspace,
+        node: NodeTarget,
+        _tmp: tempfile::TempDir,
+    }
+
+    async fn lab(exec: Exec, files: FakeFiles) -> Lab {
+        let files = Arc::new(Mutex::new(files));
+        let server = TestServer::start(ServerOptions { exec, sftp: false, files, ..ServerOptions::password("pw") }).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompter = Arc::new(Scripted { decision: HostKeyDecision::TrustOnce, prompts: Mutex::new(Vec::new()) });
+        let ws = Workspace::start(WorkspaceConfig {
+            paths: AppPaths::with_roots(tmp.path(), &tmp.path().join("Documents")),
+            prompter,
+            runtime: Some(tokio::runtime::Handle::current()),
+        });
+        let node = ws.custom_node("127.0.0.1", Some(server.port), "admin", "pw");
+        Lab { server, ws, node, _tmp: tmp }
+    }
+
+    fn files() -> FakeFiles {
+        FakeFiles::default().with("/", vec![FakeFile::dir("w", 1)]).with("/w", vec![FakeFile::file("a.txt", 1, 1)])
+    }
+
+    type Seen = Arc<Mutex<Vec<Progress>>>;
+
+    fn collect() -> (Seen, impl FnMut(Progress) + Send + 'static) {
+        let seen: Seen = Arc::default();
+        let sink = seen.clone();
+        (seen, move |p| sink.lock().unwrap().push(p))
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn roads() -> [Exec; 2] {
+        [Exec::Bash, Exec::Tmsh { bash: true }]
+    }
+
+    /// The commands of the jobs, as the node got them (through tmsh they
+    /// are what the bash behind it got).
+    fn archive_commands(lab: &Lab) -> Vec<String> {
+        lab.server.commands().into_iter().filter(|c| c.contains("nexus-part") || c.contains("mkdir -- ")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_compress_reads_the_checkpoints_and_ends_with_everything_done() {
+        for exec in roads() {
+            let mut fake = files();
+            fake.archive_stats = "entries 4\nbytes 204800\ncheckpoint\n".into();
+            fake.archive_out = "a\nd/\nd/b\n__NEXUS_CP__\n__NEXUS_CP__\n".into();
+            let lab = lab(exec, fake).await;
+            let (seen, on) = collect();
+            lab.ws.compress(&lab.node, "/w", &names(&["a b", "it's"]), "o.tar.gz", ArchiveFormat::TarGz, on).await.unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!((seen[0].entries_total, seen[0].bytes_total), (Some(4), Some(204800)));
+            assert!(seen.iter().any(|p| p.current == "d/b" && p.entries_done == 3));
+            // Two checkpoints of 10 records each are 204800 bytes: held at 99%.
+            assert!(seen.iter().any(|p| p.bytes_done == 202752));
+            let end = seen.last().unwrap();
+            assert_eq!((end.entries_done, end.bytes_done, end.fraction()), (4, 204800, Some(1.0)));
+            // Through tmsh the command is in base64: the plain shell's is read.
+            if exec == Exec::Bash {
+                let commands = archive_commands(&lab);
+                assert_eq!(commands.len(), 1, "{commands:?}");
+                let command = &commands[0];
+                assert!(command.contains("tar -czv --checkpoint=10 --checkpoint-action=echo=__NEXUS_CP__ -f '"), "{command}");
+                assert!(command.contains("'a b' 'it'\\''s'"), "{command}");
+                assert!(command.contains("mv -- '") && command.contains("' 'o.tar.gz'"), "{command}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compress_without_checkpoints_counts_entries() {
+        let mut fake = files();
+        fake.archive_stats = "entries 2\nbytes 500\n".into();
+        fake.archive_out = "x\ny\n".into();
+        let lab = lab(Exec::Bash, fake).await;
+        let (seen, on) = collect();
+        lab.ws.compress(&lab.node, "/w", &names(&["x", "y"]), "o.zip", ArchiveFormat::Zip, on).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen[0].entries_total, seen[0].bytes_total), (Some(2), None));
+        assert_eq!(seen[1].fraction(), Some(0.5));
+        assert!(archive_commands(&lab)[0].contains("zip -r '"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_fails_says_so_and_a_missing_tool_is_named() {
+        let mut fake = files();
+        fake.archive_out = "tar: /w/a: Cannot open: Permission denied\n".into();
+        fake.archive_status = 2;
+        let lab1 = lab(Exec::Bash, fake).await;
+        let (_, on) = collect();
+        let error = lab1.ws.compress(&lab1.node, "/w", &names(&["a"]), "o.tar.gz", ArchiveFormat::TarGz, on).await.unwrap_err().to_string();
+        assert_eq!(error, "tar: /w/a: Cannot open: Permission denied");
+
+        let mut fake = files();
+        fake.archive_out = "sh: 1: zip: not found\n".into();
+        fake.archive_status = 127;
+        let lab2 = lab(Exec::Tmsh { bash: true }, fake).await;
+        let (_, on) = collect();
+        let error = lab2.ws.compress(&lab2.node, "/w", &names(&["a"]), "o.zip", ArchiveFormat::Zip, on).await.unwrap_err().to_string();
+        assert_eq!(error, "'zip' is not installed on this node.");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_never_says_how_it_ended_is_an_error() {
+        let mut fake = files();
+        fake.archive_out = "a\n".into();
+        fake.archive_cut = true;
+        let lab = lab(Exec::Bash, fake).await;
+        let (_, on) = collect();
+        let error = lab.ws.compress(&lab.node, "/w", &names(&["a"]), "o.tar.gz", ArchiveFormat::TarGz, on).await.unwrap_err().to_string();
+        assert_eq!(error, "The command did not finish: a");
+        assert_eq!(lab.ws.archive_jobs(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_extract_makes_the_folder_and_reports_the_entries() {
+        let mut fake = files();
+        fake.archive_out = "x/\nx/f.txt\n".into();
+        let lab = lab(Exec::Bash, fake).await;
+        let (seen, on) = collect();
+        lab.ws.extract(&lab.node, "/w/a b.tar.gz", "/w", "out dir", ArchiveKind::TarGz, on).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().map(|p| p.current.as_str()).collect::<Vec<_>>(), ["", "x", "x/f.txt", ""]);
+        assert_eq!(seen.last().unwrap().entries_done, 2);
+        let command = archive_commands(&lab).remove(0);
+        let (body, marker) = command.rsplit_once(" ) 2>&1; rc=$?; echo; echo \"__NEXUS_RC_").expect("a marker of its own");
+        assert_eq!(body, "( mkdir -- '/w/out dir' || exit 1; tar -xzvf '/w/a b.tar.gz' -C '/w/out dir' || { rc=$?; rm -rf -- '/w/out dir'; exit $rc; }");
+        assert!(marker.ends_with("__$rc\"") && marker.len() == 16 + "__$rc\"".len(), "{marker}");
+    }
+
+    #[tokio::test]
+    async fn a_file_called_like_the_marker_does_not_say_the_command_ended() {
+        let mut fake = files();
+        // The output has what looks like the end, and the command is cut off after it.
+        fake.archive_out = "__NEXUS_RC__0\nx__NEXUS_RC__0\n__NEXUS_RC_0000000000000000__0\n".into();
+        fake.archive_cut = true;
+        let lab = lab(Exec::Bash, fake).await;
+        let (_, on) = collect();
+        let error = lab.ws.compress(&lab.node, "/w", &names(&["a"]), "o.tar.gz", ArchiveFormat::TarGz, on).await.unwrap_err().to_string();
+        assert!(error.starts_with("The command did not finish: "), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_extract_through_tmsh_works_too() {
+        let mut fake = files();
+        fake.archive_out = "f\n".into();
+        let lab = lab(Exec::Tmsh { bash: true }, fake).await;
+        let (_, on) = collect();
+        lab.ws.extract(&lab.node, "/w/a.zip", "/w", "out", ArchiveKind::Zip, on).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_extract_that_fails_says_why_and_a_name_that_is_not_one_is_refused_at_once() {
+        let mut fake = files();
+        fake.archive_out = "mkdir: cannot create directory '/w/out': File exists\n".into();
+        fake.archive_status = 1;
+        let lab = lab(Exec::Bash, fake).await;
+        let (_, on) = collect();
+        let error = lab.ws.extract(&lab.node, "/w/a.zip", "/w", "out", ArchiveKind::Zip, on).await.unwrap_err().to_string();
+        assert_eq!(error, "mkdir: cannot create directory '/w/out': File exists");
+        let before = lab.server.commands().len();
+        let (_, on) = collect();
+        assert!(lab.ws.extract(&lab.node, "/w/a.zip", "/w", "a/b", ArchiveKind::Zip, on).await.is_err());
+        let (_, on) = collect();
+        assert!(lab.ws.compress(&lab.node, "/w", &names(&["a"]), "", ArchiveFormat::Zip, on).await.is_err());
+        assert_eq!(lab.server.commands().len(), before);
+        assert_eq!(lab.ws.archive_jobs(), 0);
+    }
+}

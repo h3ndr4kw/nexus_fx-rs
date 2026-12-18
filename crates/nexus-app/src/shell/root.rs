@@ -205,7 +205,7 @@ impl Root {
         // Alt+F4 and the system menu ask like the close button does.
         window.on_window_should_close(cx, |window, cx| {
             let Some(Some(root)) = window.root::<Root>() else { return true };
-            if !root.read(cx).workspace.has_active_transfers() {
+            if !root.read(cx).workspace.has_active_transfers() && !root.read(cx).archive_running(cx) {
                 return true;
             }
             window.defer(cx, move |window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
@@ -552,11 +552,20 @@ impl Root {
         }
     }
 
+    /// Whether a compress or extract is under way, in the workspace or on
+    /// the File Explorer's page.
+    pub(crate) fn archive_running(&self, cx: &gpui::App) -> bool {
+        self.workspace.archive_jobs() > 0 || self.file_explorer_page.read(cx).archive_running()
+    }
+
     /// Ctrl+Q (`_confirmAndExit`): exit after a confirmation.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Exit {}?", self.title);
         let active = self.workspace.transfers().iter().filter(|job| job.is_active()).count();
-        let note = if active > 0 { format!(" {active} file transfer(s) still running will be cancelled.") } else { String::new() };
+        let mut note = if active > 0 { format!(" {active} file transfer(s) still running will be cancelled.") } else { String::new() };
+        if self.archive_running(cx) {
+            note.push_str(" A compress or extract still running will be stopped.");
+        }
         let body = format!(
             "Are you sure you want to exit {}? Any running terminal sessions will be terminated.{note}",
             self.title
@@ -583,17 +592,24 @@ impl Root {
     /// once, unless file transfers are running; then it asks first.
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.workspace.transfers().iter().filter(|job| job.is_active()).count();
-        if active == 0 {
+        let archive = self.archive_running(cx);
+        if active == 0 && !archive {
             window.remove_window();
             return;
         }
-        let spec = ConfirmSpec::new(
-            "File transfers still running",
-            format!(
-                "{active} file transfer(s) are still running. Quitting cancels them and may leave incomplete files at the destination."
-            ),
-        )
-        .confirm_label("Cancel transfers & quit")
+        let spec = if active == 0 {
+            ConfirmSpec::new("Archive still running", "A compress or extract is still running. Quitting stops it and may leave a partial file.")
+                .confirm_label("Quit anyway")
+        } else {
+            let also = if archive { " A compress or extract is also still running." } else { "" };
+            ConfirmSpec::new(
+                "File transfers still running",
+                format!(
+                    "{active} file transfer(s) are still running. Quitting cancels them and may leave incomplete files at the destination.{also}"
+                ),
+            )
+            .confirm_label("Cancel transfers & quit")
+        }
         .cancel_label("Keep running")
         .danger();
         let workspace = self.workspace.clone();

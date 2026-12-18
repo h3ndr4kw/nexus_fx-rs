@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::archive::ArchiveFormat;
 use nexus_core::files::{Density, ExplorerFont, IconTheme, StatusBarStyle, validate_typed_path};
 
 use crate::assets::IconName;
@@ -114,7 +115,7 @@ type OnCustomSsh = Rc<dyn Fn(String, u16, String, String, &mut Window, &mut App)
 pub struct PromptSpec {
     pub title: &'static str,
     pub icon: IconName,
-    pub label: &'static str,
+    pub label: SharedString,
     pub value: String,
 }
 
@@ -122,7 +123,7 @@ pub struct PromptDialog {
     input: Entity<InputState>,
     title: &'static str,
     icon: IconName,
-    label: &'static str,
+    label: SharedString,
     validate: Validator,
     error: Option<&'static str>,
     on_ok: OnText,
@@ -132,7 +133,7 @@ pub struct PromptDialog {
 impl PromptDialog {
     /// `CHANGE DIRECTORY`: a path typed instead of clicked.
     pub fn open_path(window: &mut Window, cx: &mut App, path: String, local: bool, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
-        let spec = PromptSpec { title: "CHANGE DIRECTORY", icon: IconName::EditOutlined, label: "Enter absolute path:", value: path };
+        let spec = PromptSpec { title: "CHANGE DIRECTORY", icon: IconName::EditOutlined, label: "Enter absolute path:".into(), value: path };
         let validate = move |value: &str| {
             let value = value.trim();
             if value.is_empty() {
@@ -196,6 +197,11 @@ impl PromptDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn value_for_test(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn type_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
         self.input.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -212,7 +218,7 @@ impl Render for PromptDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
         let mut rows = vec![
-            div().text_size(px(12.0)).text_color(p.text.hsla()).child(self.label).into_any_element(),
+            div().text_size(px(12.0)).text_color(p.text.hsla()).child(self.label.clone()).into_any_element(),
             gap(8.0),
             text_field(&self.input).dialog_style().error(self.error.is_some()).padding(12.0, 10.0).text_size(13.0).into_any_element(),
         ];
@@ -660,6 +666,26 @@ impl Render for AppearanceDialog {
                 |prefs| prefs.status = StatusBarStyle::Minimal,
             ),
         ];
+        let archive = vec![
+            self.tile(
+                "fe-archive-targz",
+                "tar.gz",
+                "Built into every Linux server".into(),
+                prefs.archive == ArchiveFormat::TarGz,
+                p,
+                cx,
+                |prefs| prefs.archive = ArchiveFormat::TarGz,
+            ),
+            self.tile(
+                "fe-archive-zip",
+                "zip",
+                "Opens on any Windows; needs zip on servers".into(),
+                prefs.archive == ArchiveFormat::Zip,
+                p,
+                cx,
+                |prefs| prefs.archive = ArchiveFormat::Zip,
+            ),
+        ];
         let body = div().pt(px(14.0)).px(px(20.0)).pb(px(16.0)).flex().flex_col().children(vec![
             section("DENSITY & SIZE", IconName::FormatSizeRounded, p),
             gap(8.0),
@@ -676,6 +702,10 @@ impl Render for AppearanceDialog {
             section("STATUS BAR", IconName::InfoOutline, p),
             gap(8.0),
             tiles(status),
+            gap(16.0),
+            section("COMPRESS FORMAT", IconName::ArchiveOutlined, p),
+            gap(8.0),
+            tiles(archive),
             gap(16.0),
             section("LIVE PREVIEW", IconName::RemoveRedEyeOutlined, p),
             gap(8.0),
@@ -733,7 +763,7 @@ pub const HELP_LEFT: [(&str, &str); 13] = [
     ("Ctrl+j", "Merge Selected"),
     ("=", "Compare Selected"),
 ];
-pub const HELP_RIGHT: [(&str, &str); 10] = [
+pub const HELP_RIGHT: [(&str, &str); 12] = [
     ("Ctrl+d", "Dual Pane"),
     ("Ctrl+Shift+S", "Appearance/Font"),
     ("Ctrl +/-", "Zoom In / Out"),
@@ -743,6 +773,8 @@ pub const HELP_RIGHT: [(&str, &str); 10] = [
     ("Ctrl+v", "Paste from Clipboard"),
     ("n/N", "New File/Dir"),
     ("o/v", "Edit File"),
+    ("z", "Compress Selected"),
+    ("x", "Extract Archive"),
     ("q", "Exit Explorer (Esc only clears selection)"),
 ];
 
@@ -847,9 +879,11 @@ mod tests {
     #[test]
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
-        for later in ["z", "x"] {
-            assert!(!keys.contains(&later), "{later} is not built yet");
-        }
-        assert_eq!(keys.len(), 23);
+        assert!(keys.contains(&"Ctrl+t"));
+        // Dart's rows, with Compress Selected and Extract Archive after Edit File.
+        assert_eq!(keys.len(), 25);
+        let at = |key| HELP_RIGHT.iter().position(|(k, _)| *k == key).unwrap();
+        assert_eq!((HELP_RIGHT[at("z")].1, HELP_RIGHT[at("x")].1), ("Compress Selected", "Extract Archive"));
+        assert_eq!((at("o/v") + 1, at("z") + 1, at("x") + 1), (at("z"), at("x"), at("q")));
     }
 }

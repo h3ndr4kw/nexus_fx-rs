@@ -76,6 +76,9 @@ pub struct ExplorerPage {
     /// The file picked with "Select for Compare"; it stays picked across
     /// folders, panes and nodes until another pick replaces it.
     pub(super) compare_mark: Option<crate::explorer::compare::CompareFile>,
+    /// The compress or extract that is running; only one runs at a time.
+    pub(super) archive: Option<crate::explorer::archive::ArchiveRun>,
+    pub(super) archive_seq: u64,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -125,6 +128,8 @@ impl ExplorerPage {
             launcher: Arc::new(System),
             editors: HashMap::new(),
             compare_mark: None,
+            archive: None,
+            archive_seq: 0,
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -731,9 +736,16 @@ impl ExplorerPage {
     /// The right button on row `index`: the row becomes the cursor row
     /// unless it is marked, and its menu opens.
     pub(super) fn row_menu(&mut self, side: Side, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(items) = self.row_menu_items(side, index, cx) else { return };
+        cx.notify();
+        show_popup_menu(window, cx, at, items);
+    }
+
+    /// What the menu of row `index` offers.
+    pub(super) fn row_menu_items(&mut self, side: Side, index: usize, cx: &mut Context<Self>) -> Option<Vec<MenuItem>> {
         self.activate(side, cx);
         let pane = self.tab_mut().pane_mut(side);
-        let Some(entry) = pane.state.shown().get(index).cloned() else { return };
+        let entry = pane.state.shown().get(index).cloned()?;
         let marked = pane.state.is_selected(&entry);
         if !marked {
             pane.state.focus_index(index);
@@ -785,7 +797,24 @@ impl ExplorerPage {
                 this.tab_mut().pane_mut(side).state.toggle_select(index);
                 cx.notify();
             }));
-            if !targets.is_empty() && targets.iter().all(|e| !e.is_dir) && targets.len() <= 2 {
+            let compare_group = !targets.is_empty() && targets.iter().all(|e| !e.is_dir) && targets.len() <= 2;
+            items.push(MenuItem::Divider);
+            items.push(self.menu_item(cx, format!("Compress...{suffix}"), Some(IconName::ArchiveOutlined), Some("Z"), true, move |this, window, cx| {
+                this.ask_compress(side, window, cx)
+            }));
+            let local = self.tab().pane(side).target.is_local();
+            if let [one] = targets.as_slice()
+                && !one.is_dir
+                && nexus_core::files::archive::archive_kind_of(crate::explorer::ops::leaf(&one.path, local)).is_some()
+            {
+                items.push(self.menu_item(cx, "Extract Here", Some(IconName::ArchiveOutlined), Some("X"), true, move |this, window, cx| {
+                    this.ask_extract(side, window, cx)
+                }));
+            }
+            if !compare_group {
+                items.push(MenuItem::Divider);
+            }
+            if compare_group {
                 let mark = self.compare_mark.clone();
                 let current = (targets.len() == 1).then(|| self.compare_file_of(side, &targets[0]));
                 let with_mark = match (&mark, &current) {
@@ -824,8 +853,7 @@ impl ExplorerPage {
         }
         items.extend(self.new_items(side, cx));
         items.push(self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)));
-        cx.notify();
-        show_popup_menu(window, cx, at, items);
+        Some(items)
     }
 
     /// The right button below the rows.
@@ -1045,6 +1073,15 @@ impl ExplorerPage {
             "c" | "m" if !m.shift && !m.control && !m.alt => {
                 if !e.is_held {
                     self.ask_transfer(side, key == "m", window, cx);
+                }
+            }
+            "z" | "x" if !m.shift && !m.control && !m.alt => {
+                if !e.is_held {
+                    if key == "z" {
+                        self.ask_compress(side, window, cx);
+                    } else {
+                        self.ask_extract(side, window, cx);
+                    }
                 }
             }
             "n" => {

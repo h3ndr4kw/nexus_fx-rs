@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -210,6 +210,23 @@ impl Nodes for LinkSource {
     }
 }
 
+/// A compress or extract under way; counted until it is dropped, whichever
+/// way the job ends (also when the caller stops waiting for it).
+struct ArchiveJob(Arc<Inner>);
+
+impl ArchiveJob {
+    fn begin(inner: &Arc<Inner>) -> ArchiveJob {
+        inner.archive_jobs.fetch_add(1, Ordering::SeqCst);
+        ArchiveJob(inner.clone())
+    }
+}
+
+impl Drop for ArchiveJob {
+    fn drop(&mut self) {
+        self.0.archive_jobs.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct Inner {
     paths: AppPaths,
     settings: Arc<Mutex<SettingsStore>>,
@@ -230,6 +247,8 @@ struct Inner {
     links: Arc<LinkCache>,
     transfers: Arc<Center>,
     transfer_subscribers: TransferSubscribers,
+    /// Compress and extract jobs under way.
+    archive_jobs: AtomicUsize,
 }
 
 impl Inner {
@@ -406,6 +425,49 @@ impl Inner {
             sources.push((path.clone(), seen.size));
         }
         link.join_files(&sources, &remote_child(dir, name)).await
+    }
+
+    /// Archives `names` of `dir` as `archive_name` in `dir`.
+    async fn compress(
+        &self,
+        target: &NodeTarget,
+        dir: &str,
+        names: &[String],
+        archive_name: &str,
+        format: crate::files::archive::ArchiveFormat,
+        mut on_progress: impl FnMut(crate::files::archive::Progress) + Send + 'static,
+    ) -> Result<(), FilesError> {
+        if target.is_local() {
+            let (dir, names, name) = (dir.to_string(), names.to_vec(), archive_name.to_string());
+            return tokio::task::spawn_blocking(move || {
+                crate::files::archive_local::compress_local(&dir, &names, &name, format, &mut on_progress)
+            })
+            .await
+            .unwrap_or_else(|_| Err(FilesError::new("The compress was stopped")));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        link.compress(dir, names, archive_name, format, &mut on_progress).await
+    }
+
+    /// Unpacks `archive_path` into the new folder `dest_dir`.
+    async fn extract(
+        &self,
+        target: &NodeTarget,
+        archive_path: &str,
+        dest_dir: &str,
+        kind: crate::files::archive::ArchiveKind,
+        mut on_progress: impl FnMut(crate::files::archive::Progress) + Send + 'static,
+    ) -> Result<(), FilesError> {
+        if target.is_local() {
+            let (archive, dest) = (archive_path.to_string(), dest_dir.to_string());
+            return tokio::task::spawn_blocking(move || {
+                crate::files::archive_local::extract_local(&archive, &dest, kind, &mut on_progress)
+            })
+            .await
+            .unwrap_or_else(|_| Err(FilesError::new("The extract was stopped")));
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        link.extract(archive_path, dest_dir, kind, &mut on_progress).await
     }
 
     /// A copy of the file `path` of a node in a folder of this computer's
@@ -681,6 +743,7 @@ impl Workspace {
                 links,
                 transfers,
                 transfer_subscribers,
+                archive_jobs: AtomicUsize::new(0),
             }),
         }
     }
@@ -1143,6 +1206,55 @@ impl Workspace {
         let (inner, target, paths, dir) = (self.inner.clone(), target.clone(), paths.to_vec(), dir.to_string());
         let task = self.inner.runtime.spawn(async move { inner.merge_files(&target, &paths, &dir, &name).await });
         task.await.unwrap_or_else(|_| Err(FilesError::new("The merge was stopped")))
+    }
+
+    /// Archives `names` of `dir` as the new archive `archive_name` in `dir`
+    /// (a name that is taken is refused). `on_progress` is called from the
+    /// thread that does the work.
+    pub async fn compress(
+        &self,
+        target: &NodeTarget,
+        dir: &str,
+        names: &[String],
+        archive_name: &str,
+        format: crate::files::archive::ArchiveFormat,
+        on_progress: impl FnMut(crate::files::archive::Progress) + Send + 'static,
+    ) -> Result<(), FilesError> {
+        let name = validate_new_name(archive_name).map_err(FilesError::new)?;
+        let name = if target.is_local() { crate::files::ops::local_name(&name)? } else { name };
+        let _job = ArchiveJob::begin(&self.inner);
+        let (inner, target, dir, names) = (self.inner.clone(), target.clone(), dir.to_string(), names.to_vec());
+        let task = self.inner.runtime.spawn(async move { inner.compress(&target, &dir, &names, &name, format, on_progress).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The compress was stopped")))
+    }
+
+    /// Unpacks `archive_path` into the new folder `folder` of `dest_dir`
+    /// (a name that is taken is refused).
+    pub async fn extract(
+        &self,
+        target: &NodeTarget,
+        archive_path: &str,
+        dest_dir: &str,
+        folder: &str,
+        kind: crate::files::archive::ArchiveKind,
+        on_progress: impl FnMut(crate::files::archive::Progress) + Send + 'static,
+    ) -> Result<(), FilesError> {
+        let folder = validate_new_name(folder).map_err(FilesError::new)?;
+        let folder = if target.is_local() { crate::files::ops::local_name(&folder)? } else { folder };
+        let into = if target.is_local() {
+            std::path::Path::new(dest_dir).join(&folder).to_string_lossy().into_owned()
+        } else {
+            remote_child(dest_dir, &folder)
+        };
+        let _job = ArchiveJob::begin(&self.inner);
+        let (inner, target, archive) = (self.inner.clone(), target.clone(), archive_path.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.extract(&target, &archive, &into, kind, on_progress).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The extract was stopped")))
+    }
+
+    /// How many compress and extract jobs are under way.
+    pub fn archive_jobs(&self) -> usize {
+        self.inner.archive_jobs.load(Ordering::SeqCst)
     }
 
     /// A copy of the file `path` of a node, to open with a program on this
