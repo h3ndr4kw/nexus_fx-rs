@@ -881,6 +881,8 @@ fn ctrl_c_and_ctrl_v_carry_files_through_the_clipboard(cx: &mut TestAppContext) 
 
 /// Presses on `from`, drags to `to` and lets go.
 fn drag_rows(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+    // A press at the place of the last one, soon after it, is a double click, and a double click starts no drag.
+    std::thread::sleep(std::time::Duration::from_millis(600));
     let down = cx.debug_bounds(from).unwrap_or_else(|| panic!("{from} is not drawn")).center();
     let up = cx.debug_bounds(to).unwrap_or_else(|| panic!("{to} is not drawn")).center();
     let held = Some(MouseButton::Left);
