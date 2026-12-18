@@ -334,6 +334,39 @@ impl Inner {
         }
     }
 
+    /// The bytes of the file `path`, at most `COMPARE_LIMIT` of them: the size
+    /// is measured again now, and what is read is counted.
+    async fn read_bytes(&self, target: &NodeTarget, path: &str, name: &str) -> Result<Vec<u8>, FilesError> {
+        if target.is_local() {
+            let (path, name) = (path.to_string(), name.to_string());
+            return tokio::task::spawn_blocking(move || text::local_read_bytes(&path, &name))
+                .await
+                .unwrap_or_else(|_| Err(FilesError::new("The read was stopped")));
+        }
+        async fn read(link: &RemoteLink, path: &str, name: &str) -> Result<Vec<u8>, FilesError> {
+            let seen = link.seen(path).await?;
+            if seen.dir {
+                return Err(FilesError(format!("'{name}' is a folder.")));
+            }
+            if seen.size > text::COMPARE_LIMIT {
+                return Err(text::too_large_to_compare(name, seen.size));
+            }
+            match link.read_limited(path, seen.size, text::COMPARE_LIMIT).await? {
+                Some(bytes) => Ok(bytes),
+                None => Err(text::too_large_to_compare(name, text::COMPARE_LIMIT + 1)),
+            }
+        }
+        let link = self.links.get(target, &self.verifier).await?;
+        match read(&link, path, name).await {
+            Err(_) if link.is_closed() => {
+                drop(link);
+                let link = self.links.get(target, &self.verifier).await?;
+                read(&link, path, name).await
+            }
+            read => read,
+        }
+    }
+
     /// `text` as the whole content of the file `path`. `was` is the fingerprint
     /// of what was read: a file that has changed since is `Changed`; `None`
     /// writes over it.
@@ -1092,6 +1125,13 @@ impl Workspace {
         let (inner, target, path, new) = (self.inner.clone(), target.clone(), path.to_string(), new.to_string());
         let task = self.inner.runtime.spawn(async move { inner.save_file_text(&target, &path, &new, was).await });
         task.await.unwrap_or_else(|_| Err(SaveError::Failed(FilesError::new("The save was stopped"))))
+    }
+
+    /// The bytes of the file `path` of a node, to compare (at most 20 MiB).
+    pub async fn read_bytes(&self, target: &NodeTarget, path: &str, name: &str) -> Result<Vec<u8>, FilesError> {
+        let (inner, target, path, name) = (self.inner.clone(), target.clone(), path.to_string(), name.to_string());
+        let task = self.inner.runtime.spawn(async move { inner.read_bytes(&target, &path, &name).await });
+        task.await.unwrap_or_else(|_| Err(FilesError::new("The read was stopped")))
     }
 
     /// The files `paths` of `dir`, in this order with a line break between,

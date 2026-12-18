@@ -3,6 +3,7 @@
 //! are an earlier port that the app does not use.
 
 pub mod entry;
+pub mod diff;
 pub mod external;
 pub(crate) mod links;
 pub mod local;

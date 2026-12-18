@@ -51,6 +51,28 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// The most a compare takes of one file (`_maxCompareBytes`).
+pub const COMPARE_LIMIT: u64 = 20 * 1024 * 1024;
+
+pub fn too_large_to_compare(name: &str, size: u64) -> FilesError {
+    FilesError(format!("'{name}' is too large to compare ({}, limit {}).", format_size(size), format_size(COMPARE_LIMIT)))
+}
+
+/// A file of this computer, at most `COMPARE_LIMIT` bytes of it.
+pub fn local_read_bytes(path: &str, name: &str) -> Result<Vec<u8>, FilesError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| FilesError(format!("{e}")))?;
+    if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+        return Err(FilesError(format!("'{name}' is a folder.")));
+    }
+    let mut bytes = Vec::new();
+    file.take(COMPARE_LIMIT + 1).read_to_end(&mut bytes).map_err(|e| FilesError(format!("{e}")))?;
+    if bytes.len() as u64 > COMPARE_LIMIT {
+        return Err(too_large_to_compare(name, bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
 /// Says no to a file the viewer will not take by its size.
 pub fn check_size(name: &str, size: u64) -> Result<(), FilesError> {
     if size > TEXT_LIMIT {

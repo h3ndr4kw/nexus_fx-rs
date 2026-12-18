@@ -30,7 +30,8 @@ fn wait(cx: &mut VisualTestContext, page: &Entity<ExplorerPage>, what: &str, f: 
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    panic!("timed out waiting for {what}");
+    let now = page.read_with(cx, |p, _| p.status.as_ref().map(|(t, _)| t.to_string()));
+    panic!("timed out waiting for {what} (status {now:?})");
 }
 
 fn loaded(page: &ExplorerPage) -> bool {
@@ -880,6 +881,8 @@ fn ctrl_c_and_ctrl_v_carry_files_through_the_clipboard(cx: &mut TestAppContext) 
 
 /// Presses on `from`, drags to `to` and lets go.
 fn drag_rows(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+    // A press at the place of the last one, soon after it, is a double click, and a double click starts no drag.
+    std::thread::sleep(std::time::Duration::from_millis(600));
     let down = cx.debug_bounds(from).unwrap_or_else(|| panic!("{from} is not drawn")).center();
     let up = cx.debug_bounds(to).unwrap_or_else(|| panic!("{to} is not drawn")).center();
     let held = Some(MouseButton::Left);
@@ -1166,4 +1169,107 @@ fn a_merge_name_that_leaves_the_folder_is_refused_here(cx: &mut TestAppContext) 
     assert_eq!(answer(&root, cx, "C:out.txt"), None);
     until(cx, "the refusal", |cx| page.read_with(cx, |p, _| p.status.as_ref().is_some_and(|(t, _)| t.starts_with("Merge failed")).then_some(())));
     assert!(!home.join("work").join("C:out.txt").exists());
+}
+
+// ---- compare (4B) ----
+
+use crate::explorer::compare_view::CompareDialog;
+
+fn pair(home: &Path) {
+    work(home);
+    let dir = home.join("work");
+    std::fs::write(dir.join("cmp1.txt"), "a\nb\nc\nd\n").unwrap();
+    std::fs::write(dir.join("cmp2.txt"), "a\nB\nc\nd\ne\n").unwrap();
+    std::fs::write(dir.join("cmp3.txt"), "a\nb\nc\nd\n").unwrap();
+    std::fs::write(dir.join("bin1.dat"), [0u8, 1, 2]).unwrap();
+    std::fs::write(dir.join("bin2.dat"), [0u8, 1, 3]).unwrap();
+}
+
+/// Marks the row `name` and the one below it (a move without Shift lets go of the marks).
+fn mark(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str) {
+    goto(page, cx, name);
+    cx.simulate_keystrokes("shift-down");
+}
+
+#[gpui::test]
+fn equals_with_two_marked_files_opens_the_compare_on_the_first_change(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, pair);
+    in_work(&page, &home, cx);
+    mark(&page, cx, "cmp1.txt");
+    cx.simulate_keystrokes("=");
+    let dialog = until(cx, "the compare", |cx| top_modal::<CompareDialog>(&root, cx));
+    until(cx, "the diff", |cx| dialog.read_with(cx, |d, _| d.ready().then_some(())));
+    // Row 2 changed and a fifth line was added: two changes, one of them current.
+    assert_eq!(dialog.read_with(cx, |d, _| (d.hunks(), d.current_hunk(), d.left_name())), (2, Some(0), "cmp1.txt".to_string()));
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.step_for_test(true, cx)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.current_hunk()), Some(1));
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.step_for_test(true, cx)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.current_hunk()), Some(0), "wraps round");
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.step_for_test(false, cx)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.current_hunk()), Some(1), "back from the first goes to the last");
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.swap_for_test(cx)));
+    until(cx, "the diff again", |cx| dialog.read_with(cx, |d, _| d.ready().then_some(())));
+    assert_eq!(dialog.read_with(cx, |d, _| d.left_name()), "cmp2.txt");
+}
+
+#[gpui::test]
+fn equals_on_one_file_picks_it_and_then_compares_with_another(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, pair);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("=");
+    assert_eq!(status(&page, cx), "No file selected to compare.");
+    goto(&page, cx, "cmp1.txt");
+    cx.simulate_keystrokes("=");
+    assert_eq!(status(&page, cx), "Selected 'cmp1.txt' for compare. Press = on another file to compare.");
+    // On the pick itself it is picked again.
+    cx.simulate_keystrokes("=");
+    assert_eq!(status(&page, cx), "Selected 'cmp1.txt' for compare. Press = on another file to compare.");
+    assert!(top_modal::<CompareDialog>(&root, cx).is_none());
+    goto(&page, cx, "cmp3.txt");
+    cx.simulate_keystrokes("=");
+    let dialog = until(cx, "the compare", |cx| top_modal::<CompareDialog>(&root, cx));
+    until(cx, "the diff", |cx| dialog.read_with(cx, |d, _| d.ready().then_some(())));
+    assert_eq!(dialog.read_with(cx, |d, _| (d.identical(), d.hunks())), (Some(true), 0));
+    // Whitespace does not matter by default; the toggle recomputes.
+    assert!(dialog.read_with(cx, |d, _| d.ignoring()));
+    cx.update(|_, cx| dialog.update(cx, |d, cx| d.toggle_for_test(cx)));
+    until(cx, "the diff again", |cx| dialog.read_with(cx, |d, _| d.ready().then_some(())));
+    assert!(!dialog.read_with(cx, |d, _| d.ignoring()));
+}
+
+#[gpui::test]
+fn compare_refuses_what_it_cannot_take(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, pair);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("shift-down shift-down shift-down =");
+    assert_eq!(status(&page, cx), "Compare works on files, not folders.");
+    cx.simulate_keystrokes("escape");
+    goto(&page, cx, "bin1.dat");
+    cx.simulate_keystrokes("shift-down shift-down =");
+    assert_eq!(status(&page, cx), "Select exactly two files to compare.");
+    assert!(top_modal::<CompareDialog>(&root, cx).is_none());
+}
+
+#[gpui::test]
+fn binary_files_get_a_notice_not_a_compare(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, pair);
+    in_work(&page, &home, cx);
+    goto(&page, cx, "bin1.dat");
+    cx.simulate_keystrokes("shift-down =");
+    until(cx, "the notice", |cx| top_modal::<NoticeDialog>(&root, cx));
+    assert_eq!(status(&page, cx), "Binary files differ.");
+    assert!(top_modal::<CompareDialog>(&root, cx).is_none());
+}
+
+#[gpui::test]
+fn a_file_over_twenty_megabytes_is_refused(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, |home| {
+        pair(home);
+        std::fs::write(home.join("work").join("cmp4.txt"), vec![b'x'; 20 * 1024 * 1024 + 1]).unwrap();
+    });
+    in_work(&page, &home, cx);
+    mark(&page, cx, "cmp3.txt");
+    cx.simulate_keystrokes("=");
+    assert_eq!(status(&page, cx), "'cmp4.txt' is too large to compare (20.0 MB, limit 20.0 MB).");
+    assert!(top_modal::<CompareDialog>(&root, cx).is_none());
 }

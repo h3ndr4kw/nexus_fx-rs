@@ -285,3 +285,92 @@ teks: diukur di langkah 2.
 - `o` and `v` on a folder or `..` do what `Enter` does.
 - The viewer is a plain text area (no syntax colours, no line numbers); a file with CR LF line
   breaks only is edited with LF and written back with CR LF.
+
+## 12. Part 4B: Compare (`=`)
+
+Built from `file_explorer_view.dart` (`_initiateCompare`, `_openCompare`, the menu), `text_diff.dart`
+(397 lines) and `file_explorer_compare_dialog.dart` (647 lines), commit `eec7d17`.
+
+### 12.1 What the user does
+
+- `=` (no Ctrl; `Ctrl+=` stays the zoom): two files marked compare with each other, the one marked
+  first on the left. One file with no pick becomes the pick: "Selected '<name>' for compare. Press =
+  on another file to compare." (success). One file with a pick on another file compares with the
+  pick (pick on the left). Pressing `=` on the pick itself picks it again. The pick survives other
+  folders, panes and nodes until replaced.
+- Refusals (status, as Dart): "Compare works on files, not folders.", "No file selected to compare.",
+  "Select exactly two files to compare.", "Select a single file to compare."
+- Menu (files only, at most two): `Compare Selected` (two, `=`), `Compare with '<pick>'` (one, a
+  pick on another file, `=`), `Select for Compare` (one; shows `=` when there is nothing to compare
+  with). A divider before and after, between Extract and Delete (Extract and Compress come in 4C).
+- Help rows: `=` "Compare Selected".
+- A file over 20 MiB is refused: "'<name>' is too large to compare (<size>, limit 20.0 MB)."
+  Status while reading: "Comparing '<a>' with '<b>'...". A read error: "Compare failed: <error>".
+- A NUL in the first 8000 bytes of either file is binary: status "Binary files are identical." /
+  "Binary files differ." and the notice `BINARY FILES` (the same text and three detail lines as
+  Dart: the two locations with sizes). No compare view.
+
+### 12.2 The engine (`nexus-core/src/files/diff.rs`, no UI)
+
+A faithful port of `computeTextDiff`: lines split on CR LF, CR or LF (a BOM is dropped, a last empty
+line is dropped), tabs expanded to 4 columns, lines compared after `trim()` when "ignore
+whitespace" is on (the default), linear-space Myers by bisection with a 5 s limit (then a coarse
+result with `timed_out`), a change block of deletes and inserts paired row by row (`modified`),
+the rest `removed` / `added`, a character diff inside each pair (50 ms limit, whole-line mark above
+2000 characters, equal islands of two characters or fewer between two changes folded in), hunks,
+counts, `text_equal`, and the line ending of each side (`CRLF`, `LF`, `CR`). Tests are the Dart
+cases plus: empty sides, a side with only a final newline, a 10 000-line file with one change, an
+expired limit, tabs, a BOM.
+
+### 12.3 The dialog
+
+- Size: the window less 32 px each way, at least 600 by 400. Title `<left> ↔ <right>` (not changed to
+  title case), icon compare arrows.
+- Toolbar: the summary ("Comparing…", "Compare failed: …", "No differences", "No differences
+  (ignoring whitespace and line endings)", "No differences (line endings or final newline
+  differ)", or "N change(s)  ·  k of N    +added  −removed", plus "(diff took too long; showing
+  a coarse result)"), the `Ignore whitespace` toggle, `Swap Sides`, `Previous Change (Shift+F7)`,
+  `Next Change (F7)`. `Alt+Down` / `Alt+Up` also step. It opens on the first change.
+- Locations row: `<node>: <path>` of each side and its line ending.
+- Body: two columns with line numbers (a `−` or `+` mark on changed rows), 19 px rows, 12 px
+  monospace, Dart's colours (removed red, added green, stronger on the changed characters, filler
+  stripes where a side has no line), lines clipped at 5000 characters with "… N more characters",
+  and the overview strip (14 px) with the changes and the shown window; a click or drag on it jumps.
+- `Esc` closes. The diff is computed off the UI thread; an answer of a computation that was
+  replaced (by Swap or the toggle) is dropped.
+
+### 12.4 Differences from Dart
+
+1. Reading is bounded twice: by the size of the entry and by the bytes read (20 MiB), so a file that
+   grew after the listing is still refused.
+2. Both sides scroll vertically together (one list); horizontal scrolling is shared by the two
+   sides (Dart scrolls each side on its own).
+3. The diff is always computed off the UI thread (Dart does so above 200 KB).
+4. If the pane's marks do not keep the order they were made in, the left file is the upper row;
+   `Swap Sides` turns them round either way.
+5. Bytes that are not UTF-8 are shown as U+FFFD, as Dart does (a compare never writes anything).
+
+### 12.5 Not testable by me
+
+The look against the running Dart app, and a compare of files on a real F5 (read through
+`run util bash`).
+
+### 12.6 Order
+
+Core engine and tests; reading bytes of a node; the compare flow (marks, statuses, binary notice,
+menu, help row); the dialog; tests with files in a temp home; README and visual ledger; independent
+review; fixes; tests, clippy, release build, smoke, screenshots; report with merge / PR / keep.
+
+### 12.7 Settled while building 4B
+
+- A node file is counted on the bytes read (a device or a file that grew is refused), not only on
+  the size `seen` gave.
+- A file with more than 1 000 000 lines is refused ("'<name>' has too many lines to compare
+  (limit 1000000)."): every row of the view is a value in memory.
+- Files that are equal as text but differ in bytes outside UTF-8 say so: "No differences in the
+  text (the bytes differ outside UTF-8)".
+- The character diffs of all paired lines share one budget (twice the line limit); past it the
+  rest of the pairs are marked whole and the "took too long" note shows.
+- The strip at the right is drawn as one mark per run of pixels.
+- Not done: a diff that is replaced (Swap, toggle) or whose dialog was closed is not stopped; its
+  answer is dropped.

@@ -55,6 +55,7 @@ icons! {
     OpenInNew => "open_in_new.svg",
     EditNote => "edit_note.svg",
     Save => "save.svg",
+    CompareArrows => "compare_arrows.svg",
     ArrowDropDown => "arrow_drop_down.svg",
     ArrowUpward => "arrow_upward.svg",
     Bolt => "bolt.svg",
