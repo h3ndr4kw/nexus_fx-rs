@@ -475,3 +475,18 @@ smoke; report with merge / PR / keep.
    only close the channel and the tool may run on a while.
 
 Approved by the owner 2026-12-18: all four.
+
+### 13.7 Settled while building 4C
+
+- The help rows are Dart's words: `z` "Compress Selected" and `x` "Extract Archive" (13.1 said "Compress" and
+  "Extract"), after `o/v`.
+- The quit question is asked for the window (close button, Alt+F4, and Ctrl+Q's sentence), not for a tab: a job
+  belongs to the page, as a transfer does, and closing a tab leaves it running (13.3, 5 and 6).
+- The format is part of `Prefs` (`archive`) and is written with the other `file_explorer_*` values; the dialog
+  reads the stored value each time `z` is pressed.
+- The node commands run in a subshell (`( ... ) 2>&1; echo "__NEXUS_RC__$?"`), not in braces: Dart's `exit` in
+  them would end the shell before the status was said. They are run for real by `sh` and `tar` in
+  `tests/archive_shell.rs` (skipped when the machine has none); the fake node only says what it is told.
+- On this computer a name inside an archive is refused if it is empty, absolute, goes up with `..`, has `\`,
+  a control character, `: * ? " < > |`, ends with a dot or a space, or is a device name (`CON`, `NUL`, `COM1`, ...);
+  a link must lead to a place inside the folder, and a zip link is refused.
