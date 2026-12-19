@@ -104,6 +104,8 @@ Not there yet, though the Dart app's screen has them:
 
 - **Runbooks, in part:** the sidebar reads, edits and runs notebooks (see Runbooks below); the Command Pane (and so
   running a cell on several nodes at once) is not built.
+- **Session fullscreen:** `Ctrl+Shift+Enter`, or `Fullscreen` in the menu of a terminal or of its tab, fills the
+  screen with that session; the same keys, the bar at the top edge, `F11` or another page leave it.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.

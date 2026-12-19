@@ -245,6 +245,8 @@ pub fn log_failed_text(label: &str, error: &str, disk_full: bool) -> String {
 /// What a terminal asks its page to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalEvent {
+    /// The menu's Fullscreen or Exit Fullscreen.
+    ToggleFullscreen,
     /// `widget.onClose`: Close Tab on the banner or on the session-end overlay.
     CloseTab,
     /// The session's log started, moved or stopped: what shows it (the
@@ -321,6 +323,9 @@ fn terminal_font(settings: &FontSettings, window: &Window) -> Font {
 
 pub struct TerminalView {
     workspace: Workspace,
+    /// Whether this one fills the screen; `None` on a page without session
+    /// fullscreen, where the menu has no entry for it.
+    fullscreen: Option<bool>,
     id: SessionId,
     terminal: TerminalHandle,
     focus: FocusHandle,
@@ -397,6 +402,7 @@ impl TerminalView {
 
         TerminalView {
             workspace,
+            fullscreen: None,
             id,
             terminal,
             focus: cx.focus_handle(),
@@ -807,8 +813,11 @@ impl TerminalView {
         }
     }
 
-    /// `_showContextMenu` without Find (no find bar yet) and Fullscreen
-    /// (not on the Nexus page's terminal yet).
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.fullscreen = Some(on);
+    }
+
+    /// `_showContextMenu` without Find (no find bar yet).
     fn context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let has_selection = self.has_selection();
@@ -874,6 +883,10 @@ impl TerminalView {
                 _ => (IconName::DriveFileMoveOutlined, Self::change_log_file as Handler),
             };
             items.push(action(label, icon, None, run(handler)));
+        }
+        if let Some(full) = self.fullscreen {
+            let (label, icon) = if full { ("Exit Fullscreen", IconName::FullscreenExit) } else { ("Fullscreen", IconName::Fullscreen) };
+            items.push(action(label, icon, Some("Ctrl+Shift+Enter"), run(|_, _, cx| cx.emit(TerminalEvent::ToggleFullscreen))));
         }
         items.extend([
             MenuItem::Divider,

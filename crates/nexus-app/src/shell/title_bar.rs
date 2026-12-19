@@ -39,6 +39,8 @@ pub fn fullscreen_button(fullscreen: bool) -> (IconName, &'static str) {
     }
 }
 
+const RUNBOOK_TOOLTIP: &str = "Toggle Runbook Sidebar (Ctrl+Shift+B)";
+
 pub fn sidebar_toggle_tooltip(visible: bool) -> &'static str {
     if visible { "Hide Sidebar (Ctrl+B)" } else { "Show Sidebar (Ctrl+B)" }
 }
@@ -82,6 +84,8 @@ pub struct TitleBarState {
     pub sidebar_visible: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// The runbook sidebar is shown; `None` off the Nexus page (no button).
+    pub runbook: Option<bool>,
 }
 
 /// The common hover button: transparent, `ink` at 0.1 on hover, radius 4;
@@ -212,6 +216,12 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
             hover_button("title-sidebar", p, 32.0, sidebar_icon, 16.0, text, sidebar_toggle_tooltip(state.sidebar_visible))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
         )
+        .children(state.runbook.map(|visible| {
+            let icon = if visible { IconName::SidebarRightOn } else { IconName::SidebarRightOff };
+            div().ml(px(4.0)).child(hover_button("title-runbook", p, 32.0, icon, 16.0, text, RUNBOOK_TOOLTIP).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| this.toggle_runbook(window, cx),
+            )))
+        }))
         .child(div().w(px(8.0)))
         .child(
             div()

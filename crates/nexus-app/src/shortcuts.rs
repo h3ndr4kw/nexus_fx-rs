@@ -33,6 +33,8 @@ pub enum GlobalAction {
     GrowSidebar,
     /// F11.
     ToggleFullscreen,
+    /// Nexus page: Ctrl+Shift+Enter fills the screen with the active session.
+    ToggleSessionFullscreen,
     /// Ctrl+Q.
     Quit,
     /// Up or K while the sidebar has focus.
@@ -137,6 +139,9 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
             "right" | "]" => return Some(GlobalAction::GrowSidebar),
             _ => {}
         }
+    }
+    if ctx.page == Page::Nexus && key == "enter" && ctrl && shift && !alt {
+        return Some(GlobalAction::ToggleSessionFullscreen);
     }
     if ctx.page == Page::Nexus
         && let Some(action) = route_nexus(key, ctrl, shift, alt, ctx.runbook_focused)
@@ -427,7 +432,6 @@ mod tests {
         for (key, mods) in [
             ("n", CTRL_SHIFT),
             ("space", CTRL_SHIFT),
-            ("enter", CTRL_SHIFT),
         ] {
             assert_eq!(route(key, mods), None, "{key}");
             assert_eq!(sidebar_none(key, mods), None, "{key}");

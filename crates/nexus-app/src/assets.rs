@@ -99,6 +99,8 @@ icons! {
     SettingsOutlined => "settings_outlined.svg",
     SidebarLeftOff => "sidebar_left_off.svg",
     SidebarLeftOn => "sidebar_left_on.svg",
+    SidebarRightOff => "sidebar_right_off.svg",
+    SidebarRightOn => "sidebar_right_on.svg",
     Terminal => "terminal.svg",
     VerticalSplitOutlined => "vertical_split_outlined.svg",
     AltRoute => "alt_route.svg",

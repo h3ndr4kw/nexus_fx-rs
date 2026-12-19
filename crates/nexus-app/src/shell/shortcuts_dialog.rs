@@ -287,7 +287,7 @@ mod tests {
         let (root, cx) = root_window(cx);
         let dialog = open(cx);
         assert_eq!(modal_count(&root, cx), 1);
-        assert_eq!(dialog.read_with(cx, |d, _| d.shown()), 75);
+        assert_eq!(dialog.read_with(cx, |d, _| d.shown()), 76);
         assert!(cx.debug_bounds("shortcut_row:0").is_some());
         assert!(cx.debug_bounds("shortcuts_clear").is_none(), "nothing to clear yet");
         // Typing goes to the field.
@@ -309,7 +309,7 @@ mod tests {
         let clear = cx.debug_bounds("shortcuts_clear").expect("the clear button shows while there is text");
         cx.simulate_click(clear.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        assert_eq!(dialog.read_with(cx, |d, _| d.shown()), 75);
+        assert_eq!(dialog.read_with(cx, |d, _| d.shown()), 76);
         assert!(cx.debug_bounds("shortcuts_clear").is_none());
     }
 
