@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 
 use crate::assets::IconName;
-use crate::shell::root::Root;
+use crate::shell::root::{Page, Root};
 use crate::theme::{InterfaceFont, Theme};
 use crate::theme::palette::{AppPalette, Rgba8};
 
@@ -86,6 +86,8 @@ pub struct TitleBarState {
     pub fullscreen: bool,
     /// The runbook sidebar is shown; `None` off the Nexus page (no button).
     pub runbook: Option<bool>,
+    /// The page shown: its button is in the primary colour.
+    pub page: Page,
 }
 
 /// The common hover button: transparent, `ink` at 0.1 on hover, radius 4;
@@ -164,6 +166,25 @@ fn divider(color: Rgba8) -> gpui::Div {
     div().w(px(1.0)).h(px(16.0)).bg(color.hsla())
 }
 
+fn tint(of: Page, shown: Page, p: &AppPalette) -> Rgba8 {
+    if of == shown { p.primary } else { p.text }
+}
+
+/// A page's button beside the app's name.
+fn page_button(
+    id: &'static str,
+    icon: IconName,
+    tooltip: &'static str,
+    page: Page,
+    shown: Page,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    hover_button(id, p, 32.0, icon, 16.0, tint(page, shown, p), tooltip)
+        .flex_shrink_0()
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_page(page, cx)))
+}
+
 pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
     let text = p.text;
     let (fs_icon, fs_tip) = fullscreen_button(state.fullscreen);
@@ -208,6 +229,8 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
         .bg(p.background.hsla())
         .pr(px(12.0))
         .child(brand(state.title, p, cx))
+        .child(page_button("title-terminal", IconName::Terminal, "Terminal (Alt+2)", Page::Nexus, state.page, p, cx))
+        .child(page_button("title-explorer", IconName::FolderOpen, "File Explorer (Alt+3)", Page::FileExplorer, state.page, p, cx))
         // Drag area: the empty space up to the buttons, like a native
         // caption bar. The platform moves the window and toggles maximize
         // on double-click.
@@ -232,6 +255,11 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
                 .child(
                     hover_button("title-fullscreen", p, 32.0, fs_icon, 18.0, text, fs_tip)
                         .on_click(|_, window, _| window.toggle_fullscreen()),
+                )
+                .child(divider(p.input_border.with_alpha(0.7)))
+                .child(
+                    hover_button("title-settings", p, 32.0, IconName::SettingsOutlined, 17.0, tint(Page::Settings, state.page, p), "Settings (Alt+4)")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
                 )
                 .child(divider(p.input_border.with_alpha(0.7)))
                 .child(

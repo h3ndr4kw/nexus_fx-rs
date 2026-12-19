@@ -1046,6 +1046,7 @@ impl Render for Root {
                 maximized: window.is_maximized(),
                 fullscreen: window.is_fullscreen(),
                 runbook: (self.nav.page == Page::Nexus).then(|| self.nexus_page.read(cx).runbook_visible()),
+                page: self.nav.page,
             },
             p,
             cx,
@@ -1373,28 +1374,25 @@ mod shortcut_tests {
     }
 
     #[gpui::test]
-    fn the_title_bar_has_no_session_manager_or_settings_button(cx: &mut TestAppContext) {
-        let (_root, cx) = root_window(cx);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("title-sidebar").is_some(), "the layout buttons are still there");
-        assert!(cx.debug_bounds("title-sessions").is_none());
-        assert!(cx.debug_bounds("title-settings").is_none());
-    }
-
-    #[gpui::test]
-    fn the_sidebar_settings_item_toggles_the_settings_page(cx: &mut TestAppContext) {
+    fn the_title_bar_buttons_open_the_pages_and_the_sidebar_has_no_settings(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
-        cx.simulate_keystrokes("alt-3 ctrl-b");
+        cx.simulate_keystrokes("ctrl-b");
         cx.run_until_parked();
-        click("sidebar-settings", cx);
+        assert!(cx.debug_bounds("sidebar-settings").is_none());
+        assert!(cx.debug_bounds("Terminal").is_some(), "the renamed item");
+        click("title-explorer", cx);
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        click("title-settings", cx);
         assert_eq!(page(&root, cx), Page::Settings);
-        click("sidebar-settings", cx);
+        click("title-settings", cx);
         assert_eq!(page(&root, cx), Page::FileExplorer, "back to the page it was opened from");
-        // At the bottom of the sidebar, 8 px above its edge (and the 1 px border).
-        let sidebar = cx.debug_bounds("sidebar").expect("the sidebar");
-        let item = cx.debug_bounds("sidebar-settings").unwrap();
-        assert_eq!(f32::from(sidebar.bottom() - item.bottom()), 8.0 + 2.0 + 1.0);
-        assert_eq!(f32::from(item.size.height), 36.0);
+        click("title-terminal", cx);
+        assert_eq!(page(&root, cx), Page::Nexus);
+        // Name, page buttons, then at the right: fullscreen, settings, window buttons.
+        let left = |id: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(id).unwrap().left());
+        let order = ["title-brand", "title-terminal", "title-explorer", "title-fullscreen", "title-settings", "title-minimize"]
+            .map(|id| left(id, cx));
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
     }
 
     #[gpui::test]
