@@ -23,6 +23,7 @@ use nexus_core::terminal::input::{Mods, MouseButton as TermButton, MouseInput, M
 use nexus_core::terminal::{GridPoint, Scroll, SelectionRequest, TerminalColors};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::terminal::find::FindBar;
 use crate::assets::IconName;
 use crate::shell::root::Root;
 use crate::shell::toast::ToastKind;
@@ -83,6 +84,8 @@ pub fn clamp_line_height(h: f64) -> f64 {
 /// What the terminal does with a key the global router let through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
+    /// Opens the find bar.
+    Find,
     ZoomIn,
     ZoomOut,
     /// Back to the font size setting (`_zoomReset`).
@@ -113,10 +116,9 @@ pub fn terminal_key_action(key: &str, mods: Mods) -> KeyAction {
     if ctrl && shift && key == "space" {
         return KeyAction::Swallow;
     }
-    // Ctrl+F / Ctrl+Shift+F open find in Dart; there is no find bar yet,
-    // but the keystroke is still never sent.
+    // Ctrl+F / Ctrl+Shift+F: find in the buffer; not sent to the shell.
     if ctrl && !alt && key == "f" {
-        return KeyAction::Swallow;
+        return KeyAction::Find;
     }
     if ctrl && matches!(key, "0" | ")") {
         return KeyAction::ZoomReset;
@@ -323,11 +325,13 @@ fn terminal_font(settings: &FontSettings, window: &Window) -> Font {
 
 pub struct TerminalView {
     workspace: Workspace,
+    /// The find bar, while it is open.
+    pub(super) find: Option<FindBar>,
     /// Whether this one fills the screen; `None` on a page without session
     /// fullscreen, where the menu has no entry for it.
     fullscreen: Option<bool>,
     id: SessionId,
-    terminal: TerminalHandle,
+    pub(super) terminal: TerminalHandle,
     focus: FocusHandle,
     colors: TerminalColors,
     /// The settings last seen; a change resets the per-tab zoom
@@ -403,6 +407,7 @@ impl TerminalView {
         TerminalView {
             workspace,
             fullscreen: None,
+            find: None,
             id,
             terminal,
             focus: cx.focus_handle(),
@@ -817,7 +822,7 @@ impl TerminalView {
         self.fullscreen = Some(on);
     }
 
-    /// `_showContextMenu` without Find (no find bar yet).
+    /// `_showContextMenu`.
     fn context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let has_selection = self.has_selection();
@@ -862,6 +867,7 @@ impl TerminalView {
                 run(|v, _, cx| v.paste_selection(cx)),
             ),
             MenuItem::Divider,
+            action("Find...", IconName::Search, Some("Ctrl+F"), run(|v, window, cx| v.open_find(window, cx))),
             action(
                 "Select All",
                 IconName::SelectAll,
@@ -901,6 +907,9 @@ impl TerminalView {
         let k = &event.keystroke;
         let mods = mods_of(k.modifiers);
         cx.stop_propagation();
+        if self.find.is_some() && k.key == "escape" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+            return self.close_find(window, cx);
+        }
         if matches!(self.phase, TabPhase::Ended { .. }) {
             match end_key(&k.key, mods, self.end_choice) {
                 Some(EndKeyAction::Run(choice)) => return self.run_end_choice(choice, cx),
@@ -934,6 +943,7 @@ impl TerminalView {
             KeyAction::ZoomOut => self.zoom(-1, cx),
             KeyAction::ZoomReset => self.reset_zoom(cx),
             KeyAction::Swallow => {}
+            KeyAction::Find => self.open_find(window, cx),
             // The connection is gone: nothing more is sent to it.
             KeyAction::Send if matches!(self.phase, TabPhase::Ended { .. }) => {}
             KeyAction::Send => {
@@ -1069,6 +1079,10 @@ impl Render for TerminalView {
         let metrics = self.metrics(window);
         let frame = self.terminal.frame();
         let focused = self.focus.is_focused(window);
+        self.settle_find_focus(window, cx);
+        self.follow_output(frame.output, cx);
+        let current = self.current_match();
+        let find_bar = self.find_bar(cx);
         let thumb_color = cx.global::<Theme>().palette().input_border.with_alpha(0.8).hsla();
         let bg = self.colors.background;
 
@@ -1116,7 +1130,8 @@ impl Render for TerminalView {
         } else {
             frame
         };
-        div()
+        // The bar is beside the terminal, not in it: its keys are not the shell's.
+        let terminal = div()
             .id(("terminal-view", self.id.0))
             .relative()
             .size_full()
@@ -1138,6 +1153,7 @@ impl Render for TerminalView {
                 self.font.clone(),
                 terminal_font_weight(self.settings.bold_weight),
                 px(self.font_size as f32),
+                current,
             )))
             // `thumbVisibility: _isFocused`.
             // `interactive: true`: the track takes drags and page clicks.
@@ -1166,7 +1182,8 @@ impl Render for TerminalView {
                 )
             })
             .children(banner)
-            .children(overlay)
+            .children(overlay);
+        div().relative().size_full().child(terminal).children(find_bar)
     }
 }
 
@@ -1385,7 +1402,7 @@ mod tests {
             ("f", mods(true, false, false)),
             ("f", mods(true, true, false)),
         ] {
-            assert_eq!(terminal_key_action(k, m), KeyAction::Swallow, "{k}");
+            assert!(matches!(terminal_key_action(k, m), KeyAction::Swallow | KeyAction::Find), "{k}");
         }
         for (k, m) in
             [("c", mods(true, false, false)), ("a", mods(false, false, false)), ("x", mods(false, false, true))]

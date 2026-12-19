@@ -449,6 +449,8 @@ pub fn follow_app_terminal_colors(p: &AppPalette) -> TerminalColors {
             cursor: rgb(p.primary),
             selection: rgb(p.primary),
             selection_alpha: 0.25,
+            search_hit: hx(0xFFE58F),
+            search_current: hx(0xFFC53D),
             // On a white background "white" must still be readable, so the
             // achromatic slots run from dark to mid grey.
             ansi: [
@@ -477,6 +479,8 @@ pub fn follow_app_terminal_colors(p: &AppPalette) -> TerminalColors {
         cursor: rgb(p.primary),
         selection: rgb(p.primary),
         selection_alpha: 0.35,
+        search_hit: rgb(p.accent),
+        search_current: rgb(p.primary),
         ansi: [
             hx(0x000000),
             rgb(p.error),

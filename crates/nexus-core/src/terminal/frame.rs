@@ -1,5 +1,7 @@
 //! Plain data describing one rendered terminal viewport.
 
+use super::search::Match;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -59,6 +61,11 @@ pub struct Frame {
     pub alt_screen: bool,
     pub mouse_reporting: bool,
     pub title: String,
+    /// The matches of the query to highlight that touch the viewport; rows
+    /// count from the top of the scrollback, as `scrollbar.offset` does.
+    pub highlights: Vec<Match>,
+    /// Goes up whenever text is written.
+    pub output: u64,
 }
 
 /// A cell in viewport coordinates.

@@ -220,7 +220,7 @@ impl ExplorerPage {
     /// Whether the terminal shown has the keyboard (`isCliFocused`).
     pub(super) fn cli_has_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
         let cli = &self.tab().cli;
-        cli.shown && cli.tabs.get(cli.active).is_some_and(|t| t.view.read(cx).focus_handle().contains_focused(window, cx))
+        cli.shown && cli.tabs.get(cli.active).is_some_and(|t| t.view.read(cx).has_keyboard(window, cx))
     }
 
     /// `_refuseWhileCli`: what needs the folder of the other pane cannot be
