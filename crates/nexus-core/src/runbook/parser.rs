@@ -508,7 +508,10 @@ fn is_docx_code_paragraph(p: roxmltree::Node<'_, '_>) -> bool {
 }
 
 fn escape_xml(input: &str) -> String {
-    input
+    // A control character XML does not allow (an ANSI escape pasted from a terminal) would
+    // make the file one that cannot be opened.
+    let allowed: String = input.chars().filter(|&c| c >= ' ' || matches!(c, '\t' | '\n' | '\r')).collect();
+    allowed
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

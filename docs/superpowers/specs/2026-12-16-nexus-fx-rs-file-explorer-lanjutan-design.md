@@ -915,3 +915,14 @@ Left as Dart has them, on purpose: a document is read on the UI thread when it o
 file changes on disk (R2 decides this together with saving); a very long line or a table with thousands of cells is
 slow to draw (`inline()` is quadratic on one line); the resize drag keeps the saved width even when the window leaves
 less room than it.
+
+### 17.9 Settled while building R2 (editing)
+
+- One block is typed in at a time; the others are shown as read (Dart keeps a text field in every script cell).
+- A save goes through `<name>.nexus-part` and a rename, so a failed write leaves the old file.
+- A file changed on disk since it was read is not written over on the first save (Dart writes over it).
+- `:w <name>` never writes over an existing notebook.
+- The words after a code fence are kept (```` ```bash ```` stays `bash`); a new cell is written as `sh`.
+- As Dart: closing a tab or the app drops unsaved changes without asking; `:q` does not ask either.
+- Text blocks and headings have 12 px above and below for the insert bars.
+

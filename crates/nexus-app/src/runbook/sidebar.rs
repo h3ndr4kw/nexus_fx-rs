@@ -240,7 +240,10 @@ impl RunbookSidebar {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if let Some(doc) = closed.doc {
+            self.forget_deleted(&doc.file_path);
+        }
         if self.tabs.is_empty() || self.active == index + 1 {
             self.active = 0;
         } else if self.active > index + 1 {

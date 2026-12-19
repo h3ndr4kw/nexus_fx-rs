@@ -520,3 +520,39 @@ fn a_picture_on_the_clipboard_is_saved_beside_the_notebook(cx: &mut TestAppConte
     assert_eq!(std::fs::read(dir.join(reference)).unwrap(), [1, 2, 3]);
     assert!(modified(&side, cx));
 }
+
+#[gpui::test]
+fn another_window_in_front_does_not_end_the_typing(cx: &mut TestAppContext) {
+    let (side, _dir, cx) = open_alpha(cx);
+    click("runbook_body_1", cx);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(editing(&side, cx));
+    keys(cx, "z");
+    assert_eq!(contents(&side, cx)[1], "Some **text** here.z");
+}
+
+#[gpui::test]
+fn text_with_a_picture_of_it_is_pasted_as_text(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    click("runbook_body_1", cx);
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    let mut item = gpui::ClipboardItem::new_string(" CELLS".into());
+    item.entries.push(gpui::ClipboardEntry::Image(picture));
+    cx.write_to_clipboard(item);
+    keys(cx, "ctrl-v");
+    assert_eq!(contents(&side, cx)[1], "Some **text** here. CELLS");
+    assert!(std::fs::read_dir(dir.join("images")).unwrap().next().is_none());
+}
+
+#[gpui::test]
+fn the_image_button_keeps_the_keyboard_in_the_block(cx: &mut TestAppContext) {
+    let (side, _dir, cx) = open_alpha(cx);
+    click("runbook_body_1", cx);
+    let at = cx.debug_bounds("notebook_insert_image_button").expect("the button").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(editing(&side, cx));
+}

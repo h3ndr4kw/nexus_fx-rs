@@ -64,7 +64,10 @@ pub fn delete(doc: &mut PlaybookDocument, id: &str) -> Option<(Deleted, Option<S
 }
 
 /// `_undoDeleteBlock`: back where it was.
-pub fn restore(doc: &mut PlaybookDocument, deleted: Deleted) -> String {
+pub fn restore(doc: &mut PlaybookDocument, mut deleted: Deleted) -> String {
+    if index_of(doc, &deleted.block.id).is_some() {
+        deleted.block.id = new_id();
+    }
     let id = deleted.block.id.clone();
     let at = deleted.index.min(doc.blocks.len());
     doc.blocks.insert(at, deleted.block);
@@ -299,6 +302,27 @@ mod tests {
         assert_eq!(d.blocks[2].content, "Text one");
         let last = d.blocks.last().unwrap().id.clone();
         assert_eq!(delete(&mut d, &last).unwrap().1, Some(d.blocks.last().unwrap().id.clone()), "the last: the one before");
+    }
+
+    #[test]
+    fn a_block_restored_into_a_document_read_again_gets_its_own_id() {
+        let mut d = doc();
+        let (gone, _) = delete(&mut d, "block_1").unwrap();
+        let mut again = doc();
+        let id = restore(&mut again, gone);
+        assert_ne!(id, "block_1");
+        assert_eq!(again.blocks.iter().filter(|b| b.id == "block_1").count(), 1);
+    }
+
+    #[test]
+    fn a_word_file_with_a_control_character_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.docx");
+        let mut d = doc();
+        d.blocks[1].content = "a\u{1b}[31mred".into();
+        save(&d, &path).unwrap();
+        let back = PlaybookParser::load_from_path(&path).unwrap();
+        assert!(back.blocks.iter().any(|b| b.content.contains("a[31mred")), "{back:?}");
     }
 
     #[test]

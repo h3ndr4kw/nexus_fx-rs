@@ -168,12 +168,15 @@ impl RunbookSidebar {
         let end = content.len();
         let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, MAX_ROWS).default_value(content));
         let block = id.to_string();
-        let changes = cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, _, cx| match event {
+        let changes = cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 let value = state.read(cx).value().to_string();
                 this.set_content(&block, value, cx);
             }
-            InputEvent::Blur if this.editing.editor.as_ref().is_some_and(|e| e.block == block) => {
+            // Another window in front sends a blur too, with the keyboard still here.
+            InputEvent::Blur
+                if this.editing.editor.as_ref().is_some_and(|e| e.block == block) && !state.read(cx).focus_handle(cx).is_focused(window) =>
+            {
                 this.editing.editor = None;
                 cx.notify();
             }
@@ -250,6 +253,10 @@ impl RunbookSidebar {
             }
         }
         self.flash("Deleted block (u to undo, p to paste)", cx);
+    }
+
+    pub(crate) fn forget_deleted(&mut self, file: &str) {
+        self.editing.deleted.retain(|(f, _)| f != file);
     }
 
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
@@ -546,7 +553,10 @@ impl RunbookSidebar {
             self.toast(message, ToastKind::Error, cx);
             return false;
         }
-        match edit::save(doc, &tab.path) {
+        // A Word file is written again only for a change: writing it drops what the blocks do
+        // not hold (tables, pictures, formatting).
+        let untouched = !doc.is_modified && now.is_some() && tree::extension(&tab.name) == ".docx";
+        match if untouched { Ok(()) } else { edit::save(doc, &tab.path) } {
             Ok(()) => {
                 doc.is_modified = false;
                 tab.stamp = stamp(&tab.path);
@@ -617,6 +627,9 @@ impl RunbookSidebar {
 
     /// Ctrl+V in a text block with a picture on the clipboard. False lets the field paste.
     pub(crate) fn paste_picture(&mut self, id: &str, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if item.text().is_some_and(|t| !t.is_empty()) {
+            return false;
+        }
         let Some(picture) = item.entries().iter().find_map(|e| match e {
             ClipboardEntry::Image(picture) => Some(picture.clone()),
             _ => None,
@@ -755,10 +768,11 @@ impl RunbookSidebar {
         let p = cx.global::<crate::theme::Theme>().palette();
         let weak = cx.entity().downgrade();
         let enabled = self.picture_block().is_some();
-        tool_button("notebook_insert_image_button", IconName::ImageOutlined, 15.0, "Insert Image…", enabled, false, p, move |window, cx| {
+        let button = tool_button("notebook_insert_image_button", IconName::ImageOutlined, 15.0, "Insert Image…", enabled, false, p, move |window, cx| {
             let _ = weak.update(cx, |s, cx| s.pick_picture(window, cx));
-        })
-        .into_any_element()
+        });
+        // A press here leaves the keyboard, and so the cursor, in the block.
+        div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(button).into_any_element()
     }
 
     /// The `:` command being typed and the short message of the last block key.
