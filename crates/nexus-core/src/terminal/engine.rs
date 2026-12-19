@@ -3,6 +3,7 @@
 
 use super::frame::{Frame, GridPoint};
 use super::input::{KeyInput, MouseInput};
+use super::search::{Found, SearchQuery};
 use super::theme::TerminalColors;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +48,10 @@ pub trait TerminalEngine {
     fn select(&mut self, request: SelectionRequest);
     fn selection_text(&mut self) -> Option<String>;
     fn text(&mut self, scope: TextScope) -> String;
+    /// The matches of `query` in the screen and the scrollback.
+    fn search(&mut self, query: &SearchQuery) -> Found;
+    /// What the frames highlight from now on.
+    fn set_highlight(&mut self, query: Option<SearchQuery>);
     /// Clears the screen and the scrollback, keeping the cursor line.
     fn clear(&mut self);
     /// Shows a one-line notice (SGR colours allowed) without losing the
@@ -85,6 +90,7 @@ pub fn new_engine(
 mod tests {
     use super::*;
     use crate::settings::TerminalThemeMode;
+    use crate::terminal::search::Match;
     use crate::terminal::frame::Rgb;
     use crate::terminal::input::{Key, Mods, MouseButton, MouseKind};
     use crate::terminal::theme::builtin_colors;
@@ -187,6 +193,77 @@ mod tests {
         assert_eq!(e.size(), (1, 1));
         e.write(b"x");
         let _ = e.frame();
+    }
+
+    fn query(text: &str) -> SearchQuery {
+        SearchQuery { text: text.into(), ..SearchQuery::default() }
+    }
+
+    fn at(start_row: usize, start_col: u16, end_row: usize, end_col: u16) -> Match {
+        Match { start_row, start_col, end_row, end_col }
+    }
+
+    #[test]
+    fn search_reads_the_scrollback_and_joins_wrapped_rows() {
+        let mut e = engine(10, 3);
+        e.write(b"needle\r\nabcdefghijKLM\r\n1\r\n2\r\n3\r\nneedle");
+        assert_eq!(e.search(&query("needle")).matches, [at(0, 0, 0, 6), at(6, 0, 6, 6)]);
+        assert_eq!(e.search(&query("ijkl")).matches, [at(1, 8, 2, 2)]);
+        assert_eq!(e.search(&query("absent")).matches, []);
+    }
+
+    #[test]
+    fn frames_highlight_what_is_on_screen_as_it_scrolls() {
+        let mut e = engine(10, 3);
+        e.write(b"needle\r\n1\r\n2\r\n3\r\nneedle");
+        assert!(e.frame().highlights.is_empty());
+        e.set_highlight(Some(query("needle")));
+        assert_eq!(e.frame().highlights, [at(4, 0, 4, 6)]);
+        e.scroll(Scroll::Top);
+        assert_eq!(e.frame().highlights, [at(0, 0, 0, 6)]);
+        e.set_highlight(None);
+        assert!(e.frame().highlights.is_empty());
+    }
+
+    #[test]
+    fn a_match_that_wraps_in_from_above_is_highlighted() {
+        let mut e = engine(10, 2);
+        e.write(b"abcdefghijKLM\r\nx");
+        e.set_highlight(Some(query("ijkl")));
+        assert_eq!(e.frame().highlights, [at(0, 8, 1, 2)]);
+    }
+
+    #[test]
+    fn a_search_leaves_the_view_where_it_was() {
+        let mut e = engine(10, 3);
+        for i in 0..50 {
+            e.write(format!("row{i}\r\n").as_bytes());
+        }
+        assert_eq!(e.search(&query("row1")).matches.len(), 11);
+        assert!(e.frame().at_bottom);
+        e.write(b"more\r\n");
+        assert!(e.frame().at_bottom, "still following the output");
+        e.scroll(Scroll::ToRow(20));
+        e.search(&query("row4"));
+        assert_eq!(e.frame().scrollbar.offset, 20);
+    }
+
+    /// How long a full buffer takes; run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn search_time() {
+        for lines in [10_000u32, 200_000] {
+            let mut e = new_engine(160, 40, lines, &builtin_colors(TerminalThemeMode::AntigravityDark).unwrap());
+            for i in 0..lines {
+                e.write(format!("{i} Interface GigabitEthernet0/0/{i} is up, line protocol is up (connected)\r\n").as_bytes());
+            }
+            let started = std::time::Instant::now();
+            let found = e.search(&query("protocol"));
+            println!("{lines} lines: {:?}, {} matches", started.elapsed(), found.matches.len());
+            let started = std::time::Instant::now();
+            e.search(&query("absent"));
+            println!("{lines} lines, no match: {:?}", started.elapsed());
+        }
     }
 
     #[test]

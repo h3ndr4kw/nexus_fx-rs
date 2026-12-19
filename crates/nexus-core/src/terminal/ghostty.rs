@@ -17,6 +17,7 @@ use ghostty_vt::terminal::{
 
 use super::engine::{Scroll, SelectionRequest, TerminalEngine, TextScope};
 use super::frame::{Cursor, Frame, GridPoint, Rgb, Row, Run, RunStyle, Scrollbar};
+use super::search::{Found, Line, Match, Pattern, SearchQuery};
 use super::input::{Key, KeyInput, Mods, MouseButton, MouseInput, MouseKind};
 use super::theme::TerminalColors;
 
@@ -40,6 +41,8 @@ pub(super) struct GhosttyEngine {
     /// The 256-colour palette ghostty starts with; the theme replaces 0..16.
     base_palette: [RgbColor; 256],
     buttons_down: u8,
+    highlight: Option<Pattern>,
+    output: u64,
 }
 
 impl GhosttyEngine {
@@ -71,6 +74,8 @@ impl GhosttyEngine {
             cell_px: DEFAULT_CELL_PX,
             base_palette,
             buttons_down: 0,
+            highlight: None,
+            output: 0,
         };
         engine.set_colors(colors);
         engine
@@ -82,6 +87,27 @@ impl GhosttyEngine {
                 self.replies.extend_from_slice(&bytes);
             }
         }
+    }
+
+    /// The highlights of the viewport, with the whole of each wrapped line
+    /// that reaches into it.
+    fn highlights(&mut self, offset: usize, rows: usize) -> Vec<Match> {
+        /// How far a wrapped line is followed out of the viewport.
+        const REACH: usize = 200;
+        let Some(pattern) = &self.highlight else { return Vec::new() };
+        let mut reader = Reader::new(&mut self.term);
+        let mut top = offset.min(reader.total);
+        while top > 0 && offset - top < REACH && reader.is_continuation(top) {
+            top -= 1;
+        }
+        let mut end = (offset + rows).min(reader.total);
+        while end < reader.total && end < offset + rows + REACH && reader.is_continuation(end) {
+            end += 1;
+        }
+        let mut found = Vec::new();
+        reader.find(pattern, top, end, &mut found);
+        found.retain(|m| m.end_row >= offset && m.start_row < offset + rows);
+        found
     }
 
     fn viewport_ref(&self, p: GridPoint) -> Option<ghostty_vt::screen::GridRef<'_>> {
@@ -136,6 +162,83 @@ impl GhosttyEngine {
             out |= key::Mods::SUPER;
         }
         out
+    }
+}
+
+/// Reads rows counted from the top of the scrollback. A cell looked up from
+/// there costs more the further down it is, so the viewport is moved along and
+/// read instead; it is put back when the reader goes.
+struct Reader<'a> {
+    term: &'a mut Terminal,
+    total: usize,
+    height: usize,
+    /// The first row of the viewport now.
+    top: usize,
+    was: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(term: &'a mut Terminal) -> Self {
+        let total = term.total_rows().unwrap_or(0);
+        let height = usize::from(term.rows().unwrap_or(1)).max(1);
+        let top = term.scrollbar().map(|sb| sb.offset as usize).unwrap_or(0);
+        Self { term, total, height, top, was: top }
+    }
+
+    fn at(&mut self, x: u16, y: usize) -> Option<ghostty_vt::screen::GridRef<'_>> {
+        if y < self.top || y >= self.top + self.height {
+            // Forwards the row becomes the first one shown, backwards the last.
+            let wanted = if y < self.top { (y + 1).saturating_sub(self.height) } else { y };
+            let wanted = wanted.min(self.total.saturating_sub(self.height));
+            self.term.scroll_viewport(ScrollViewport::Delta(wanted as isize - self.top as isize));
+            self.top = wanted;
+        }
+        let y = y.checked_sub(self.top)? as u32;
+        self.term.grid_ref(Point::Viewport(PointCoordinate { x, y })).ok()
+    }
+
+    /// Whether row `y` continues the row above it.
+    fn is_continuation(&mut self, y: usize) -> bool {
+        self.at(0, y).and_then(|r| r.row().and_then(|row| row.is_wrap_continuation()).ok()).unwrap_or(false)
+    }
+
+    /// Adds the matches of the rows from `top` to before `end`, joining the
+    /// wrapped ones; `false` when the search stopped at its limit.
+    fn find(&mut self, pattern: &Pattern, top: usize, end: usize, out: &mut Vec<Match>) -> bool {
+        let cols = self.term.cols().unwrap_or(1);
+        let mut line = Line::default();
+        let mut chars = ['\0'; 16];
+        for y in top..end {
+            for x in 0..cols {
+                let Some(at) = self.at(x, y) else { break };
+                let wide = at.cell().and_then(|c| c.wide()).unwrap_or(CellWide::Narrow);
+                if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                    continue;
+                }
+                let n = at.graphemes(&mut chars).unwrap_or(0);
+                line.push(&chars[..n], y, x, if wide == CellWide::Wide { 2 } else { 1 });
+            }
+            if y + 1 < end && self.is_continuation(y + 1) {
+                continue;
+            }
+            line.trim_end();
+            if !pattern.find_in(&line, out) {
+                return false;
+            }
+            line.clear();
+        }
+        true
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if self.top == self.was {
+            return;
+        }
+        // At the bottom the viewport follows the output again.
+        let back = if self.was + self.height >= self.total { ScrollViewport::Bottom } else { ScrollViewport::Row(self.was) };
+        self.term.scroll_viewport(back);
     }
 }
 
@@ -199,6 +302,7 @@ fn function_key(n: u8) -> key::Key {
 
 impl TerminalEngine for GhosttyEngine {
     fn write(&mut self, bytes: &[u8]) {
+        self.output += 1;
         self.term.vt_write(bytes);
         self.drain_events();
     }
@@ -223,6 +327,7 @@ impl TerminalEngine for GhosttyEngine {
             cols,
             rows,
             title: self.term.title().unwrap_or_default().to_string(),
+            output: self.output,
             alt_screen: matches!(self.term.active_screen(), Ok(Screen::Alternate)),
             mouse_reporting: self.term.is_mouse_tracking().unwrap_or(false),
             ..Frame::default()
@@ -235,6 +340,8 @@ impl TerminalEngine for GhosttyEngine {
             };
             frame.at_bottom = sb.offset + sb.len >= sb.total;
         }
+
+        frame.highlights = self.highlights(frame.scrollbar.offset, usize::from(rows));
 
         let Ok(snapshot) = self.render.update(&self.term) else {
             return frame;
@@ -490,6 +597,23 @@ impl TerminalEngine for GhosttyEngine {
                     .unwrap_or_default()
             }
         }
+    }
+
+    fn search(&mut self, query: &SearchQuery) -> Found {
+        let pattern = match Pattern::new(query) {
+            Ok(Some(pattern)) => pattern,
+            Ok(None) => return Found::default(),
+            Err(()) => return Found { invalid: true, ..Found::default() },
+        };
+        let mut found = Found::default();
+        let mut reader = Reader::new(&mut self.term);
+        let total = reader.total;
+        found.truncated = !reader.find(&pattern, 0, total, &mut found.matches);
+        found
+    }
+
+    fn set_highlight(&mut self, query: Option<SearchQuery>) {
+        self.highlight = query.and_then(|q| Pattern::new(&q).ok().flatten());
     }
 
     fn clear(&mut self) {

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, oneshot};
 
+use super::search::{Found, SearchQuery};
 use super::engine::{Scroll, SelectionRequest, TerminalEngine, TextScope, new_engine};
 use super::frame::{Frame, GridPoint};
 use super::input::{Key, KeyInput, Mods, MouseInput, MouseKind};
@@ -67,6 +68,8 @@ enum Msg {
     Resize { cols: u16, rows: u16, cell_w: u32, cell_h: u32 },
     Scroll(Scroll),
     Select(SelectionRequest),
+    Highlight(Option<SearchQuery>),
+    Search(SearchQuery, oneshot::Sender<Found>),
     Clear,
     Colors(TerminalColors),
     /// Visibility changed; the flag itself lives in `Shared`.
@@ -262,6 +265,20 @@ impl TerminalHandle {
         self.send(Msg::Clear);
     }
 
+    /// What the frames highlight from now on.
+    pub fn highlight(&self, query: Option<SearchQuery>) {
+        self.send(Msg::Highlight(query));
+    }
+
+    /// The matches of `query`, after the output queued ahead of the call.
+    pub async fn search(&self, query: SearchQuery) -> Found {
+        let (tx, rx) = oneshot::channel();
+        if !self.send(Msg::Search(query, tx)) {
+            return Found::default();
+        }
+        rx.await.unwrap_or_default()
+    }
+
     pub fn set_colors(&self, colors: TerminalColors) {
         self.send(Msg::Colors(colors));
     }
@@ -347,6 +364,7 @@ struct Worker {
 enum Query {
     SelectionText(oneshot::Sender<Option<String>>),
     Text(TextScope, oneshot::Sender<String>),
+    Search(SearchQuery, oneshot::Sender<Found>),
 }
 
 impl Worker {
@@ -375,6 +393,7 @@ impl Worker {
                     }
                     Msg::SelectionText(tx) => queries.push((Query::SelectionText(tx), queued)),
                     Msg::Text(scope, tx) => queries.push((Query::Text(scope, tx), queued)),
+                    Msg::Search(query, tx) => queries.push((Query::Search(query, tx), queued)),
                     Msg::Shutdown => return,
                     other => controls.push(other),
                 }
@@ -441,6 +460,9 @@ impl Worker {
                     }
                     Query::Text(scope, tx) => {
                         let _ = tx.send(self.engine.text(scope));
+                    }
+                    Query::Search(query, tx) => {
+                        let _ = tx.send(self.engine.search(&query));
                     }
                 }
             }
@@ -511,9 +533,10 @@ impl Worker {
             Msg::Scroll(scroll) => self.engine.scroll(scroll),
             Msg::Select(request) => self.engine.select(request),
             Msg::Clear => self.engine.clear(),
+            Msg::Highlight(query) => self.engine.set_highlight(query),
             Msg::Colors(colors) => self.engine.set_colors(&colors),
             Msg::VisibilityChanged => {}
-            Msg::Output(..) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Shutdown => {
+            Msg::Output(..) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Search(..) | Msg::Shutdown => {
                 unreachable!("sorted out before apply")
             }
         }
