@@ -109,6 +109,8 @@ Not there yet, though the Dart app's screen has them:
 - **Find in the terminal:** `Ctrl+F`, `Ctrl+Shift+F` or `Find...` in the menu searches the screen and the scrollback
   (match case, regular expression; no look-around or back-references); `Enter`/`F3` go to older output, with `Shift`
   to newer, `Esc` closes.
+- **Layout (the owner's, not Dart's):** the title bar has Terminal and File Explorer buttons beside the app's name,
+  and Settings right of the full screen button; the left sidebar lists `Terminal` and `File Explorer` only.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.

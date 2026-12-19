@@ -1,5 +1,5 @@
-//! Left sidebar: Nexus and File Explorer items, Settings at the bottom,
-//! resizable by its sash (`main_screen.dart`).
+//! Left sidebar: the Terminal and File Explorer items (Settings is in the
+//! title bar), resizable by its sash (`main_screen.dart`).
 
 use std::time::Duration;
 
@@ -67,11 +67,8 @@ pub fn nav_item_look(selected: bool, hovered: bool, focused: bool, p: &AppPalett
     }
 }
 
-/// How long the pointer rests on the Settings item before its tooltip
-/// shows: sooner while the sidebar shows icons only.
-pub fn settings_tooltip_delay(compact: bool) -> Duration {
-    Duration::from_millis(if compact { 300 } else { 500 })
-}
+/// How long the pointer rests on an icon-only item before its name shows.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 
 /// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
 /// `focused` is the keyboard-focused item while the sidebar has focus.
@@ -102,9 +99,9 @@ pub fn render_sidebar(
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Some(Page::Nexus), "Nexus", IconName::Terminal, compact, current, focused == Some(0), p, cx))
+        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, current, focused == Some(0), p, cx))
         .child(nav_item(
-            Some(Page::FileExplorer),
+            Page::FileExplorer,
             "File Explorer",
             IconName::FolderOpen,
             compact,
@@ -113,18 +110,12 @@ pub fn render_sidebar(
             p,
             cx,
         ))
-        .child(div().flex_1())
-        // Settings lives at the bottom. It is not part of the Up/Down item
-        // list; Alt+4 opens it too.
-        .child(nav_item(None, "Settings", IconName::SettingsOutlined, compact, current, false, p, cx))
-        .child(div().h(px(8.0)).flex_none())
 }
 
-/// One sidebar item. `page` is the page it selects; `None` is the Settings
-/// item, which toggles the Settings page and always has a tooltip.
+/// One sidebar item, which selects `page`.
 #[allow(clippy::too_many_arguments)]
 fn nav_item(
-    page: Option<Page>,
+    page: Page,
     label: &'static str,
     icon: IconName,
     compact: bool,
@@ -133,13 +124,12 @@ fn nav_item(
     p: &AppPalette,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
-    let selected = current == page.unwrap_or(Page::Settings);
+    let selected = current == page;
     let fg = if selected { p.primary } else { p.text };
     let look = nav_item_look(selected, false, focused, p);
     let hovered = nav_item_look(selected, true, focused, p);
-    let selector = if page.is_none() { "sidebar-settings" } else { label };
     let item = div()
-        .debug_selector(move || selector.to_string())
+        .debug_selector(move || label.to_string())
         .id(label)
         .h(px(36.0))
         .flex_none()
@@ -164,12 +154,9 @@ fn nav_item(
         // Activates on pointer-down, as Dart's `onTapDown`.
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| match page {
-                Some(page) => this.select_page(page, cx),
-                None => this.toggle_settings(cx),
-            }),
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| this.select_page(page, cx)),
         )
-        .when(compact || page.is_none(), |d| d.tooltip(dart_tooltip(label)).tooltip_show_delay(settings_tooltip_delay(compact)));
+        .when(compact, |d| d.tooltip(dart_tooltip(label)).tooltip_show_delay(TOOLTIP_DELAY));
     if compact {
         item.justify_center().child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
     } else {
@@ -243,12 +230,6 @@ mod tests {
         }
         // Hover wins over keyboard focus.
         assert_eq!(nav_item_look(false, true, true, p), hovered);
-    }
-
-    #[test]
-    fn the_settings_tooltip_waits_longer_when_the_label_is_visible() {
-        assert_eq!(settings_tooltip_delay(true), Duration::from_millis(300));
-        assert_eq!(settings_tooltip_delay(false), Duration::from_millis(500));
     }
 
     #[test]
