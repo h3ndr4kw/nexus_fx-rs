@@ -341,6 +341,23 @@ pub fn accent_outlined_button(
         .border_color(p.primary.hsla())
 }
 
+/// `OutlinedButton.icon` with an 11 px label and a 14 px icon (the one of
+/// Keyboard Shortcuts & Assistance), outlined in the input border colour.
+pub fn outlined_small_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+    taps: &Taps,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    material_button(id, Some(icon), label, Look::small(p), on_press, taps)
+        .pl(px(15.0))
+        .pr(px(23.0))
+        .border_1()
+        .border_color(p.input_border.hsla())
+}
+
 /// `ElevatedButton.icon` filled with the accent colour, with a white label
 /// and 4 px corners: 16 px before the icon and 24 px after the label, and
 /// the shadow of Material 3's first elevation.

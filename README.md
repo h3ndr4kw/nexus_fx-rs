@@ -95,11 +95,11 @@ holds.
 | Logs | The logs folder and the sessions folder |
 | Startup & Sessions | Whether the Sessions dialog opens at the start |
 | File Transfers | Desktop notifications for file transfers on or off (on by default) |
+| Keyboard Shortcuts & Assistance | `View Shortcuts (F1)`, which opens the list of shortcuts |
 | Export / Import Sessions | All sessions to one JSON file, and from one (sessions the app already has are kept) |
 
 Not there yet, though the Dart app's screen has them:
 
-- **Keyboard Shortcuts** (the F1 list).
 - **Runbooks, Notebook Typography, the tab beacon:** the features
   themselves are not built.
 - **Reduce motion:** this app has no animations.
@@ -107,6 +107,14 @@ Not there yet, though the Dart app's screen has them:
 
 The exported file holds the sessions as the session files do, passwords
 included (as `enc:v1:` values).
+
+### Keyboard Shortcuts
+
+`F1` (with any modifier) or `Ctrl+/`, the palette entry `Show Keyboard Shortcuts`, or the button in Settings opens
+a table of the shortcuts (Command, Keybinding, When, Source) with a search over all four columns. Dart's table is
+fixed text of 105 rows, and most of them name keys this app does not have (Runbooks, editor and browser bindings of
+another program); this one shows the 30 rows whose key does what the row says here, with Dart's words. The dialog can
+be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
 
 ## File Explorer
 
@@ -139,7 +147,7 @@ between panes, this computer and nodes.
 | Other pane | The arrow button in a pane's header opens this folder in the other pane and shows two panes. Two nodes (or two local panes) keep their own source, so the same path can be compared on both; a local path means nothing on a node, so then the other pane takes this pane's source too. |
 | Terminal | The `terminal` button in a pane's header covers this pane with a terminal in the folder of the pane beside it (which stays on screen and is the active one). This computer's shell starts in the folder; a node gets a shell on the same node and `cd -- '<folder>'` after every login (a restart too). A strip of tabs sits above it: `+` makes another terminal in the folder of the file pane, the right button on a tab offers `Duplicate` and `Close`, `x` closes it, `Files` brings the file pane back and the terminals run on. The same folder brings its terminal forward instead of making another. While the terminal has the keyboard, every key is the terminal's, except `Ctrl+T` / `Ctrl+Tab` (`Shift` backwards) to step through its tabs and `Ctrl+W` to close one; a click on a file pane gives the keyboard back to the files. Copy and move are refused while the other pane is a terminal, `Tab` does not switch panes, and `Ctrl+D` takes the terminal away. A shell that ends by itself takes its tab with it; a lost connection keeps the tab with its end screen. These terminals belong to the File Explorer tab: they are not tabs of the Nexus page, and closing the tab or the window closes them. |
 | Menus | The right button on a row or below the rows: the same, `Compress...`, `Extract Here` (on an archive), `Compare Selected`, `Compare with '<pick>'`, `Select for Compare`, `Open / View`, `Open With Code` and `Open With Zed` (when installed), `Copy to Clipboard`, `Paste from Clipboard`, `Copy to Other Pane`, `Move to Other Pane` and `Copy Path`. |
-| Help | `F1` or `?`. |
+| Help | `?` (and the Help button). `F1` is the app's list of shortcuts, here as everywhere. |
 | Leaving | `q`: lets go of the marks first, then closes the tab, and with one tab goes to the Nexus page. |
 
 A remote folder is read over SFTP. Where a node has none, or SFTP refuses a

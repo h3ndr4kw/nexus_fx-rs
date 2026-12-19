@@ -427,10 +427,26 @@ fn q_leaves_the_tab_or_the_page_once_nothing_is_picked(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn the_dialogs_open_and_a_dialog_keeps_the_keys(cx: &mut TestAppContext) {
+fn f1_is_the_apps_shortcuts_and_the_question_mark_is_the_explorers_help(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);
     in_work(&page, &home, cx);
     cx.simulate_keystrokes("f1");
+    cx.run_until_parked();
+    assert!(top_modal::<HelpDialog>(&root, cx).is_none(), "F1 is not the Explorer's help any more");
+    assert!(cx.debug_bounds("shortcuts_dialog").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(modal_count(&root, cx), 0);
+    cx.simulate_keystrokes("shift-/");
+    cx.run_until_parked();
+    assert!(top_modal::<HelpDialog>(&root, cx).is_some());
+}
+
+#[gpui::test]
+fn the_dialogs_open_and_a_dialog_keeps_the_keys(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("shift-/");
     cx.run_until_parked();
     assert!(top_modal::<HelpDialog>(&root, cx).is_some());
     // The list does not move under a dialog.

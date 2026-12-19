@@ -4,6 +4,7 @@ pub mod resize_handle;
 pub mod root;
 pub mod sidebar;
 pub mod notify;
+pub mod shortcuts_dialog;
 pub mod taskbar;
 #[cfg(target_os = "windows")]
 pub mod toast_windows;

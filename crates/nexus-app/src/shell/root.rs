@@ -24,6 +24,7 @@ use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::explorer::page::ExplorerPage;
 use crate::shell::notify::{TransferNotifier, system_toaster};
+use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::transfer_bar::TransferBar;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
@@ -536,6 +537,12 @@ impl Root {
                 cx.notify();
             }
             GlobalAction::ToggleFullscreen => window.toggle_fullscreen(),
+            GlobalAction::ShowShortcuts => {
+                // The modal stack updates this view: after this update.
+                window.defer(cx, |window, cx| {
+                    ShortcutsDialog::open(window, cx);
+                });
+            }
             GlobalAction::Quit => self.confirm_quit(window, cx),
             GlobalAction::SidebarUp | GlobalAction::SidebarDown => {
                 let n = Self::SIDEBAR_PAGES.len();
@@ -653,6 +660,12 @@ impl Root {
             PaletteEntry::SetTheme(theme) => self.set_app_theme(theme, cx),
             PaletteEntry::Session { id, .. } => {
                 self.connect_profile(&id, cx);
+            }
+            PaletteEntry::ShowKeyboardShortcuts => {
+                // The modal stack updates this view: after this update.
+                window.defer(cx, |window, cx| {
+                    ShortcutsDialog::open(window, cx);
+                });
             }
             PaletteEntry::OpenSessionsManager => self.open_sessions_dialog(window, cx),
             PaletteEntry::ToggleSplitView => {
@@ -1506,9 +1519,9 @@ mod shortcut_tests {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("ctrl-shift-p");
         cx.run_until_parked();
-        // LOCAL, Open Sessions Manager, Toggle Split View, then the themes:
-        // the third is Light.
-        cx.simulate_keystrokes("down down down down down enter");
+        // LOCAL, Show Keyboard Shortcuts, Open Sessions Manager, Toggle Split
+        // View, then the themes: the third is Light.
+        cx.simulate_keystrokes("down down down down down down enter");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| cx.global::<Theme>().app), AppTheme::Light);
         cx.simulate_keystrokes("ctrl-shift-p");

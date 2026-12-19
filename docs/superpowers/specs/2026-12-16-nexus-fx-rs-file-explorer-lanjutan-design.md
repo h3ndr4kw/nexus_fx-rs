@@ -693,3 +693,103 @@ Approved by the owner 2026-12-19: all three.
 - Left on purpose: a conflict on the same destination name of the same job that is settled and raised again before
   the app sees the list between (the user just acted in the window, so no toast is wanted).
 - The shortcut folder is the real `%APPDATA%`; no test or `--smoke` path reaches it (the test toaster is silent).
+
+
+## 16. Keyboard Shortcuts (F1)
+
+Read from `keyboard_shortcuts_dialog.dart` (105 entries, 1082 lines), `main_screen.dart` (`_handleKeyEvent` F1 and
+Ctrl+/, `_showKeyboardShortcutsDialog`, the palette action), `command_palette.dart` and `settings_screen.dart`
+(`Keyboard Shortcuts & Assistance`), commit `eec7d17`. The list is a fixed table in the source, not built from the
+bindings.
+
+### 16.1 What the user sees
+
+- **Opened by:** F1, or Ctrl+/ (no Shift, no Alt), anywhere in the app while no dialog, menu or palette is open
+  (Dart's global handler skips when a modal route is on top); the palette entry `Show Keyboard Shortcuts` with the
+  subtitle `All shortcuts for navigation, terminals, sessions and explorer (F1)`, first among the commands after the
+  sessions; and the button `View Shortcuts (F1)` (keyboard icon, 11 px) of a new Settings section.
+- **Settings, Keyboard Shortcuts & Assistance** (after File Transfers, before Export / Import Sessions, 24 px
+  apart): a line with the title `View All Keyboard Shortcuts` (12 px), under it `See shortcuts for navigation, terminal
+  workspace, sessions, and explorer` (11 px, muted), and the outlined button at the right.
+- **The dialog:** 1080 x 640 (shrunk to fit the window as the app's other dialogs are), dark card `#181818` (adaptive)
+  with an 8 px radius, a 1.2 px border in the input-border colour and a shadow.
+  - Title bar, 44 px: keyboard icon (18 px), `Keyboard Shortcuts` (13 px, monospace, medium), a `x` button with the
+    tooltip `Close` at the right. Dragging the bar moves the dialog, a double click puts it back; Escape closes it.
+  - Search row: a 34 px field with a search icon and the hint `Type to search in keybindings`, a clear button while
+    there is text, and at its right a 32 px box with a keyboard and a filter icon (which do nothing, as in Dart). The
+    field has the focus when the dialog opens.
+  - Table header, 32 px: `Command`, `Keybinding`, `When`, `Source` (bold, 12 px).
+  - Rows, 7 px above and below, alternating `#181818` / `#1C1C1C`: the command, the keys as key caps with a `+`
+    between them (the strip scrolls sideways when too long), the `when` text in grey, the source in green for
+    `Smart-E HE`, blue for `Google Antigravity`, grey for the others.
+  - The search keeps the rows in which the query (lower-cased, trimmed empty = all) is part of the command, any key,
+    the `when` or the source.
+
+### 16.2 The parts
+
+- `nexus-app`: `shortcuts_help.rs` holds the table (`ShortcutEntry { command, keys, when, source }`) and the filter,
+  both pure and tested; `shell/shortcuts_dialog.rs` draws it with the app's modal and dialog-move helpers; the root
+  routes F1 and Ctrl+/ (`GlobalAction::ShowShortcuts`), the palette gets `PaletteEntry::ShowKeyboardShortcuts`, and the
+  Settings page gets the section. No change in `nexus-core`.
+- The table is copied from Dart's text, entry by entry, and each entry is checked against this app's code at build
+  time (16.3).
+
+### 16.3 Differences from Dart
+
+1. **Which rows.** The Dart table is not honest about the app: 26 rows (`Accept Inline Completion`, `Add Cursor Above`,
+   `Browser: ...`, source `System` / `Google Antigravity`) are editor and browser bindings copied from another program,
+   about 41 are for Runbooks, which this app has not, and a few are for keys this app does not take yet. Following the
+   rule of this port (nothing is shown until it works) only rows whose key does what the row says here are shown, each
+   checked in code and listed in the plan; the texts, key names and sources of those rows are Dart's. Rows for the
+   features built later are added with them.
+2. **F1 in the File Explorer.** In Dart the global handler runs first and returns true, so F1 opens this dialog even
+   there, and the Explorer's own help opens by `?` and by its help button (whose tooltip says `[F1/?]`). This app has
+   today F1 open the Explorer's help. It follows Dart: F1 opens this dialog everywhere; `?` and the button keep opening
+   the Explorer's help; its tooltip stays as Dart's.
+3. The monospace face is the app's (Dart's `Courier` is not on every machine).
+4. The row `File Explorer: Help / Shortcuts | F1` stays as Dart has it, though F1 now opens this dialog (as in Dart,
+   where it did so too).
+
+### 16.4 Not testable by me
+
+The look beside the Dart app (colours, row height, key caps, the title bar), the font, and Ctrl+/ on keyboard layouts
+where `/` is not a plain key. Logic is tested: the table, the filter, the keys and when they apply, the palette
+entry, the Settings button, drag, Escape and focus.
+
+### 16.5 Order
+
+1. The table and the filter (`shortcuts_help.rs`), with the check of each row against the code.
+2. The dialog and its open / close / drag / search tests.
+3. F1 and Ctrl+/ in the router (with the File Explorer change) and the palette entry.
+4. The Settings section and its button; the test that lists absent sections drops it.
+5. README, visual ledger, clippy, full tests, an independent review, release build and `--smoke`.
+
+### 16.6 Decisions for you
+
+1. **Only the rows that work** (about half of Dart's 105), as in 16.3 item 1, or **all 105 as Dart shows them**,
+   including the Runbook rows and the editor ones. I recommend the first.
+2. **F1 opens this dialog in the File Explorer too**, as Dart does (16.3 item 2).
+3. **The Settings section appears** with its button, as Dart (the test that says it is absent changes).
+
+Approved by the owner 2026-12-19: all three.
+
+### 16.7 Settled while building the shortcuts
+
+- Rows: 30 of Dart's 105, by Dart's number: 1-4, 6-11, 17-20, 54, 56, 83-90, 92-97. Row 22 (`Runbook: Focus Terminal`,
+  Alt+H) is left out too: the key works on the Nexus page but its row says Runbook. Each kept global and terminal row is
+  tied to the router / terminal key code by a test, so a row cannot outlive its key.
+- The dialog sits in the app's shared draggable frame (38 px title bar with the keyboard icon, `Keyboard Shortcuts`,
+  the close button), not Dart's own 44 px bar; the body (search row, table header, rows, key caps, colours, flex
+  4:3:4:2 in the header and 4:3:5:2 in the rows as Dart has them) is Dart's. It is at most 1080 x 640.
+- F1 takes any modifiers (as F11), `Ctrl+/` only without Shift and Alt. The File Explorer's own help is `?` (Shift+/)
+  and its help button, whose tooltip keeps Dart's `[F1/?]`.
+- `ShowKeyboardShortcuts` is the first palette command after the sessions; Dart's `New NexusFX Window`, which would
+  follow it, is not built.
+- The Settings tile is 72 px high at least (a two-line `ListTile`) and its outlined button is the 11 px label / 14 px
+  icon button in the input-border colour; whether Dart's is exactly that is on the visual list.
+- Two icons are new: `keyboard.svg` and `filter_list.svg` (Material, Apache-2.0).
+
+- Found by the review: the row `Nexus: Switch to SSH Tab 1-9` (`Alt 1-9`) is Dart's text, and in Dart too Alt+1..4
+  are the app's page keys first, so a tab 1..4 needs Shift. The row stays as Dart has it (a test pins both facts).
+  The `when` of `File Explorer: Help / Shortcuts` (`fileExplorerFocus`) and of `Quick Search Nodes` (`global`, not on
+  the File Explorer page) are Dart's words and stay. The Keybinding column scrolls sideways when the caps do not fit.

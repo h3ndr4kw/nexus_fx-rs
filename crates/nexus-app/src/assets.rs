@@ -157,6 +157,8 @@ icons! {
     Computer => "computer.svg",
     AddLink => "add_link.svg",
     KeyboardOutlined => "keyboard_outlined.svg",
+    Keyboard => "keyboard.svg",
+    FilterList => "filter_list.svg",
 }
 
 pub struct Assets;

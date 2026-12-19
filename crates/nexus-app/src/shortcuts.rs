@@ -53,6 +53,8 @@ pub enum GlobalAction {
     SelectTab(usize),
     /// Nexus page: Alt+H focuses the active terminal.
     FocusTerminal,
+    /// F1 (any modifiers) and Ctrl+/ : the Keyboard Shortcuts dialog.
+    ShowShortcuts,
 }
 
 /// What the router needs to know about the window.
@@ -68,7 +70,7 @@ pub struct RouteContext {
 /// "f11") with `mods`, or `None` when the key is not a global shortcut.
 ///
 /// Dart counts Meta as Ctrl. Keys that belong to later stages (Ctrl+Shift+N,
-/// F1, Ctrl+/, Ctrl+Shift+B, Ctrl+Shift+Space, Ctrl+Shift+Enter) are not
+/// Ctrl+Shift+B, Ctrl+Shift+Space, Ctrl+Shift+Enter) are not
 /// routed; they fall through to the focused view as before.
 pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAction> {
     if ctx.modal_open {
@@ -85,6 +87,8 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
             "space" if ctx.page != Page::FileExplorer => return Some(GlobalAction::QuickConnect),
             "0" => return Some(GlobalAction::FocusSidebar),
             "q" => return Some(GlobalAction::Quit),
+            // Not Shift+/ (`?`), not Alt: the Explorer's help keeps that.
+            "/" => return Some(GlobalAction::ShowShortcuts),
             _ => {}
         }
     }
@@ -116,6 +120,10 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
     // F11 takes any modifiers, as in Dart.
     if key == "f11" {
         return Some(GlobalAction::ToggleFullscreen);
+    }
+    // F1 too takes any modifiers, and comes before the sidebar's keys.
+    if key == "f1" {
+        return Some(GlobalAction::ShowShortcuts);
     }
     if ctx.sidebar_focused {
         if !ctrl && !shift && !alt {
@@ -282,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn f1_and_ctrl_slash_show_the_shortcuts() {
+        for page in [Page::Nexus, Page::FileExplorer, Page::Settings] {
+            let at = |key: &str, mods: Mods| route_global(key, mods, ctx(page));
+            assert_eq!(at("f1", PLAIN), Some(ShowShortcuts), "{page:?}");
+            // As F11, F1 takes any modifiers.
+            assert_eq!(at("f1", CTRL_SHIFT), Some(ShowShortcuts));
+            assert_eq!(at("f1", ALT), Some(ShowShortcuts));
+            assert_eq!(at("/", CTRL), Some(ShowShortcuts));
+            // Not with Shift (`?`), not with Alt, not plain: those are the pages' keys.
+            assert_eq!(at("/", PLAIN), None);
+            assert_eq!(at("/", CTRL_SHIFT), None);
+            assert_eq!(at("/", ALT), None);
+        }
+        // Not under a dialog, a menu or the palette.
+        let open = RouteContext { modal_open: true, sidebar_focused: false, page: Page::Nexus };
+        assert_eq!(route_global("f1", PLAIN, open), None);
+        assert_eq!(route_global("/", CTRL, open), None);
+        // With the sidebar focused it still shows them.
+        assert_eq!(sidebar("f1", PLAIN), Some(ShowShortcuts));
+    }
+
+    #[test]
     fn f11_toggles_fullscreen() {
         assert_eq!(route("f11", PLAIN), Some(ToggleFullscreen));
     }
@@ -367,8 +397,6 @@ mod tests {
         let alt = ALT;
         for (key, mods) in [
             ("n", CTRL_SHIFT),
-            ("f1", PLAIN),
-            ("/", CTRL),
             ("b", CTRL_SHIFT),
             ("space", CTRL_SHIFT),
             ("enter", CTRL_SHIFT),

@@ -10,6 +10,7 @@ mod sessions;
 mod settings;
 mod shell;
 mod shortcuts;
+mod shortcuts_help;
 mod terminal;
 mod theme;
 mod widgets;
