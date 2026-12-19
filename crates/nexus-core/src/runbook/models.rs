@@ -19,6 +19,9 @@ pub struct PlaybookBlock {
     pub target_node_override: Option<String>,
     pub last_executed_time: Option<DateTime<Utc>>,
     pub last_executed_target: Option<String>,
+    /// The words after the opening fence (```` ```bash ````); none for a new cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence_info: Option<String>,
 }
 
 impl PlaybookBlock {
@@ -31,6 +34,7 @@ impl PlaybookBlock {
             target_node_override: None,
             last_executed_time: None,
             last_executed_target: None,
+            fence_info: None,
         }
     }
 
@@ -43,6 +47,7 @@ impl PlaybookBlock {
             target_node_override: None,
             last_executed_time: None,
             last_executed_target: None,
+            fence_info: None,
         }
     }
 
@@ -55,6 +60,7 @@ impl PlaybookBlock {
             target_node_override: None,
             last_executed_time: None,
             last_executed_target: None,
+            fence_info: None,
         }
     }
 

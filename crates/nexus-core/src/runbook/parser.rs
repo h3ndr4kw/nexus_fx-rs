@@ -46,6 +46,7 @@ impl PlaybookParser {
         let mut blocks: Vec<PlaybookBlock> = Vec::new();
         let mut block_counter = 0usize;
         let mut in_code_block = false;
+        let mut fence_info = String::new();
         let mut current_code_lines: Vec<String> = Vec::new();
         let mut current_text_lines: Vec<String> = Vec::new();
 
@@ -84,10 +85,9 @@ impl PlaybookParser {
                     {
                         current_code_lines.pop();
                     }
-                    blocks.push(PlaybookBlock::new_script_cell(
-                        format!("block_{}", block_counter),
-                        current_code_lines.join("\n"),
-                    ));
+                    let mut cell = PlaybookBlock::new_script_cell(format!("block_{}", block_counter), current_code_lines.join("\n"));
+                    cell.fence_info = Some(fence_info.clone());
+                    blocks.push(cell);
                     block_counter += 1;
                     current_code_lines.clear();
                 } else {
@@ -96,6 +96,7 @@ impl PlaybookParser {
             } else if line.trim().starts_with("```") {
                 flush_text(&mut current_text_lines, &mut blocks, &mut block_counter);
                 in_code_block = true;
+                fence_info = line.trim()[3..].trim().to_string();
                 current_code_lines.clear();
             } else if let Some((level, heading_text)) = parse_markdown_heading(line.trim()) {
                 flush_text(&mut current_text_lines, &mut blocks, &mut block_counter);
@@ -119,10 +120,9 @@ impl PlaybookParser {
             {
                 current_code_lines.pop();
             }
-            blocks.push(PlaybookBlock::new_script_cell(
-                format!("block_{}", block_counter),
-                current_code_lines.join("\n"),
-            ));
+            let mut cell = PlaybookBlock::new_script_cell(format!("block_{}", block_counter), current_code_lines.join("\n"));
+            cell.fence_info = Some(fence_info.clone());
+            blocks.push(cell);
         } else {
             flush_text(&mut current_text_lines, &mut blocks, &mut block_counter);
         }
@@ -160,7 +160,8 @@ impl PlaybookParser {
                     out.push_str(&block.content);
                 }
                 PlaybookBlockType::ScriptCell => {
-                    out.push_str(&format!("```sh\n{}\n```", block.content.trim_end()));
+                    let info = block.fence_info.as_deref().unwrap_or("sh");
+                    out.push_str(&format!("```{info}\n{}\n```", block.content.trim_end()));
                 }
             }
         }
