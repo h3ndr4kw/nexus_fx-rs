@@ -5,6 +5,8 @@ pub mod root;
 pub mod sidebar;
 pub mod notify;
 pub mod taskbar;
+#[cfg(target_os = "windows")]
+pub mod toast_windows;
 pub mod title_bar;
 pub mod toast;
 pub mod transfer_bar;

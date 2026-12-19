@@ -837,6 +837,14 @@ impl SettingsPage {
         self.save(move |s| s.show_session_dialog_at_startup = show, cx);
     }
 
+    /// `setTransferNotifications`: the other value than the file holds when
+    /// the write happens, as for the startup box.
+    pub(crate) fn toggle_transfer_notifications(&mut self, cx: &mut Context<Self>) {
+        let on = !self.stored.transfer_notifications;
+        self.stored.transfer_notifications = on;
+        self.save(move |s| s.transfer_notifications = on, cx);
+    }
+
     /// The Terminal Font Size row: the list, "−", "+", and a sample of the
     /// terminal font at that size.
     fn render_font_size_row(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -1090,6 +1098,52 @@ impl SettingsPage {
             ))
     }
 
+    /// `CheckboxListTile` with a subtitle (dense, leading box): the whole
+    /// line toggles. Desktop notifications for file transfers.
+    fn render_notifications_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.global::<Theme>().palette();
+        let checked = self.stored.transfer_notifications;
+        let this = cx.weak_entity();
+        let box_this = this.clone();
+        div()
+            .id("settings-transfer-notifications-tile")
+            .debug_selector(|| "settings_transfer_notifications_tile".to_string())
+            .py(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |_: &ClickEvent, _, cx| {
+                let _ = this.update(cx, |page, cx| page.toggle_transfer_notifications(cx));
+            })
+            .child(div().debug_selector(|| "settings_transfer_notifications".to_string()).child(
+                checkbox("settings-transfer-notifications-box", checked).on_change(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = box_this.update(cx, |page, cx| page.toggle_transfer_notifications(cx));
+                }),
+            ))
+            .child(
+                div()
+                    .debug_selector(|| "settings_transfer_notifications_label".to_string())
+                    .ml(px(16.0))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.primary_text().hsla())
+                            .child("Desktop notifications for file transfers"),
+                    )
+                    .child(
+                        div().text_size(px(11.0)).text_color(p.muted().hsla()).child(
+                            "Only while NexusFX is in the background: when a copy/move longer than 10 s finishes, any transfer fails, or a name conflict needs your decision.",
+                        ),
+                    ),
+            )
+    }
+
     /// `CheckboxListTile` (dense, leading box): the whole line toggles.
     fn render_startup_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.global::<Theme>().palette();
@@ -1200,6 +1254,9 @@ impl Render for SettingsPage {
             .child(space(24.0))
             .child(section_title("Startup & Sessions", p))
             .child(self.render_startup_tile(cx))
+            .child(space(24.0))
+            .child(section_title("File Transfers", p))
+            .child(self.render_notifications_tile(cx))
             .child(space(24.0))
             .child(section_title("Export / Import Sessions", p))
             .child(space(8.0))
@@ -1490,6 +1547,26 @@ mod tests {
         click("settings_show_sessions_at_startup", cx);
         assert!(!stored(&root, cx).show_session_dialog_at_startup);
         assert!(!page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup));
+    }
+
+    #[gpui::test]
+    fn the_transfer_notifications_box_is_on_and_its_box_and_line_toggle_and_save(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert!(stored(&root, cx).transfer_notifications, "on by default, as in Dart");
+        // Between Startup & Sessions and the export buttons, with the note under the title.
+        let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        assert!(b("settings_startup_tile", cx).bottom() < b("settings_section:File Transfers", cx).top());
+        click("settings_transfer_notifications", cx);
+        assert!(!stored(&root, cx).transfer_notifications);
+        assert!(!page.read_with(cx, |p, _| p.stored.transfer_notifications));
+        click("settings_transfer_notifications_label", cx);
+        assert!(stored(&root, cx).transfer_notifications, "the line toggles too");
+        click("settings_transfer_notifications_label", cx);
+        assert!(!stored(&root, cx).transfer_notifications);
+        // It is the key Dart writes, and the startup box is not touched.
+        let text = std::fs::read_to_string(root.read_with(cx, |r, _| r.workspace().paths().settings_file())).unwrap();
+        assert!(text.contains("transfer_notifications: false"), "{text}");
+        assert!(stored(&root, cx).show_session_dialog_at_startup);
     }
 
     #[gpui::test]
@@ -3073,7 +3150,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_has_exactly_the_six_sections(cx: &mut TestAppContext) {
+    fn the_page_has_exactly_the_seven_sections(cx: &mut TestAppContext) {
         let (_root, _page, cx) = shown(cx);
         let tops: Vec<_> = [
             "settings_section:Theme & Font",
@@ -3081,6 +3158,7 @@ mod tests {
             "settings_section:Local Terminal",
             "settings_section:Logs",
             "settings_section:Startup & Sessions",
+            "settings_section:File Transfers",
             "settings_section:Export / Import Sessions",
         ]
         .into_iter()
@@ -3092,7 +3170,6 @@ mod tests {
             "settings_section:SSH Session Tab Beacon Indicator",
             "settings_section:Runbooks",
             "settings_section:Notebook Typography",
-            "settings_section:File Transfers",
             "settings_section:Keyboard Shortcuts & Assistance",
         ] {
             assert!(cx.debug_bounds(absent).is_none(), "{absent}");
@@ -3112,7 +3189,7 @@ mod tests {
         let (page, title) = (b("settings_page", cx), b("settings_section:Export / Import Sessions", cx));
         let (export, import) = (b("settings_export_sessions", cx), b("settings_import_sessions", cx));
         // 24 px under the tile of the section before, 8 px to the buttons.
-        assert_eq!(title.top() - b("settings_startup_tile", cx).bottom(), px(24.0));
+        assert_eq!(title.top() - b("settings_transfer_notifications_tile", cx).bottom(), px(24.0));
         assert_eq!((export.top() - title.bottom(), import.top()), (px(8.0), export.top()));
         // A row from the left, 12 px between the two.
         assert_eq!((export.left() - page.left(), import.left() - export.right()), (px(24.0), px(12.0)));

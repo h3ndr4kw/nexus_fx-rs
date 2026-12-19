@@ -4,6 +4,7 @@
 //! notification is `nexus_core::files::transfer::notify`.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use gpui::{Context, Task, Window};
@@ -21,6 +22,23 @@ pub trait Toaster: Send + Sync + 'static {
 /// Whether the window is the one the user is working in. In the background
 /// (another window in front, or minimized) a notification is wanted.
 type InFront = Box<dyn Fn(&Window) -> bool>;
+
+/// The notifications of this system. None in a test, which must never make a
+/// shortcut in the Start menu or show a toast; none off Windows.
+pub fn system_toaster() -> Arc<dyn Toaster> {
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        Arc::new(crate::shell::toast_windows::WindowsToaster::new())
+    }
+    #[cfg(any(not(target_os = "windows"), test))]
+    {
+        struct Silent;
+        impl Toaster for Silent {
+            fn show(&self, _: &str, _: &str, _: Arc<dyn Fn() + Send + Sync>) {}
+        }
+        Arc::new(Silent)
+    }
+}
 
 pub struct TransferNotifier {
     workspace: Workspace,

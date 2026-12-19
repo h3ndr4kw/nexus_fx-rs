@@ -23,6 +23,7 @@ use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::explorer::page::ExplorerPage;
+use crate::shell::notify::{TransferNotifier, system_toaster};
 use crate::shell::transfer_bar::TransferBar;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
@@ -166,6 +167,8 @@ pub struct Root {
     _nexus_events: gpui::Subscription,
     file_explorer_page: Entity<ExplorerPage>,
     transfer_bar: Entity<TransferBar>,
+    /// Tells of transfers while the window is in the background; it lives as long as the window.
+    _transfer_notifier: Entity<TransferNotifier>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
 }
@@ -202,6 +205,10 @@ impl Root {
             let workspace = workspace.clone();
             cx.new(|cx| TransferBar::new(workspace, cx))
         };
+        let transfer_notifier = {
+            let workspace = workspace.clone();
+            cx.new(|cx| TransferNotifier::new(workspace, system_toaster(), window, cx))
+        };
         // Alt+F4 and the system menu ask like the close button does.
         window.on_window_should_close(cx, |window, cx| {
             let Some(Some(root)) = window.root::<Root>() else { return true };
@@ -237,6 +244,7 @@ impl Root {
             _nexus_events: nexus_events,
             file_explorer_page,
             transfer_bar,
+            _transfer_notifier: transfer_notifier,
             settings_page,
             _settings_events: settings_events,
             workspace,
