@@ -30,6 +30,9 @@ Tests: plain text escaped, case, regex, invalid regex, empty match skipped, wide
 `TerminalHandle::{search, highlight}`. Measure `search` on a full buffer and record the time here.
 Tests: match in the scrollback, across a wrap, highlights follow scrolling, over a wrap above the viewport.
 
+Measured (release, 160 columns): 10,000 lines 75 ms; 200,000 lines 1.5 s with no match, 42 ms when the limit of
+5000 is met. Rows are read through the viewport: read from the top of the scrollback they took 48 s.
+
 ## Task 3: the bar (app)
 
 `terminal/find.rs`; `KeyAction::Find`; `TerminalColors.{search_hit, search_current}` (Dart values, painted at 0.35

@@ -74,15 +74,19 @@ impl Line {
 
 pub struct Pattern(Regex);
 
+/// The regular expression does not compile.
+#[derive(Debug)]
+pub struct InvalidPattern;
+
 impl Pattern {
     /// `None` for an empty query; `Err` for a regular expression that does not
     /// compile.
-    pub fn new(query: &SearchQuery) -> Result<Option<Pattern>, ()> {
+    pub fn new(query: &SearchQuery) -> Result<Option<Pattern>, InvalidPattern> {
         if query.text.is_empty() {
             return Ok(None);
         }
         let source = if query.regex { query.text.clone() } else { regex::escape(&query.text) };
-        RegexBuilder::new(&source).case_insensitive(!query.case_sensitive).build().map(|r| Some(Pattern(r))).map_err(|_| ())
+        RegexBuilder::new(&source).case_insensitive(!query.case_sensitive).build().map(|r| Some(Pattern(r))).map_err(|_| InvalidPattern)
     }
 
     /// Adds the matches of `line`; `false` once `out` is full.

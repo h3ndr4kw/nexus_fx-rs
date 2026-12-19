@@ -603,7 +603,7 @@ impl TerminalEngine for GhosttyEngine {
         let pattern = match Pattern::new(query) {
             Ok(Some(pattern)) => pattern,
             Ok(None) => return Found::default(),
-            Err(()) => return Found { invalid: true, ..Found::default() },
+            Err(_) => return Found { invalid: true, ..Found::default() },
         };
         let mut found = Found::default();
         let mut reader = Reader::new(&mut self.term);

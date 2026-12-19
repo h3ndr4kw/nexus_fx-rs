@@ -13,6 +13,9 @@ pub struct TerminalColors {
     pub selection: Rgb,
     /// Opacity of the selection tint over the cell background.
     pub selection_alpha: f32,
+    /// The find's matches and the current one, painted translucent.
+    pub search_hit: Rgb,
+    pub search_current: Rgb,
     /// black, red, green, yellow, blue, magenta, cyan, white, then the bright set.
     pub ansi: [Rgb; 16],
 }
@@ -56,6 +59,8 @@ pub fn builtin_colors(mode: TerminalThemeMode) -> Option<TerminalColors> {
             cursor: hex(0x60A5FA),
             selection: hex(0x60A5FA),
             selection_alpha: alpha(0x4760A5FA),
+            search_hit: hex(0x38BDF8),
+            search_current: hex(0x60A5FA),
             ansi: [
                 hex(0x16181E),
                 hex(0xF87171),
@@ -81,6 +86,8 @@ pub fn builtin_colors(mode: TerminalThemeMode) -> Option<TerminalColors> {
             cursor: hex(0xAEAFAD),
             selection: hex(0xAEAFAD),
             selection_alpha: alpha(0xAAAEAFAD),
+            search_hit: hex(0xFFFF2B),
+            search_current: hex(0x31FF26),
             ansi: XTERM_ANSI,
         }),
         TerminalThemeMode::HighContrast => Some(TerminalColors {
@@ -89,6 +96,8 @@ pub fn builtin_colors(mode: TerminalThemeMode) -> Option<TerminalColors> {
             cursor: hex(0xAEAFAD),
             selection: hex(0xAEAFAD),
             selection_alpha: alpha(0xFFAEAFAD),
+            search_hit: hex(0xFFFF2B),
+            search_current: hex(0x31FF26),
             ansi: XTERM_ANSI,
         }),
         TerminalThemeMode::MatrixGreen => Some(TerminalColors {
@@ -97,6 +106,8 @@ pub fn builtin_colors(mode: TerminalThemeMode) -> Option<TerminalColors> {
             cursor: hex(0x00FF66),
             selection: hex(0x00FF66),
             selection_alpha: alpha(0x5500FF66),
+            search_hit: hex(0x00E676),
+            search_current: hex(0x76FF03),
             ansi: [
                 hex(0x000000),
                 hex(0xFF4444),

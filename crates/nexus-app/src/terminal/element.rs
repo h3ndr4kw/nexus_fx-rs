@@ -11,6 +11,7 @@ use gpui::{
     PathBuilder, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, fill, outline, point, px,
     size,
 };
+use nexus_core::terminal::search::Match;
 use nexus_core::terminal::frame::{Frame, Rgb, Run};
 
 use super::box_drawing::{self, BoxShape, PointF, SizeF};
@@ -72,6 +73,7 @@ fn run_font(base: &Font, run: &Run, bold: FontWeight) -> Font {
 
 /// Paints the whole frame: background, cell backgrounds, selection, text,
 /// then the block cursor (filled when focused, a 1 px outline when not).
+#[allow(clippy::too_many_arguments)]
 pub fn terminal_element(
     frame: Arc<Frame>,
     colors: TerminalColors,
@@ -80,14 +82,39 @@ pub fn terminal_element(
     font: Font,
     bold: FontWeight,
     font_size: Pixels,
+    current: Option<Match>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
             paint_frame(&frame, &colors, metrics, focused, &font, bold, font_size, bounds, window, cx);
+            paint_matches(&frame, &colors, metrics, current, bounds, window);
         },
     )
     .size_full()
+}
+
+/// The rows of the viewport a match covers, each with its first column and
+/// the one after its last.
+fn match_spans(m: &Match, offset: usize, rows: usize, cols: u16) -> Vec<(usize, u16, u16)> {
+    (m.start_row.max(offset)..(m.end_row + 1).min(offset + rows))
+        .map(|row| {
+            let start = if row == m.start_row { m.start_col } else { 0 };
+            let end = if row == m.end_row { m.end_col } else { cols };
+            (row - offset, start, end.min(cols))
+        })
+        .collect()
+}
+
+/// The find's highlights, over the glyphs and so translucent.
+fn paint_matches(frame: &Frame, colors: &TerminalColors, m: TerminalMetrics, current: Option<Match>, bounds: Bounds<Pixels>, window: &mut Window) {
+    for found in &frame.highlights {
+        let tint = if current == Some(*found) { hsla(colors.search_current, 0.6) } else { hsla(colors.search_hit, 0.35) };
+        for (row, start, end) in match_spans(found, frame.scrollbar.offset, usize::from(frame.rows), frame.cols) {
+            let at = point(bounds.origin.x + m.cell_width * start as f32, bounds.origin.y + m.cell_height * row as f32);
+            window.paint_quad(fill(Bounds::new(at, size(m.cell_width * end.saturating_sub(start) as f32, m.cell_height)), tint));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -343,5 +370,18 @@ mod tests {
             segments(&r, Some(1)),
             vec![seg(0, 0, 1, None, false), seg(1, 1, 2, None, true), seg(2, 2, 4, None, false)]
         );
+    }
+}
+
+#[cfg(test)]
+mod match_tests {
+    use super::*;
+
+    #[test]
+    fn a_match_is_cut_to_the_rows_on_screen() {
+        let m = Match { start_row: 9, start_col: 7, end_row: 11, end_col: 2 };
+        assert_eq!(match_spans(&m, 10, 5, 10), [(0, 0, 10), (1, 0, 2)]);
+        assert_eq!(match_spans(&m, 9, 1, 10), [(0, 7, 10)]);
+        assert!(match_spans(&m, 12, 5, 10).is_empty());
     }
 }
