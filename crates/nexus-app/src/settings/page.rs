@@ -22,9 +22,10 @@ use nexus_core::workspace::Workspace;
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
-    FolderRow, StepRow, Taps, TileFont, TileLines, accent_outlined_button, can_step_down, can_step_up, control_row, filled_button, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
+    FolderRow, StepRow, Taps, TileFont, TileLines, accent_outlined_button, outlined_small_button, can_step_down, can_step_up, control_row, filled_button, folder_row, font_size_choices, font_size_label, note, outlined_button, percent, row_label,
     reset_button, section_title, space, square_button, step_row, stepped, tab_style_note, tab_width_label, text_button, tile_lines,
 };
+use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
 use crate::theme::Theme;
@@ -1098,6 +1099,45 @@ impl SettingsPage {
             ))
     }
 
+    /// The `ListTile` of Keyboard Shortcuts & Assistance: a title, a note, and
+    /// the outlined button at the right.
+    fn render_shortcuts_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.global::<Theme>().palette();
+        div()
+            .debug_selector(|| "settings_shortcuts_tile".to_string())
+            .min_h(px(72.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(12.0)).text_color(p.primary_text().hsla()).child("View All Keyboard Shortcuts"))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(p.muted().hsla())
+                            .child("See shortcuts for navigation, terminal workspace, sessions, and explorer"),
+                    ),
+            )
+            .child(outlined_small_button(
+                "settings_view_shortcuts",
+                IconName::KeyboardOutlined,
+                "View Shortcuts (F1)",
+                |window, cx| {
+                    window.defer(cx, |window, cx| {
+                        ShortcutsDialog::open(window, cx);
+                    });
+                },
+                &self.taps,
+                p,
+            ))
+    }
+
     /// `CheckboxListTile` with a subtitle (dense, leading box): the whole
     /// line toggles. Desktop notifications for file transfers.
     fn render_notifications_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1257,6 +1297,9 @@ impl Render for SettingsPage {
             .child(space(24.0))
             .child(section_title("File Transfers", p))
             .child(self.render_notifications_tile(cx))
+            .child(space(24.0))
+            .child(section_title("Keyboard Shortcuts & Assistance", p))
+            .child(self.render_shortcuts_tile(cx))
             .child(space(24.0))
             .child(section_title("Export / Import Sessions", p))
             .child(space(8.0))
@@ -1547,6 +1590,20 @@ mod tests {
         click("settings_show_sessions_at_startup", cx);
         assert!(!stored(&root, cx).show_session_dialog_at_startup);
         assert!(!page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup));
+    }
+
+    #[gpui::test]
+    fn the_shortcuts_button_opens_the_dialog(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        // After File Transfers, 24 px under its tile, the note under the title.
+        assert_eq!(b("settings_section:Keyboard Shortcuts & Assistance", cx).top() - b("settings_transfer_notifications_tile", cx).bottom(), px(24.0));
+        let button = b("settings_view_shortcuts", cx);
+        assert!(button.left() > b("settings_shortcuts_tile", cx).center().x, "the button is at the right");
+        click("settings_view_shortcuts", cx);
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(cx.debug_bounds("shortcuts_dialog").is_some());
     }
 
     #[gpui::test]
@@ -3150,7 +3207,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_has_exactly_the_seven_sections(cx: &mut TestAppContext) {
+    fn the_page_has_exactly_the_eight_sections(cx: &mut TestAppContext) {
         let (_root, _page, cx) = shown(cx);
         let tops: Vec<_> = [
             "settings_section:Theme & Font",
@@ -3159,6 +3216,7 @@ mod tests {
             "settings_section:Logs",
             "settings_section:Startup & Sessions",
             "settings_section:File Transfers",
+            "settings_section:Keyboard Shortcuts & Assistance",
             "settings_section:Export / Import Sessions",
         ]
         .into_iter()
@@ -3170,7 +3228,6 @@ mod tests {
             "settings_section:SSH Session Tab Beacon Indicator",
             "settings_section:Runbooks",
             "settings_section:Notebook Typography",
-            "settings_section:Keyboard Shortcuts & Assistance",
         ] {
             assert!(cx.debug_bounds(absent).is_none(), "{absent}");
         }
@@ -3189,7 +3246,7 @@ mod tests {
         let (page, title) = (b("settings_page", cx), b("settings_section:Export / Import Sessions", cx));
         let (export, import) = (b("settings_export_sessions", cx), b("settings_import_sessions", cx));
         // 24 px under the tile of the section before, 8 px to the buttons.
-        assert_eq!(title.top() - b("settings_transfer_notifications_tile", cx).bottom(), px(24.0));
+        assert_eq!(title.top() - b("settings_shortcuts_tile", cx).bottom(), px(24.0));
         assert_eq!((export.top() - title.bottom(), import.top()), (px(8.0), export.top()));
         // A row from the left, 12 px between the two.
         assert_eq!((export.left() - page.left(), import.left() - export.right()), (px(24.0), px(12.0)));
