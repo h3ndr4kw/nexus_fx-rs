@@ -188,3 +188,17 @@ fn a_changed_cell_no_longer_says_it_was_sent(cx: &mut TestAppContext) {
     keys(cx, "x");
     assert_eq!(sent_to(&side, cx), None);
 }
+
+#[gpui::test]
+fn a_zoom_changed_in_settings_reaches_the_open_notebook(cx: &mut TestAppContext) {
+    let (_root, side, _id, cx) = open(cx, 1, true);
+    let zoom = |cx: &mut VisualTestContext| side.read_with(cx, |s, _| s.zoom);
+    side.update(cx, |s, cx| s.step_zoom(2, cx));
+    cx.run_until_parked();
+    assert_eq!(zoom(cx), 1.2);
+    let store = side.read_with(cx, |s, _| s.workspace.settings());
+    nexus_core::settings::SettingsStore::update_blocking(&store, |s| s.notebook_zoom = 1.0).unwrap();
+    side.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(zoom(cx), 1.0);
+}

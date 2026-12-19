@@ -98,6 +98,9 @@ pub struct RunbookSidebar {
     pub(crate) width: Rc<Cell<f32>>,
     /// The notebook zoom, shown at once; Settings follows.
     pub(crate) zoom: f64,
+    /// The stored zoom as last taken, to see it changed from outside.
+    seen_zoom: f64,
+    zoom_writes: usize,
     pub(crate) editing: Editing,
     /// The file and cell being sent.
     pub(crate) running: Option<(String, String)>,
@@ -130,6 +133,8 @@ impl RunbookSidebar {
             pending_g: false,
             width: Rc::new(Cell::new(0.0)),
             zoom: 1.0,
+            seen_zoom: 1.0,
+            zoom_writes: 0,
             editing: Editing::default(),
             running: None,
             sent_is_stale: false,
@@ -137,6 +142,7 @@ impl RunbookSidebar {
             notebook_targets: HashMap::new(),
         };
         this.zoom = this.stored_zoom();
+        this.seen_zoom = this.zoom;
         let (root, create) = this.resolved_root();
         this.root = root;
         this.make_root(create);
@@ -209,8 +215,17 @@ impl RunbookSidebar {
             .detach();
     }
 
-    /// `didUpdateWidget`: the folder in Settings changed under the open sidebar.
-    fn follow_settings(&mut self, look: &Look) {
+    /// `didUpdateWidget`: the folder in Settings changed under the open sidebar,
+    /// or the zoom did ("Reset to defaults").
+    fn follow_settings(&mut self, look: &mut Look) {
+        let stored = self.stored_zoom();
+        // While a zoom of this sidebar is being written the file is behind it.
+        if self.zoom_writes == 0 && stored != self.seen_zoom {
+            self.seen_zoom = stored;
+            self.zoom = stored;
+            look.zoom = stored;
+            look.typography.zoom = stored;
+        }
         if look.root != self.root {
             self.root = look.root.clone();
             self.make_root(look.create_root);
@@ -323,7 +338,18 @@ impl RunbookSidebar {
     pub(crate) fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.zoom = zoom;
-        self.write_settings(cx, move |s| s.notebook_zoom = zoom);
+        self.zoom_writes += 1;
+        let store = self.workspace.settings();
+        cx.spawn(async move |this, cx| {
+            // A store that failed to load is read-only; its banner says so.
+            let _ = cx.background_executor().spawn(async move { SettingsStore::update_blocking(&store, move |s| s.notebook_zoom = zoom) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.zoom_writes -= 1;
+                this.seen_zoom = this.stored_zoom();
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -503,8 +529,8 @@ impl RunbookSidebar {
 
 impl Render for RunbookSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self.look(window);
-        self.follow_settings(&look);
+        let mut look = self.look(window);
+        self.follow_settings(&mut look);
         let p = cx.global::<Theme>().palette();
         let measured = self.width.clone();
         let view = cx.entity_id();
