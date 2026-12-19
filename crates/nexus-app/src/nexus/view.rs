@@ -11,11 +11,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
 };
-use nexus_core::settings::TabStyle;
+use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::assets::IconName;
@@ -26,6 +26,7 @@ use crate::nexus::tab_strip::{
 use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
+use crate::runbook::{RunbookEvent, RunbookSidebar};
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::{TerminalEvent, TerminalView, log_failed_text};
@@ -60,8 +61,28 @@ pub struct NexusView {
     strip_widths: [Rc<Cell<f32>>; 2],
     /// Width of the status bar at the last paint: narrow bars drop items.
     bar_width: Rc<Cell<f32>>,
+    /// The runbook sidebar, made when it is first shown and kept after (Dart's
+    /// `keepAlive`), so its open documents stay.
+    runbook: Option<Entity<RunbookSidebar>>,
+    runbook_visible: bool,
+    /// `right_sidebar_width`, as the page shows it (Settings is saved after).
+    runbook_width: f32,
+    /// Pointer x and sidebar width when a drag of its handle started.
+    runbook_drag: Option<(f32, f32)>,
+    _runbook_events: Option<Subscription>,
     _events: Task<()>,
 }
+
+/// The sidebar's width goes from 320 to 1200, and 440 is the default.
+const RUNBOOK_MIN_WIDTH: f32 = 320.0;
+const RUNBOOK_MAX_WIDTH: f32 = 1200.0;
+const RUNBOOK_DEFAULT_WIDTH: f32 = 440.0;
+/// The step of the Alt+Shift keys.
+const RUNBOOK_STEP: f32 = 40.0;
+/// `SidebarResizeHandle.width`.
+const RUNBOOK_HANDLE: f32 = 5.0;
+/// The terminals keep at least this much of the page.
+const RUNBOOK_KEEP_MAIN: f32 = 400.0;
 
 impl EventEmitter<NexusEvent> for NexusView {}
 
@@ -85,7 +106,162 @@ impl NexusView {
             hovered: None,
             strip_widths: Default::default(),
             bar_width: Default::default(),
+            runbook: None,
+            runbook_visible: false,
+            runbook_width: RUNBOOK_DEFAULT_WIDTH,
+            runbook_drag: None,
+            _runbook_events: None,
             _events: task,
+        }
+    }
+
+    // ---- the runbook sidebar ----
+
+    /// `isRightSidebarVisible`.
+    pub fn runbook_visible(&self) -> bool {
+        self.runbook_visible
+    }
+
+    /// The keyboard is in the sidebar (`_sidebarKey.currentState?.isFocused`).
+    pub fn runbook_focused(&self, window: &Window, cx: &App) -> bool {
+        self.runbook_visible && self.runbook.as_ref().is_some_and(|r| r.read(cx).is_focused(window, cx))
+    }
+
+    /// The sidebar entity, made on first use.
+    fn runbook_entity(&mut self, cx: &mut Context<Self>) -> Entity<RunbookSidebar> {
+        if let Some(existing) = &self.runbook {
+            return existing.clone();
+        }
+        let workspace = self.workspace.clone();
+        let entity = cx.new(|cx| RunbookSidebar::new(workspace, cx));
+        self._runbook_events = Some(cx.subscribe(&entity, |this, _, event: &RunbookEvent, cx| match event {
+            RunbookEvent::Toast(text, kind, duration) => cx.emit(NexusEvent::Toast(text.clone(), *kind, *duration)),
+            RunbookEvent::Close => {
+                // The close button goes back to the terminal.
+                this.runbook_visible = false;
+                this.focus_pending = true;
+                cx.notify();
+            }
+        }));
+        self.runbook_width = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            (settings.get().right_sidebar_width as f32).clamp(RUNBOOK_MIN_WIDTH, RUNBOOK_MAX_WIDTH)
+        };
+        self.runbook = Some(entity.clone());
+        entity
+    }
+
+    /// `toggleRightSidebar`: shown, it takes the keyboard; hidden, the terminal does.
+    pub fn toggle_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.runbook_visible {
+            self.runbook_visible = false;
+            self.focus_active(window, cx);
+        } else {
+            let sidebar = self.runbook_entity(cx);
+            self.runbook_visible = true;
+            sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Alt+L: shown if it was hidden, and focused.
+    pub fn focus_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sidebar = self.runbook_entity(cx);
+        self.runbook_visible = true;
+        sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
+        cx.notify();
+    }
+
+    /// `setRightSidebarWidth(persist: true)`.
+    fn set_runbook_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = width.clamp(RUNBOOK_MIN_WIDTH, RUNBOOK_MAX_WIDTH);
+        self.runbook_width = width;
+        let store = self.workspace.settings();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = SettingsStore::update_blocking(&store, move |s| s.right_sidebar_width = width as f64);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// Alt+Shift+Left/H widen the sidebar, Alt+Shift+Right/L narrow it.
+    pub fn step_runbook_width(&mut self, wider: bool, cx: &mut Context<Self>) {
+        if self.runbook_visible {
+            let next = if wider { self.runbook_width + RUNBOOK_STEP } else { self.runbook_width - RUNBOOK_STEP };
+            self.set_runbook_width(next, cx);
+        }
+    }
+
+    /// Alt+= .
+    pub fn reset_runbook_width(&mut self, cx: &mut Context<Self>) {
+        if self.runbook_visible {
+            self.set_runbook_width(RUNBOOK_DEFAULT_WIDTH, cx);
+        }
+    }
+
+    /// `_rightSidebarWidth`: the saved width, but the terminals keep 400 px
+    /// beside the left sidebar.
+    fn runbook_shown_width(&self, window: &Window) -> f32 {
+        let left = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.get().left_sidebar_width as f32
+        };
+        let room = f32::from(window.viewport_size().width) - left - RUNBOOK_KEEP_MAIN;
+        self.runbook_width.clamp(0.0, room.max(240.0))
+    }
+
+    fn runbook_handle(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.runbook_drag.is_some();
+        div()
+            .id("runbook_sidebar_drag_handle")
+            .debug_selector(|| "runbook_sidebar_drag_handle".to_string())
+            .flex_shrink_0()
+            .w(px(RUNBOOK_HANDLE))
+            .h_full()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|s| s.bg(p.primary.with_alpha(0.35).hsla()))
+            .when(dragging, |d| d.bg(p.primary.with_alpha(0.5).hsla()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if e.click_count >= 2 {
+                        this.runbook_drag = None;
+                        this.set_runbook_width(RUNBOOK_DEFAULT_WIDTH, cx);
+                    } else {
+                        let width = this.runbook_shown_width(window);
+                        this.runbook_drag = Some((f32::from(e.position.x), width));
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn runbook_drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start_x, start_width)) = self.runbook_drag else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.runbook_drag_end(cx);
+            return;
+        }
+        // The sidebar is on the right: dragging left makes it wider.
+        let width = (start_width + start_x - f32::from(e.position.x)).clamp(RUNBOOK_MIN_WIDTH, RUNBOOK_MAX_WIDTH);
+        if width != self.runbook_width {
+            self.runbook_width = width;
+            cx.notify();
+        }
+    }
+
+    fn runbook_drag_end(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, start)) = self.runbook_drag.take() {
+            // A click that moved nothing saves nothing.
+            if self.runbook_width != start {
+                self.set_runbook_width(self.runbook_width, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -710,9 +886,19 @@ impl Render for NexusView {
         let p = theme.palette();
         let t = theme.terminal_colors().background;
         let body = Rgba8::rgb(t.0, t.1, t.2);
-        let root = div().debug_selector(|| "nexus-page".to_string()).id("nexus-page").size_full().track_focus(&self.focus);
+        let dragging_runbook = self.runbook_drag.is_some();
+        let root = div()
+            .debug_selector(|| "nexus-page".to_string())
+            .id("nexus-page")
+            .size_full()
+            .track_focus(&self.focus)
+            .when(dragging_runbook, |d| {
+                d.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.runbook_drag_move(e, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.runbook_drag_end(cx)))
+            });
+        let docked = self.runbook_docked(window, p, cx);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
-            return root.child(empty_state(p));
+            return root.flex().flex_row().child(div().flex_1().min_w_0().h_full().child(empty_state(p))).children(docked);
         }
         let style = self.tab_style();
         let panes = if self.tabs.is_split() {
@@ -727,7 +913,32 @@ impl Render for NexusView {
         } else {
             div().flex_1().min_h_0().flex().child(self.pane_body(Pane::Left, p, cx))
         };
-        root.flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx))
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx));
+        root.flex().flex_row().child(main).children(docked)
+    }
+}
+
+impl NexusView {
+    /// The sidebar docked beside the page: its drag handle and the framed panel.
+    /// Empty when it is hidden.
+    fn runbook_docked(&mut self, window: &Window, p: &AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.runbook_visible {
+            return None;
+        }
+        let sidebar = self.runbook.clone()?;
+        let width = self.runbook_shown_width(window);
+        Some(
+            div()
+                .id("runbook-dock")
+                .debug_selector(|| "runbook-dock".to_string())
+                .flex_shrink_0()
+                .h_full()
+                .flex()
+                .flex_row()
+                .child(self.runbook_handle(p, cx))
+                .child(div().w(px(width)).h_full().pt(px(3.0)).pb(px(3.0)).pr(px(3.0)).child(sidebar))
+                .into_any_element(),
+        )
     }
 }
 

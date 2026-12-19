@@ -245,11 +245,12 @@ impl TextSetting {
 /// The name the save dialog of the export offers (`suggestedName`).
 const EXPORT_NAME: &str = "nexus_fx_sessions.json";
 
-/// The two folders of the Logs section.
+/// The folders of the Logs section, and the one of the Runbooks section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FolderSetting {
     Logs,
     Sessions,
+    Runbooks,
 }
 
 impl FolderSetting {
@@ -257,6 +258,7 @@ impl FolderSetting {
         match self {
             FolderSetting::Logs => &s.logs_folder,
             FolderSetting::Sessions => &s.sessions_folder,
+            FolderSetting::Runbooks => &s.runbook_folder,
         }
     }
 
@@ -264,6 +266,7 @@ impl FolderSetting {
         match self {
             FolderSetting::Logs => s.logs_folder = folder,
             FolderSetting::Sessions => s.sessions_folder = folder,
+            FolderSetting::Runbooks => s.runbook_folder = folder,
         }
     }
 }
@@ -687,6 +690,7 @@ impl SettingsPage {
         let default = match setting {
             FolderSetting::Logs => paths.default_logs_dir(),
             FolderSetting::Sessions => paths.default_sessions_dir(),
+            FolderSetting::Runbooks => paths.default_runbook_dir(),
         };
         (default.display().to_string(), true)
     }
@@ -1054,6 +1058,7 @@ impl SettingsPage {
                 "settings_sessions_folder_reset",
                 "Sessions folder",
             ),
+            FolderSetting::Runbooks => ("settings_runbook_folder", "settings_runbook_folder_choose", "settings_runbook_folder_reset", "Runbook folder"),
         };
         folder_row(
             FolderRow { key, choose: choose_id, reset: reset_id, title, folder, is_default, lines },
@@ -1278,6 +1283,9 @@ impl Render for SettingsPage {
             .child(control_row("Tab Style:", "settings_nexus_tab_style", self.tab_style.clone(), p))
             .child(space(10.0))
             .child(control_row("Tab Width:", "settings_nexus_tab_width", self.tab_width.clone(), p))
+            .child(space(24.0))
+            .child(section_title("Runbooks", p))
+            .child(self.render_folder_row(FolderSetting::Runbooks, tile, p, cx))
             .child(space(24.0))
             .child(section_title("Local Terminal", p))
             .child(self.render_local_shell(p, cx))
@@ -3207,11 +3215,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_has_exactly_the_eight_sections(cx: &mut TestAppContext) {
+    fn the_page_has_exactly_the_nine_sections(cx: &mut TestAppContext) {
         let (_root, _page, cx) = shown(cx);
         let tops: Vec<_> = [
             "settings_section:Theme & Font",
             "settings_section:Session Tabs",
+            "settings_section:Runbooks",
             "settings_section:Local Terminal",
             "settings_section:Logs",
             "settings_section:Startup & Sessions",
@@ -3226,7 +3235,6 @@ mod tests {
         // The sections of Dart's screen whose features this app has not.
         for absent in [
             "settings_section:SSH Session Tab Beacon Indicator",
-            "settings_section:Runbooks",
             "settings_section:Notebook Typography",
         ] {
             assert!(cx.debug_bounds(absent).is_none(), "{absent}");

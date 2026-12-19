@@ -39,8 +39,6 @@ pub const MONO: &str = "Courier New";
 pub enum RunbookEvent {
     /// The close button of the tab bar.
     Close,
-    /// `onFocusNexusTerminal`: the keyboard goes back to the terminal.
-    FocusTerminal,
     Toast(SharedString, ToastKind, Duration),
 }
 
@@ -64,7 +62,6 @@ pub struct Look {
     pub render_markdown: bool,
     pub zoom: f64,
     pub tab_style: TabStyle,
-    pub terminal_font: String,
 }
 
 pub struct RunbookSidebar {
@@ -123,10 +120,6 @@ impl RunbookSidebar {
         this
     }
 
-    pub fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
-    }
-
     /// `isFocused`: the keyboard is in the sidebar.
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
@@ -139,12 +132,6 @@ impl RunbookSidebar {
             self.select_node(0, cx);
         }
         cx.notify();
-    }
-
-    /// `unfocusSidebar`.
-    pub fn unfocus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(RunbookEvent::FocusTerminal);
-        let _ = window;
     }
 
     // ---- settings ----
@@ -184,7 +171,6 @@ impl RunbookSidebar {
             render_markdown: s.notebook_render_markdown,
             zoom: self.zoom,
             tab_style: s.nexus_tab_style,
-            terminal_font,
         }
     }
 
