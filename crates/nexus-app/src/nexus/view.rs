@@ -18,6 +18,7 @@ use gpui::{
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
 use crate::nexus::status_bar::{bar_state, render_status_bar};
 use crate::nexus::tab_strip::{
@@ -70,6 +71,8 @@ pub struct NexusView {
     /// Pointer x and sidebar width when a drag of its handle started.
     runbook_drag: Option<(f32, f32)>,
     _runbook_events: Option<Subscription>,
+    /// The script being sent.
+    pub(crate) runbook_run: Option<Run>,
     _events: Task<()>,
 }
 
@@ -111,13 +114,17 @@ impl NexusView {
             runbook_width: RUNBOOK_DEFAULT_WIDTH,
             runbook_drag: None,
             _runbook_events: None,
+            runbook_run: None,
             _events: task,
         }
     }
 
     // ---- the runbook sidebar ----
 
-    #[cfg(test)]
+    pub(crate) fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
     pub fn runbook(&self) -> Option<&Entity<RunbookSidebar>> {
         self.runbook.as_ref()
     }
@@ -138,13 +145,16 @@ impl NexusView {
     }
 
     /// The sidebar entity, made on first use.
-    fn runbook_entity(&mut self, cx: &mut Context<Self>) -> Entity<RunbookSidebar> {
+    fn runbook_entity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<RunbookSidebar> {
         if let Some(existing) = &self.runbook {
             return existing.clone();
         }
         let workspace = self.workspace.clone();
         let entity = cx.new(|cx| RunbookSidebar::new(workspace, cx));
-        self._runbook_events = Some(cx.subscribe(&entity, |this, _, event: &RunbookEvent, cx| match event {
+        self._runbook_events = Some(cx.subscribe_in(&entity, window, |this, sidebar, event: &RunbookEvent, window, cx| match event {
+            RunbookEvent::Run(request) => this.run_script(sidebar.clone(), request.clone(), window, cx),
+            RunbookEvent::Stop => this.stop_run(cx),
+            RunbookEvent::PickTarget(request) => this.pick_target(sidebar.clone(), request.clone(), window, cx),
             RunbookEvent::Toast(text, kind, duration) => cx.emit(NexusEvent::Toast(text.clone(), *kind, *duration)),
             RunbookEvent::Close => {
                 // The close button goes back to the terminal.
@@ -168,7 +178,7 @@ impl NexusView {
             self.runbook_visible = false;
             self.focus_active(window, cx);
         } else {
-            let sidebar = self.runbook_entity(cx);
+            let sidebar = self.runbook_entity(window, cx);
             self.runbook_visible = true;
             sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
         }
@@ -177,7 +187,7 @@ impl NexusView {
 
     /// Alt+L: shown if it was hidden, and focused.
     pub fn focus_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sidebar = self.runbook_entity(cx);
+        let sidebar = self.runbook_entity(window, cx);
         self.runbook_visible = true;
         sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
         cx.notify();
@@ -276,7 +286,7 @@ impl NexusView {
         }
     }
 
-    #[cfg(test)]
+    
     pub fn tabs(&self) -> &Tabs {
         &self.tabs
     }

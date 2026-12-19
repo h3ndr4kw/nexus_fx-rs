@@ -101,8 +101,8 @@ holds.
 
 Not there yet, though the Dart app's screen has them:
 
-- **Runbooks, in part:** the sidebar reads and edits notebooks (see Runbooks below); running a script cell, and
-  the Notebook Typography and `Show send progress` settings are not built yet.
+- **Runbooks, in part:** the sidebar reads, edits and runs notebooks (see Runbooks below); the Command Pane (and so
+  running a cell on several nodes at once) and the Notebook Typography and `Show send progress` settings are not built yet.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.
@@ -114,8 +114,8 @@ included (as `enc:v1:` values).
 
 `F1` (with any modifier) or `Ctrl+/`, the palette entry `Show Keyboard Shortcuts`, or the button in Settings opens
 a table of the shortcuts (Command, Keybinding, When, Source) with a search over all four columns. Dart's table is
-fixed text of 105 rows, and most of them name keys this app does not have (running a runbook, editor and
-browser bindings of another program); this one shows the 72 rows whose key does what the row says here, with Dart's
+fixed text of 105 rows, and most of them name keys this app does not have (the Command Pane, editor and
+browser bindings of another program); this one shows the 75 rows whose key does what the row says here, with Dart's
 words. The dialog can
 be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
 
@@ -146,6 +146,13 @@ focuses it, `Alt+H` goes back to the terminal, `Alt+Shift+Left/Right` (or `H`/`L
   `Ctrl+W` closes the tab. A tab with changes shows `*`. A file that was changed by something else since it was opened
   is written over only when you save a second time. **Closing a tab, or the app, drops changes that were not saved**
   (as in Dart). `Ctrl+F` finds in the document (`Enter` / `Shift+Enter` step, `Esc` closes).
+- **Running:** the play button of a script cell, or `Ctrl+Enter` / `Shift+Enter`, sends it to a terminal: every line
+  in turn, each when the shell is back at a prompt (after 15 s the next one goes anyway; this computer's shell is not
+  waited for). With text selected in the cell only the selected lines are sent. It runs on **the active tab** unless
+  another connected session is chosen for the notebook (`Shift+T`, or `Run on:` on the toolbar) or for one cell (`t`);
+  the choice is kept while the app runs, not in the file. With `Show send progress` (Settings, Runbooks) a dialog
+  shows each line and `Esc` cancels; without it, the button of the cell being sent stops it. One script is sent at a
+  time. A target that is not connected is not opened for you: open the session and send again.
 
 ## File Explorer
 

@@ -149,7 +149,8 @@ impl RunbookSidebar {
                 .into_any_element();
         }
         let Some(doc) = &tab.doc else { return div().into_any_element() };
-        let toolbar = self.document_toolbar(&tab.name, doc.is_modified, tab.saved, look, p, cx);
+        let target = doc.blocks.iter().any(|b| b.block_type == PlaybookBlockType::ScriptCell).then(|| self.notebook_target(doc));
+        let toolbar = self.document_toolbar(&tab.name, doc.is_modified, tab.saved, target, look, p, cx);
         let find_bar = self.find_bar(p, cx);
         let query = self.query(cx);
         let active_match = self.active_match();
@@ -179,7 +180,12 @@ impl RunbookSidebar {
                     PlaybookBlockType::Text => {
                         text_block(block, i, look, &theme, base.as_deref(), selected, followed_by_script, &marks, editor, p, cx)
                     }
-                    PlaybookBlockType::ScriptCell => script_cell(block, look, selected, preceded_by_text, &marks, editor, p),
+                    PlaybookBlockType::ScriptCell => {
+                        let code = script_cell(block, look, selected, preceded_by_text, &marks, editor, p);
+                        let top = if preceded_by_text { 6.0 } else { 14.0 };
+                        let overridden = block.target_node_override.is_some();
+                        self.script_controls(i, block, self.cell_target(doc, block), overridden, top, &doc.file_path, code, p, cx)
+                    }
                 };
                 self.block_frame(i, &ids[i], body, p, cx)
             })
@@ -217,7 +223,8 @@ impl RunbookSidebar {
     }
 
     /// `_buildDocumentToolbar`: the file's icon and name, and the zoom chip.
-    fn document_toolbar(&self, name: &str, modified: bool, saved: bool, look: &Look, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn document_toolbar(&self, name: &str, modified: bool, saved: bool, target: Option<String>, look: &Look, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let color = if saved {
             p.primary
         } else if modified {
@@ -266,6 +273,26 @@ impl RunbookSidebar {
             .child(svg().path(file_icon(name).path()).size(px(14.0)).flex_shrink_0().mr(px(6.0)).text_color(p.primary.hsla()))
             .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(11.0)).text_color(color.hsla()).child(SharedString::from(label)))
             .child(self.image_button(cx))
+            .children(target.map(|target| {
+                div()
+                    .id("runbook_notebook_target")
+                    .debug_selector(|| "runbook_notebook_target".to_string())
+                    .ml(px(6.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .max_w(px(160.0))
+                    .truncate()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(p.input_border.hsla())
+                    .cursor_pointer()
+                    .font_family(MONO)
+                    .text_size(px(11.0))
+                    .text_color(p.dim_text(0.8).hsla())
+                    .tooltip(dart_tooltip("Where the notebook's cells run (Shift+T)"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_notebook_target(cx)))
+                    .child(SharedString::from(format!("Run on: {target}")))
+            }))
             .children(chip)
             .children(self.command_chips(p))
             .into_any_element()

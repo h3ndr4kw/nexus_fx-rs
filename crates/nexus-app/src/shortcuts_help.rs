@@ -12,7 +12,7 @@ pub struct ShortcutEntry {
     pub source: &'static str,
 }
 
-pub const SHORTCUTS: [ShortcutEntry; 72] = [
+pub const SHORTCUTS: [ShortcutEntry; 75] = [
     ShortcutEntry { command: "Command Palette", keys: &["Ctrl", "Shift", "P"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Quick Search Nodes", keys: &["Ctrl", "Space"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Sidebar", keys: &["Ctrl", "B"], when: "global", source: "Smart-E HE" },
@@ -39,6 +39,7 @@ pub const SHORTCUTS: [ShortcutEntry; 72] = [
     ShortcutEntry { command: "Runbook Files: Navigate Up/Down", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookFilesFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Files: Expand/Open File", keys: &["l", "or", "Enter"], when: "runbookFilesFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Files: Collapse/Parent", keys: &["h", "or", "←"], when: "runbookFilesFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Cell: Execute Script", keys: &["Ctrl", "Enter", "or", "Shift", "Enter"], when: "runbookCellFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Zoom In", keys: &["Ctrl", "="], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Zoom Out", keys: &["Ctrl", "-"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Add Script Cell Above", keys: &["a", "or", "Ctrl", "Alt", "A"], when: "runbookDocFocused", source: "Smart-E HE" },
@@ -47,6 +48,8 @@ pub const SHORTCUTS: [ShortcutEntry; 72] = [
     ShortcutEntry { command: "Runbook Doc: Add Text Box Below", keys: &["Shift", "B", "or", "Ctrl", "Alt", "Shift", "B"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Navigate Cells", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Edit Selected Cell", keys: &["Enter"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Set Notebook Target", keys: &["Shift", "T"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Set Target for Selected Cell", keys: &["t"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Exit Edit Mode", keys: &["Escape"], when: "runbookCellFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Delete Selected Cell", keys: &["d", "or", "Ctrl", "Alt", "D"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Yank (Copy) Block", keys: &["y"], when: "runbookDocFocused", source: "Smart-E HE" },
@@ -121,16 +124,12 @@ mod tests {
 
     #[test]
     fn the_table_has_the_rows_of_dart_this_app_can_do_and_none_of_what_it_lacks() {
-        assert_eq!(SHORTCUTS.len(), 72);
+        assert_eq!(SHORTCUTS.len(), 75);
         for row in &SHORTCUTS {
             assert!(["Smart-E HE", "File Explorer", "Nexus Terminal", "Runbook Sidebar"].contains(&row.source), "{row:?}");
             assert!(!row.keys.is_empty() && !row.command.is_empty() && !row.when.is_empty(), "{row:?}");
         }
-        // Running a notebook comes with its part.
         for absent in [
-            "Runbook Cell",
-            "Set Notebook Target",
-            "Set Target",
             "Inline",
             "Browser:",
             "Antigravity",
@@ -145,14 +144,14 @@ mod tests {
             (SHORTCUTS[0].command, SHORTCUTS[0].keys, SHORTCUTS[0].when, SHORTCUTS[0].source),
             ("Command Palette", &["Ctrl", "Shift", "P"][..], "global", "Smart-E HE")
         );
-        assert_eq!(SHORTCUTS[71].command, "Terminal: Reset Zoom");
-        assert_eq!(SHORTCUTS[71].keys, ["Ctrl", "Shift", "0"]);
+        assert_eq!(SHORTCUTS[74].command, "Terminal: Reset Zoom");
+        assert_eq!(SHORTCUTS[74].keys, ["Ctrl", "Shift", "0"]);
     }
 
     #[test]
     fn an_empty_or_blank_query_shows_every_row() {
-        assert_eq!(filter("").len(), 72);
-        assert_eq!(filter("   ").len(), 72);
+        assert_eq!(filter("").len(), 75);
+        assert_eq!(filter("   ").len(), 75);
     }
 
     #[test]
