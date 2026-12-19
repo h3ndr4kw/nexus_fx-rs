@@ -1590,6 +1590,8 @@ mod tests {
     fn save_output_writes_the_picked_file_and_reports_above_the_prompt(cx: &mut TestAppContext) {
         let (root, cx, ws, id, t) = connected_tab(cx);
         ws.write_local(id, "kept-line-for-the-file\r\n");
+        // The shell echoes it on its own thread: save once it is on the screen.
+        wait_until(cx, "the echo", |_| screen_text(&ws, id).contains("kept-line-for-the-file"));
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("nexus-save-test-{}-{n}", std::process::id()));

@@ -516,6 +516,7 @@ impl Render for RunbookSidebar {
 
 /// A small icon button of the toolbars (`_SidebarToolbarButton`): 24 by 24,
 /// the icon at 72% of the text colour, red when it deletes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tool_button(
     id: &'static str,
     icon: IconName,

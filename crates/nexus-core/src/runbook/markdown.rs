@@ -444,8 +444,7 @@ fn emphasis(text: &str, i: usize, look: Look, depth: usize) -> Option<(Vec<Span>
             continue;
         }
         let mut j = content_start + first.len_utf8();
-        loop {
-            let Some(pos) = text[j..].find(delim) else { break };
+        while let Some(pos) = text[j..].find(delim) {
             j += pos;
             let before = text[..j].chars().next_back().unwrap();
             let after = text[j + delim.len()..].chars().next();

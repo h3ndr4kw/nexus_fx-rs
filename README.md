@@ -93,6 +93,7 @@ holds.
 | Session Tabs | Tab style and tab width |
 | Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
 | Logs | The logs folder and the sessions folder |
+| Runbooks | The runbook folder (`Choose Folder…`, `Use Default`) |
 | Startup & Sessions | Whether the Sessions dialog opens at the start |
 | File Transfers | Desktop notifications for file transfers on or off (on by default) |
 | Keyboard Shortcuts & Assistance | `View Shortcuts (F1)`, which opens the list of shortcuts |
@@ -100,8 +101,9 @@ holds.
 
 Not there yet, though the Dart app's screen has them:
 
-- **Runbooks, Notebook Typography, the tab beacon:** the features
-  themselves are not built.
+- **Runbooks, in part:** the sidebar reads notebooks (see Runbooks below); editing them, running a script cell, and
+  the Notebook Typography and `Show send progress` settings are not built yet.
+- **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.
 
@@ -112,9 +114,27 @@ included (as `enc:v1:` values).
 
 `F1` (with any modifier) or `Ctrl+/`, the palette entry `Show Keyboard Shortcuts`, or the button in Settings opens
 a table of the shortcuts (Command, Keybinding, When, Source) with a search over all four columns. Dart's table is
-fixed text of 105 rows, and most of them name keys this app does not have (Runbooks, editor and browser bindings of
-another program); this one shows the 30 rows whose key does what the row says here, with Dart's words. The dialog can
+fixed text of 105 rows, and most of them name keys this app does not have (editing and running a runbook, editor and
+browser bindings of another program); this one shows the 53 rows whose key does what the row says here, with Dart's
+words (`Runbook: Close Active Tab` shows `Ctrl W` only: the `:q` of Dart comes with editing). The dialog can
 be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
+
+## Runbooks
+
+On the Nexus page, `Ctrl+Shift+B` slides the **Nexus Notebook** in from the right and gives it the keyboard; the
+close button of its tab bar, or `Ctrl+Shift+B` again, hides it (it keeps its open documents). `Alt+L` shows it and
+focuses it, `Alt+H` goes back to the terminal, `Alt+Shift+Left/Right` (or `H`/`L`) change its width by 40 px
+(320 to 1200), `Alt+=` goes back to 440, and its left edge can be dragged (double click for 440).
+
+- **Files tab:** the runbook folder (Settings, Runbooks; `Documents\NexusFX\nxnb` by default) as a tree of folders
+  and `.nxnb .md .markdown .docx .sh .bash .txt .conf` files. Keys `j k h l`, the arrows, `Enter`, `Home`, `End`;
+  `a` new file, `Shift+A` new folder, `r` or `F2` rename, `d` or `Del` delete (asks first), `Ctrl+X/C/V` cut, copy and
+  paste; a right-click menu on a row and on the empty space; buttons for the same, to choose the folder, refresh and
+  collapse. A cut item is dimmed.
+- **A document** opens in a tab of its own, to read: headings, Markdown text (lists, tables, quotes and callouts,
+  images, links, code), and script cells as code boxes with line numbers. `j k` or the arrows select a block, `gg`
+  and `G` jump, `Esc` clears; `Ctrl+=` and `Ctrl+-` zoom the document (60% to 200%, a chip shows when it is not
+  100%). `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+W` change and close the sidebar's tabs while it has the keyboard.
 
 ## File Explorer
 

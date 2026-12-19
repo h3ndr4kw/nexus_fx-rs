@@ -28,7 +28,7 @@ pub fn normalize(path: &Path) -> String {
 /// `_extractFileName`.
 pub fn file_name(path: &Path) -> String {
     let normalized = normalize(path);
-    normalized.split('/').filter(|s| !s.is_empty()).next_back().map(str::to_string).unwrap_or_else(|| path.display().to_string())
+    normalized.split('/').rfind(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| path.display().to_string())
 }
 
 /// `_extractExtension`: from the last dot, lower case; empty without a dot.

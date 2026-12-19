@@ -190,10 +190,12 @@ mod tests {
 
     #[test]
     fn the_stored_settings_give_the_styles() {
-        let mut s = Settings::default();
-        s.notebook_code_font = "sameAsTerminal".into();
-        s.notebook_text_font = "nonsense".into();
-        s.notebook_zoom = 1.5;
+        let s = Settings {
+            notebook_code_font: "sameAsTerminal".into(),
+            notebook_text_font: "nonsense".into(),
+            notebook_zoom: 1.5,
+            ..Settings::default()
+        };
         let t = NotebookTypography::from_settings(&s, "Consolas");
         assert_eq!(t.heading_font, "Segoe UI");
         assert_eq!(t.text_font, "Segoe UI");

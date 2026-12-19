@@ -883,3 +883,19 @@ prompt test is a heuristic, in Dart too), and Word files made by Word itself.
 4. **No close guard.** Closing a Nexus tab or the window in the middle of a run just stops it, as Dart does.
 
 Approved by the owner 2026-12-19: all four.
+
+### 17.7 Settled while building R1
+
+- A cut-paste or a rename onto a name that exists is **refused** (Dart replaces the file without a word). A name with
+  a path separator or `..` is refused (Dart accepted it). New notebook of an existing name returns the file that is
+  there, not overwriting it.
+- Images from a URL show the "Image not found" box: the app has no HTTP client, and a notebook that loads from the
+  network is a thing to decide, not to copy.
+- Showing the sidebar selects the first row, as `focusSidebar` does; a new file or folder goes into the selected folder
+  (the root when the empty space was clicked).
+- The Settings page gets the **Runbooks** section with the folder row only. `Show send progress` comes with running
+  (R3), Notebook Typography with R4: a control is not shown before it works.
+- `Runbook: Close Active Tab` is listed with `Ctrl W` only; Dart's `: q` is a vim command of editing (R2).
+- The sidebar's width goes through `right_sidebar_width` (clamped 320..1200) as in Dart; the page keeps 400 px for the
+  terminals beside the left sidebar. There is no slide animation: this app has none.
+- Not modelled: the full-screen exception for the tab keys, because the Nexus page has no session full-screen yet.

@@ -2423,9 +2423,9 @@ mod tests {
     fn the_local_terminal_section_is_laid_out_as_dart_lays_it(cx: &mut TestAppContext) {
         let (root, page, cx) = shown(cx);
         let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
-        // After Session Tabs and before Startup & Sessions, 24 px apart.
+        // After Runbooks and before Logs, 24 px apart.
         let title = b("settings_section:Local Terminal", cx);
-        assert_eq!(title.top() - b("settings_nexus_tab_width", cx).bottom(), px(24.0));
+        assert_eq!(title.top() - b("settings_runbook_folder", cx).bottom(), px(24.0));
         let (field, browse, page_bounds) = (b("settings_local_shell_field", cx), b("settings_local_shell_browse", cx), b("settings_page", cx));
         // The field fills the row up to the button: 30 px high, 8 px, then
         // `Browse…` (32 px high) at the page's right padding.
