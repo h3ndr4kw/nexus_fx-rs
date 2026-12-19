@@ -604,3 +604,92 @@ Approved by the owner 2026-12-19: all three.
   (many tabs); a `LogFailed` of a typed host's terminal shows no toast (Nexus labels come from `open_sessions()`);
   a local folder that no longer exists makes the shell fail to start with the OS error, without falling back to
   another folder.
+
+## 15. Windows toast notifications for file transfers
+
+Read from `transfer_notifier.dart` (with its test), `main_screen.dart` (wiring) and `settings_screen.dart`
+(`File Transfers` section), commit `eec7d17`. Dart uses the `local_notifier` plugin.
+
+### 15.1 What the user sees
+
+- **When:** only while the window is in the background (not the active window, or minimized): in front, the
+  transfer bar already says it all. Nothing is shown when the setting is off. Cancelled jobs never notify.
+  - A **completed** job that was under way for at least 10 s of active time (pauses do not count): title
+    `Transfer complete`, body the job's result line (`Copied 3 item(s) to <place>`).
+  - A **failed** job, however short: title `Transfer failed`, body `Copy failed: <error>`.
+  - A job **paused on a name conflict** (at most once for each conflict): title `Transfer needs your decision`,
+    body `File 'a.txt' already exists in <place>. Choose Replace, Keep both or Skip in the transfer bar.`
+    (`Folder` for a folder).
+  - Jobs that finish within 2 s of each other are **one** notification: `<n> transfers complete`, or
+    `<n> transfers finished, <k> failed`; the body is up to three result lines, each with `• `, then
+    `+<m> more`.
+- **A click on the toast** restores the window if it is minimized, shows it and gives it the focus.
+- **Settings** (`File Transfers`, between `Startup & Sessions` and `Keyboard Shortcuts & Assistance`): a check box
+  `Desktop notifications for file transfers` with the note `Only while NexusFX is in the background: when a
+  copy/move longer than 10 s finishes, any transfer fails, or a name conflict needs your decision.` The value is
+  `transfer_notifications` in `settings.yaml` (on by default; the engine already reads and writes it). The Rust
+  Settings page has no such section yet, and a test says so; it changes.
+
+### 15.2 The parts
+
+- `nexus-core`: `TransferSnapshot` gets `active_elapsed` (the job's active time; it has `active_elapsed()` inside
+  already). A pure `files/transfer/notify.rs`: the rules above as a state machine that takes the events (a job
+  finished, the conflicts now pending, the setting, whether the window is in front) and says which notifications to
+  show and when to flush the 2 s batch. No clock of its own, no UI: tests drive it with fake time.
+- `nexus-app` `shell/notify.rs`: watches the workspace's transfer events, owns the 2 s timer, asks the window
+  whether it is in front, and hands each notification to a `Toaster`. `Toaster` is a small trait: the real one
+  talks to Windows, tests have a fake that records what it was told.
+- The real `Toaster` (`shell/toast_windows.rs`, Windows only): WinRT `ToastNotificationManager` through the
+  `windows` crate, which the window library already uses, with the features it already builds
+  (`UI_Notifications`, `Data_Xml_Dom`, `Win32_UI_Shell_PropertiesSystem`): no new crate is downloaded. The text goes in
+  as XML text nodes, never as markup. Clicks come back to the app on the `Activated` event of the toast while the
+  app runs.
+
+### 15.3 Differences from Dart
+
+1. No `local_notifier`: the same toast is made directly (15.2).
+2. "In the background" is the window not being the active window (gpui's `is_window_active`), which is also true for
+   a minimized one; Dart asks `isMinimized` and `isFocused`. When it cannot be told, nothing is shown, as Dart.
+3. A toast is shown in the app's name `NexusFX` with the app's icon (Dart: the plugin's own).
+
+### 15.4 Not testable by me
+
+That a toast really appears on the screen (Focus Assist, "Do not disturb", the user's notification settings), the
+look of it, and that a click brings the window forward from another application. The logic is tested without
+Windows: the rules, the batching, the setting, the window check, the XML text; the Windows call itself is only
+built and called once in a manual run, which I cannot see.
+
+### 15.5 Order
+
+1. `nexus-core`: `active_elapsed` in the snapshot; the pure rules in `notify.rs`, with tests.
+2. `nexus-app`: the driver `shell/notify.rs` with a fake `Toaster`: tests for the window, the setting, the batch,
+   the conflict once, a dropped window or workspace.
+3. The Windows `Toaster`: the shortcut and the toast; tests for the XML (escaping) and for the shortcut file in a
+   temp folder; no toast in any test.
+4. The Settings section and its tile; the test that said it was absent now says where it is.
+5. README, visual ledger, clippy, full tests, an independent review, release build and `--smoke`.
+
+### 15.6 Decisions for you
+
+1. **A Start-menu shortcut is made when the first toast is shown**, as Dart does: Windows shows toasts of a program
+   that is not installed only when a shortcut with the program's id exists. It is `NexusFX-rs.lnk` in your
+   Start-menu programs folder (not `NexusFX.lnk`, so it never takes the place of the Dart app's), and the id is
+   `NexusFX.Rs`. Nothing is made until the first toast, tests never make one in a real folder, and the shortcut is
+   not removed by the app (a note in the README says where it is).
+2. **The toast is made with the `windows` crate directly** and not with a notification crate.
+3. **No "send a test notification" button**: Dart has none, and this app adds no control Dart does not have.
+
+Approved by the owner 2026-12-19: all three.
+
+### 15.7 Settled while building the notifications
+
+- The shortcut is made at the first toast that finds it missing, and a failure is tried again at the next toast
+  (Dart clears its setup on an error too). The process's own app id is not set: the toast takes the id directly.
+- Texts are cleaned before they go in: characters XML 1.0 refuses become `U+FFFD`, a title is cut at 200 and a body at
+  1000 characters with `…`. Dart passes them to the plugin as they are.
+- A click works while the app holds the toast (the last 16). A click on an old entry in the Action Center after its
+  object is gone may do nothing; the shortcut has no activator, and I could not test it. Listed in the visual ledger.
+- A shortcut with the right target is kept even if its app id was lost by an edit of another tool (not repaired).
+- Left on purpose: a conflict on the same destination name of the same job that is settled and raised again before
+  the app sees the list between (the user just acted in the window, so no toast is wanted).
+- The shortcut folder is the real `%APPDATA%`; no test or `--smoke` path reaches it (the test toaster is silent).

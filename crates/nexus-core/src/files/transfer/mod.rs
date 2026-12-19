@@ -3,6 +3,7 @@
 pub mod control;
 pub(crate) mod engine;
 pub mod manager;
+pub mod notify;
 
 pub use engine::PART;
 pub use manager::{

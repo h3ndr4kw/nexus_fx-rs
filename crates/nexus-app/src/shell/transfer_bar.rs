@@ -506,6 +506,7 @@ mod tests {
             links: 0,
             unnamed: 0,
             kept: 0,
+            active_elapsed: Duration::ZERO,
         }
     }
 

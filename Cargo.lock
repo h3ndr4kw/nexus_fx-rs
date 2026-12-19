@@ -4241,6 +4241,7 @@ dependencies = [
  "raw-window-handle",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]
