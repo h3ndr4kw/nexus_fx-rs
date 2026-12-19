@@ -159,6 +159,14 @@ icons! {
     KeyboardOutlined => "keyboard_outlined.svg",
     Keyboard => "keyboard.svg",
     FilterList => "filter_list.svg",
+    NoteAddOutlined => "note_add_outlined.svg",
+    UnfoldLessRounded => "unfold_less_rounded.svg",
+    MenuBookRounded => "menu_book_rounded.svg",
+    LightbulbOutline => "lightbulb_outline.svg",
+    CampaignOutlined => "campaign_outlined.svg",
+    ReportOutlined => "report_outlined.svg",
+    BrokenImageOutlined => "broken_image_outlined.svg",
+    KeyboardArrowRight => "keyboard_arrow_right.svg",
 }
 
 pub struct Assets;
