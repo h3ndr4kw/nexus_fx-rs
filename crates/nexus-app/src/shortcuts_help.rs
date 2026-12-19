@@ -159,6 +159,9 @@ mod tests {
         assert_eq!(global("t", true, true, false, n, false), Some(PrevTab));
         assert_eq!(row("Nexus: Switch to SSH Tab 1-9").keys, ["Alt", "1-9"]);
         assert_eq!(global("5", false, false, true, n, false), Some(SelectTab(5)));
+        // As in Dart, Alt+1..4 are taken first by the app (sessions, Nexus, Explorer, Settings); with Shift they select a tab.
+        assert_eq!(global("2", false, false, true, n, false), Some(ShowPage(Page::Nexus)));
+        assert_eq!(global("2", false, true, true, n, false), Some(SelectTab(2)));
         assert_eq!(row("Toggle Full Screen").keys, ["F11"]);
         assert_eq!(global("f11", false, false, false, n, false), Some(ToggleFullscreen));
         assert_eq!(row("Exit Application").keys, ["Ctrl", "Q"]);

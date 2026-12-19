@@ -115,7 +115,7 @@ impl ShortcutsDialog {
             .flex_row()
             .items_center()
             .flex_shrink_0()
-            .bg(p.adaptive(Rgba8::hex(if index % 2 == 0 { 0x181818 } else { 0x1C1C1C })).hsla())
+            .bg(p.adaptive(Rgba8::hex(if index.is_multiple_of(2) { 0x181818 } else { 0x1C1C1C })).hsla())
             .border_b(px(0.8))
             .border_color(p.adaptive(Rgba8::hex(0x222222)).hsla())
             .child(
@@ -128,7 +128,15 @@ impl ShortcutsDialog {
                     .text_color(p.adaptive(Rgba8::hex(0xCCCCCC)).hsla())
                     .child(item.command),
             )
-            .child(div().w(relative(ROW_FLEX[1] / total)).flex_shrink_0().overflow_hidden().child(keys))
+            // `SingleChildScrollView(scrollDirection: horizontal)`: a long list of caps scrolls sideways.
+            .child(
+                div()
+                    .id(("shortcut-keys", index))
+                    .w(relative(ROW_FLEX[1] / total))
+                    .flex_shrink_0()
+                    .overflow_x_scroll()
+                    .child(keys),
+            )
             .child(
                 div()
                     .w(relative(ROW_FLEX[2] / total))
@@ -236,10 +244,10 @@ impl Render for ShortcutsDialog {
             .bg(p.adaptive(Rgba8::hex(0x1E1E1E)).hsla())
             .border_b_1()
             .border_color(p.adaptive(Rgba8::hex(0x2D2D2D)).hsla())
-            .child(Self::header_cell("Command", HEADER_FLEX[0], header_total, &p))
-            .child(Self::header_cell("Keybinding", HEADER_FLEX[1], header_total, &p))
-            .child(Self::header_cell("When", HEADER_FLEX[2], header_total, &p))
-            .child(Self::header_cell("Source", HEADER_FLEX[3], header_total, &p));
+            .child(Self::header_cell("Command", HEADER_FLEX[0], header_total, p))
+            .child(Self::header_cell("Keybinding", HEADER_FLEX[1], header_total, p))
+            .child(Self::header_cell("When", HEADER_FLEX[2], header_total, p))
+            .child(Self::header_cell("Source", HEADER_FLEX[3], header_total, p));
 
         div()
             .debug_selector(|| "shortcuts_dialog".to_string())
@@ -257,7 +265,7 @@ impl Render for ShortcutsDialog {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
-                    .children(rows.into_iter().enumerate().map(|(i, item)| Self::row(i, item, &p))),
+                    .children(rows.into_iter().enumerate().map(|(i, item)| Self::row(i, item, p))),
             )
     }
 }
@@ -269,7 +277,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     fn open(cx: &mut VisualTestContext) -> Entity<ShortcutsDialog> {
-        let dialog = cx.update(|window, cx| ShortcutsDialog::open(window, cx));
+        let dialog = cx.update(ShortcutsDialog::open);
         cx.run_until_parked();
         dialog
     }

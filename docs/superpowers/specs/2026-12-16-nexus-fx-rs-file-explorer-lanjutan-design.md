@@ -788,3 +788,8 @@ Approved by the owner 2026-12-19: all three.
 - The Settings tile is 72 px high at least (a two-line `ListTile`) and its outlined button is the 11 px label / 14 px
   icon button in the input-border colour; whether Dart's is exactly that is on the visual list.
 - Two icons are new: `keyboard.svg` and `filter_list.svg` (Material, Apache-2.0).
+
+- Found by the review: the row `Nexus: Switch to SSH Tab 1-9` (`Alt 1-9`) is Dart's text, and in Dart too Alt+1..4
+  are the app's page keys first, so a tab 1..4 needs Shift. The row stays as Dart has it (a test pins both facts).
+  The `when` of `File Explorer: Help / Shortcuts` (`fileExplorerFocus`) and of `Quick Search Nodes` (`global`, not on
+  the File Explorer page) are Dart's words and stay. The Keybinding column scrolls sideways when the caps do not fit.
