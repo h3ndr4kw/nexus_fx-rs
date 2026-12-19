@@ -226,6 +226,17 @@ mod tests {
         assert_eq!(*fake.sent.lock().unwrap(), ["a"]);
     }
 
+    #[tokio::test]
+    async fn an_aborted_run_sends_nothing_more() {
+        let fake = Arc::new(Fake::default());
+        let (tx, _rx) = unbounded_channel();
+        let task = tokio::spawn(run(vec![fake.clone()], vec!["a".into(), "b".into()], QUICK, tx));
+        sleep(Duration::from_millis(50)).await;
+        task.abort();
+        sleep(QUICK.prompt_timeout * 2).await;
+        assert_eq!(*fake.sent.lock().unwrap(), ["a"]);
+    }
+
     #[test]
     fn a_target_is_the_cells_then_the_notebooks_then_the_active_tab() {
         assert_eq!(resolve_target(Some("a"), Some("b")), "a");

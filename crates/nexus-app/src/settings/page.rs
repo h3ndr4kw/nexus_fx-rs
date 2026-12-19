@@ -842,6 +842,14 @@ impl SettingsPage {
         self.save(move |s| s.show_session_dialog_at_startup = show, cx);
     }
 
+    /// "Show send progress" of the Runbooks section.
+    pub(crate) fn toggle_send_progress(&mut self, cx: &mut Context<Self>) {
+        let on = !self.stored.nexus_runbook_show_send_progress;
+        self.stored.nexus_runbook_show_send_progress = on;
+        self.save(move |s| s.nexus_runbook_show_send_progress = on, cx);
+    }
+
+
     /// `setTransferNotifications`: the other value than the file holds when
     /// the write happens, as for the startup box.
     pub(crate) fn toggle_transfer_notifications(&mut self, cx: &mut Context<Self>) {
@@ -1143,6 +1151,50 @@ impl SettingsPage {
             ))
     }
 
+    /// The "Show send progress" tile of the Runbooks section.
+    fn render_send_progress_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.global::<Theme>().palette();
+        let checked = self.stored.nexus_runbook_show_send_progress;
+        let this = cx.weak_entity();
+        let box_this = this.clone();
+        div()
+            .id("settings-send-progress-tile")
+            .debug_selector(|| "settings_send_progress_tile".to_string())
+            .py(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |_: &ClickEvent, _, cx| {
+                let _ = this.update(cx, |page, cx| page.toggle_send_progress(cx));
+            })
+            .child(div().debug_selector(|| "settings_send_progress".to_string()).child(
+                checkbox("settings-send-progress-box", checked).on_change(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = box_this.update(cx, |page, cx| page.toggle_send_progress(cx));
+                }),
+            ))
+            .child(
+                div()
+                    .debug_selector(|| "settings_send_progress_label".to_string())
+                    .ml(px(16.0))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.primary_text().hsla())
+                            .child("Show send progress"),
+                    )
+                    .child(
+                        div().text_size(px(11.0)).text_color(p.muted().hsla()).child(
+                            "Dim the window and show each line while a script cell is being sent. When off, the cell shows that it is sending and then when and where it was sent.",
+                        ),
+                    ),
+            )
+    }
     /// `CheckboxListTile` with a subtitle (dense, leading box): the whole
     /// line toggles. Desktop notifications for file transfers.
     fn render_notifications_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1286,6 +1338,7 @@ impl Render for SettingsPage {
             .child(space(24.0))
             .child(section_title("Runbooks", p))
             .child(self.render_folder_row(FolderSetting::Runbooks, tile, p, cx))
+            .child(self.render_send_progress_tile(cx))
             .child(space(24.0))
             .child(section_title("Local Terminal", p))
             .child(self.render_local_shell(p, cx))
@@ -2425,7 +2478,7 @@ mod tests {
         let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
         // After Runbooks and before Logs, 24 px apart.
         let title = b("settings_section:Local Terminal", cx);
-        assert_eq!(title.top() - b("settings_runbook_folder", cx).bottom(), px(24.0));
+        assert_eq!(title.top() - b("settings_send_progress_tile", cx).bottom(), px(24.0));
         let (field, browse, page_bounds) = (b("settings_local_shell_field", cx), b("settings_local_shell_browse", cx), b("settings_page", cx));
         // The field fills the row up to the button: 30 px high, 8 px, then
         // `Browse…` (32 px high) at the page's right padding.
@@ -2684,6 +2737,9 @@ mod tests {
     fn a_press_dragged_away_is_no_tap(cx: &mut TestAppContext) {
         use gpui::{MouseButton, point};
         let (root, _page, cx) = shown(cx);
+        // Tall enough for the button to be on the screen.
+        cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+        cx.run_until_parked();
         let browse = cx.debug_bounds("settings_local_shell_browse").unwrap();
         let down = browse.center();
         // Let go 19 px from the press, still on the button: Flutter's tap
@@ -2714,6 +2770,9 @@ mod tests {
     fn a_press_that_strays_is_no_tap_though_it_comes_back(cx: &mut TestAppContext) {
         use gpui::{MouseButton, point};
         let (root, _page, cx) = shown(cx);
+        // Tall enough for the button to be on the screen.
+        cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+        cx.run_until_parked();
         let down = cx.debug_bounds("settings_local_shell_browse").unwrap().center();
         cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(point(down.x, down.y + px(19.0)), MouseButton::Left, Modifiers::default());

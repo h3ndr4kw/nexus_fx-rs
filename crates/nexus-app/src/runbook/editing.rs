@@ -212,6 +212,13 @@ impl RunbookSidebar {
         self.select_id(id.to_string(), cx);
     }
 
+    /// What is selected in the field of this block.
+    pub(crate) fn editor_selection(&self, id: &str, cx: &gpui::App) -> Option<(usize, usize)> {
+        let editor = self.editing.editor.as_ref().filter(|e| e.block == id)?;
+        let range = editor.state.read(cx).selected_range();
+        Some((range.start, range.end))
+    }
+
     // ---- blocks ----
 
     pub(crate) fn insert_block(&mut self, at: usize, kind: PlaybookBlockType, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
@@ -365,6 +372,9 @@ impl RunbookSidebar {
     pub(crate) fn block_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        if self.run_key(key, m.control || m.platform, m.shift, m.alt, window, cx) {
+            return true;
+        }
         if m.control || m.platform {
             if m.alt || m.shift {
                 return false;
@@ -514,7 +524,7 @@ impl RunbookSidebar {
 
     // ---- saving ----
 
-    fn flash(&mut self, message: &str, cx: &mut Context<Self>) {
+    pub(crate) fn flash(&mut self, message: &str, cx: &mut Context<Self>) {
         self.editing.status = message.to_string();
         self.editing.status_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FLASH).await;

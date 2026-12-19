@@ -926,3 +926,11 @@ less room than it.
 - As Dart: closing a tab or the app drops unsaved changes without asking; `:q` does not ask either.
 - Text blocks and headings have 12 px above and below for the insert bars.
 
+### 17.10 Settled while building R3 (running)
+
+- One run at a time; a second send is refused with a message (Dart can interleave two).
+- While a cell is being sent its button stops it (Dart can only cancel from the progress dialog).
+- A target with no connected session gives a message. Dart opens the Session Manager and runs on what is picked there;
+  that is not built.
+- A stopped or failed run is not noted as the cell's last run.
+- A run goes on when the sidebar or the notebook tab is closed.

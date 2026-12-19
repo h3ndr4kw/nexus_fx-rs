@@ -4,7 +4,7 @@
 //! `files_tab.rs`, the document tab in `doc_tab.rs`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -20,6 +20,7 @@ use nexus_core::runbook::typography::{MAX_ZOOM, MIN_ZOOM, NotebookTypography, ZO
 use nexus_core::settings::{Settings, SettingsStore, TabStyle};
 use nexus_core::workspace::Workspace;
 
+use crate::runbook::running::{PickRequest, RunRequest};
 use crate::runbook::editing::{Editing, Stamp, stamp};
 use crate::assets::IconName;
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics};
@@ -41,6 +42,10 @@ pub enum RunbookEvent {
     /// The close button of the tab bar.
     Close,
     Toast(SharedString, ToastKind, Duration),
+    Run(RunRequest),
+    /// The cell being sent is to be stopped.
+    Stop,
+    PickTarget(PickRequest),
 }
 
 impl EventEmitter<RunbookEvent> for RunbookSidebar {}
@@ -94,6 +99,10 @@ pub struct RunbookSidebar {
     /// The notebook zoom, shown at once; Settings follows.
     pub(crate) zoom: f64,
     pub(crate) editing: Editing,
+    /// The file and cell being sent.
+    pub(crate) running: Option<(String, String)>,
+    /// The target chosen for a notebook, by file (not written in it).
+    pub(crate) notebook_targets: HashMap<String, String>,
 }
 
 impl RunbookSidebar {
@@ -118,6 +127,8 @@ impl RunbookSidebar {
             width: Rc::new(Cell::new(0.0)),
             zoom: 1.0,
             editing: Editing::default(),
+            running: None,
+            notebook_targets: HashMap::new(),
         };
         this.zoom = this.stored_zoom();
         let (root, create) = this.resolved_root();
