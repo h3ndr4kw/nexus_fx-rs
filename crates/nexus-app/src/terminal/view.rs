@@ -1079,6 +1079,7 @@ impl Render for TerminalView {
         let metrics = self.metrics(window);
         let frame = self.terminal.frame();
         let focused = self.focus.is_focused(window);
+        self.settle_find_focus(window, cx);
         self.follow_output(frame.output, cx);
         let current = self.current_match();
         let find_bar = self.find_bar(cx);

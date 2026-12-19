@@ -37,6 +37,12 @@ pub(super) struct FindBar {
     /// The search under way; an answer to an older one is dropped.
     generation: u64,
     cost: Duration,
+    /// A search is on its way: output does not start another.
+    searching: bool,
+    /// Enter, waiting for a search of the buffer as it is now.
+    step: Option<bool>,
+    /// The field takes the keyboard again at the next draw.
+    take_focus: bool,
     typing: Option<Task<()>>,
     refresh: Option<Task<()>>,
     _changes: Subscription,
@@ -74,10 +80,18 @@ impl TerminalView {
                 searched: 0,
                 generation: 0,
                 cost: Duration::ZERO,
+                searching: false,
+                step: None,
+                take_focus: false,
                 typing: None,
                 refresh: None,
                 _changes: changes,
             });
+        }
+        // A menu that closes gives the keyboard back to the terminal at the
+        // next draw, after this: the field takes it again then.
+        if let Some(find) = self.find.as_mut() {
+            find.take_focus = true;
         }
         self.focus_find(window, cx);
         if self.has_selection() {
@@ -104,6 +118,13 @@ impl TerminalView {
         window.defer(cx, |window, cx| window.dispatch_action(Box::new(SelectAll), cx));
     }
 
+    /// At the draw: the keyboard the field still waits for.
+    pub(super) fn settle_find_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.as_mut().is_some_and(|f| std::mem::take(&mut f.take_focus)) {
+            self.focus_find(window, cx);
+        }
+    }
+
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
             self.terminal.highlight(None);
@@ -124,6 +145,9 @@ impl TerminalView {
             return;
         }
         find.text = text;
+        // What was waiting was about the old text.
+        find.refresh = None;
+        find.step = None;
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_PAUSE).await;
             let _ = this.update(cx, |this, cx| this.search(false, cx));
@@ -143,6 +167,7 @@ impl TerminalView {
         find.text = query.text.clone();
         find.typing = None;
         find.refresh = None;
+        find.searching = true;
         find.searched = output;
         find.generation += 1;
         let generation = find.generation;
@@ -164,7 +189,10 @@ impl TerminalView {
                 }
                 find.found = found;
                 find.cost = cost;
-                if previous.is_none() {
+                find.searching = false;
+                if let Some(up) = find.step.take() {
+                    this.move_current(up);
+                } else if previous.is_none() {
                     this.reveal_match();
                 }
                 cx.notify();
@@ -177,7 +205,7 @@ impl TerminalView {
     /// Output since the last search: another one, when the pause is over.
     pub(super) fn follow_output(&mut self, output: u64, cx: &mut Context<Self>) {
         let Some(find) = self.find.as_mut() else { return };
-        if find.searched == output || find.refresh.is_some() || find.typing.is_some() || find.input.read(cx).value().is_empty() {
+        if find.searched == output || find.searching || find.refresh.is_some() || find.typing.is_some() || find.input.read(cx).value().is_empty() {
             return;
         }
         let pause = REFRESH.max(find.cost * 4);
@@ -196,8 +224,23 @@ impl TerminalView {
         }
     }
 
-    /// To an older match (`up`) or a newer one, around the ends.
+    /// To an older match (`up`) or a newer one, around the ends. Rows move
+    /// as output comes in, so after new output the buffer is searched first.
     fn step_find(&mut self, up: bool, cx: &mut Context<Self>) {
+        let output = self.terminal.frame().output;
+        let Some(find) = self.find.as_mut() else { return };
+        if find.searching || find.searched != output {
+            find.step = Some(up);
+            if !find.searching {
+                self.search(true, cx);
+            }
+            return;
+        }
+        self.move_current(up);
+        cx.notify();
+    }
+
+    fn move_current(&mut self, up: bool) {
         let Some(find) = self.find.as_mut() else { return };
         let n = find.found.matches.len();
         if n == 0 {
@@ -206,7 +249,6 @@ impl TerminalView {
         let at = find.current.unwrap_or(0);
         find.current = Some(if up { (at + n - 1) % n } else { (at + 1) % n });
         self.reveal_match();
-        cx.notify();
     }
 
     /// A match out of view is brought to the middle.
@@ -424,13 +466,13 @@ mod tests {
         keys(cx, "z z q n e e d l e");
         wait_until(cx, "the matches", |cx| status(&view, cx) == "3 of 3");
         keys(cx, "enter");
-        assert_eq!(status(&view, cx), "2 of 3");
+        wait_until(cx, "2 of 3", |cx| status(&view, cx) == "2 of 3");
         keys(cx, "shift-enter");
-        assert_eq!(status(&view, cx), "3 of 3", "one newer");
+        wait_until(cx, "3 of 3", |cx| status(&view, cx) == "3 of 3");
         keys(cx, "shift-enter");
-        assert_eq!(status(&view, cx), "1 of 3", "around the end");
+        wait_until(cx, "1 of 3", |cx| status(&view, cx) == "1 of 3");
         keys(cx, "f3");
-        assert_eq!(status(&view, cx), "3 of 3");
+        wait_until(cx, "3 of 3", |cx| status(&view, cx) == "3 of 3");
         keys(cx, "escape");
         assert!(cx.debug_bounds("terminal-find").is_none());
         assert!(cx.update(|window, cx| view.read(cx).focus_handle().is_focused(window)));
@@ -449,5 +491,19 @@ mod tests {
         cx.simulate_click(at, Modifiers::default());
         keys(cx, "(");
         wait_until(cx, "the error", |cx| status(&view, cx) == "Invalid regex");
+    }
+
+    #[gpui::test]
+    fn find_from_the_menu_types_in_the_field_not_in_the_shell(cx: &mut TestAppContext) {
+        let (_root, view, cx) = open(cx);
+        let at = cx.debug_bounds("nexus-page").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        let item = cx.debug_bounds("popup-menu-row-4").expect("the menu entry").center();
+        cx.simulate_click(item, Modifiers::default());
+        cx.run_until_parked();
+        keys(cx, "z z q");
+        assert_eq!(view.read_with(cx, |v, cx| v.find.as_ref().unwrap().input.read(cx).value().to_string()), "zzq");
     }
 }

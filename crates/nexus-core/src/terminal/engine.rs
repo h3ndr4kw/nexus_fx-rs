@@ -234,6 +234,20 @@ mod tests {
     }
 
     #[test]
+    fn clearing_and_resizing_make_a_search_stale() {
+        let mut e = engine(10, 3);
+        e.write(b"abc");
+        let before = e.frame().output;
+        e.resize(10, 3, 8, 16);
+        assert_eq!(e.frame().output, before);
+        e.resize(12, 3, 8, 16);
+        let resized = e.frame().output;
+        assert!(resized > before);
+        e.clear();
+        assert!(e.frame().output > resized);
+    }
+
+    #[test]
     fn a_search_leaves_the_view_where_it_was() {
         let mut e = engine(10, 3);
         for i in 0..50 {

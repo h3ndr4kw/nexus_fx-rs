@@ -312,6 +312,10 @@ impl TerminalEngine for GhosttyEngine {
     }
 
     fn resize(&mut self, cols: u16, rows: u16, cell_width_px: u32, cell_height_px: u32) {
+        // A new width or height moves rows.
+        if (cols.max(1), rows.max(1)) != self.size() {
+            self.output += 1;
+        }
         self.cell_px = (cell_width_px.max(1), cell_height_px.max(1));
         let _ = self.term.resize(cols.max(1), rows.max(1), self.cell_px.0, self.cell_px.1);
         self.drain_events();
@@ -617,6 +621,8 @@ impl TerminalEngine for GhosttyEngine {
     }
 
     fn clear(&mut self) {
+        // Rows go: what was found is stale.
+        self.output += 1;
         // Erase the scrollback (ED 3) and the screen (ED 2), cursor home. This
         // only changes local state: nothing is sent to the program.
         self.term.vt_write(b"\x1b[3J\x1b[2J\x1b[H");
