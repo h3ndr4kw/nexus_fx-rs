@@ -566,8 +566,8 @@ impl Root {
             GlobalAction::FocusTerminal => self.nexus_page.update(cx, |n, cx| n.focus_active(window, cx)),
             GlobalAction::ToggleRunbook => self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx)),
             GlobalAction::FocusRunbook => self.nexus_page.update(cx, |n, cx| n.focus_runbook(window, cx)),
-            GlobalAction::GrowRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(true, cx)),
-            GlobalAction::ShrinkRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(false, cx)),
+            GlobalAction::GrowRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(true, window, cx)),
+            GlobalAction::ShrinkRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(false, window, cx)),
             GlobalAction::ResetRunbook => self.nexus_page.update(cx, |n, cx| n.reset_runbook_width(cx)),
         }
     }

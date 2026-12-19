@@ -899,3 +899,19 @@ Approved by the owner 2026-12-19: all four.
 - The sidebar's width goes through `right_sidebar_width` (clamped 320..1200) as in Dart; the page keeps 400 px for the
   terminals beside the left sidebar. There is no slide animation: this app has none.
 - Not modelled: the full-screen exception for the tab keys, because the Nexus page has no session full-screen yet.
+
+### 17.8 Found by the independent review of R1, and settled
+
+Fixed, each with a test: a name with a drive prefix, a stream colon, a character Windows forbids, a trailing dot, or a
+device name (`CON`, `NUL`, `COM1`...) is refused for a new file, folder and rename (it would have been created beside the
+runbook folder, or not at all); a rename that changes only the case is not a clash; a copy of `FILE.MD` keeps its
+extension and case; an extension with a letter that lower-cases differently (the Kelvin sign) no longer panics; a folder
+copy skips links and stops at 32 levels, and the "folder into itself" test ignores the case; a line of a hundred
+thousand `>` stops nesting at 24 levels; only `http:`, `https:` and `mailto:` links are opened, and an image on a
+network path is not touched; deleting a folder keeps the tab that was shown; the width keys step from the width that is
+shown.
+
+Left as Dart has them, on purpose: a document is read on the UI thread when it opens, and a tab does not reload when its
+file changes on disk (R2 decides this together with saving); a very long line or a table with thousands of cells is
+slow to draw (`inline()` is quadratic on one line); the resize drag keeps the saved width even when the window leaves
+less room than it.

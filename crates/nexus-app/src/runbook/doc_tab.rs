@@ -314,7 +314,11 @@ fn text_block(
     let t = &look.typography;
     let size = t.scaled_text_size() as f32;
     let content: AnyElement = if look.render_markdown {
-        markdown_view(format!("runbook-md-{index}"), &block.content, theme, base, |url, _, cx| cx.open_url(url))
+        markdown_view(format!("runbook-md-{index}"), &block.content, theme, base, |url, _, cx| {
+            if openable_link(url) {
+                cx.open_url(url)
+            }
+        })
     } else {
         div()
             .w_full()
@@ -337,6 +341,13 @@ fn text_block(
         .border_color(if selected { p.primary.hsla() } else { gpui::transparent_black() })
         .child(content)
         .into_any_element()
+}
+
+/// A link of a notebook opens in the browser when it is a web address or a mail one. A
+/// path, a `file:` address or a share would run or read what a file said to.
+pub(crate) fn openable_link(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
 /// `ScriptCellWidget`, to read: the box with its line numbers. The Send button

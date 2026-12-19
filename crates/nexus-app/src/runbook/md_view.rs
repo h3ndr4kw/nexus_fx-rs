@@ -168,7 +168,10 @@ fn image(_alt: &str, target: &str, pen: &Pen) -> AnyElement {
     let resolved = resolve_image(target, pen.base_dir.map(|d| d.to_string_lossy().to_string()).as_deref());
     let Some(resolved) = resolved else { return missing() };
     // No web client here: an address on the web shows the placeholder.
-    if nexus_core::runbook::typography::is_url(&resolved) || !Path::new(&resolved).is_file() {
+    // A network path (`\\host\share`) is not touched: asking Windows for it blocks the page
+    // and tells that server who is reading.
+    let network = resolved.starts_with("\\\\") || resolved.starts_with("//");
+    if network || nexus_core::runbook::typography::is_url(&resolved) || !Path::new(&resolved).is_file() {
         return missing();
     }
     let fallback_target = target.to_string();

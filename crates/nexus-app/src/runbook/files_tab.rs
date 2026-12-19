@@ -490,12 +490,10 @@ impl RunbookSidebar {
                 self.sel_file = None;
             }
         } else {
+            // The tab that was shown stays shown, where it now is.
+            let shown = self.active.checked_sub(1).and_then(|i| self.tabs.get(i)).map(|t| tree::normalize(&t.path));
             self.tabs.retain(|t| !tree::is_within(path, &t.path));
-            if self.tabs.is_empty() {
-                self.active = 0;
-            } else if self.active > self.tabs.len() {
-                self.active = self.tabs.len();
-            }
+            self.active = shown.and_then(|key| self.tabs.iter().position(|t| tree::normalize(&t.path) == key)).map_or(0, |i| i + 1);
             self.expanded.remove(&tree::normalize(path));
             self.sel_dir = Some(self.root.clone());
             self.sel_file = None;

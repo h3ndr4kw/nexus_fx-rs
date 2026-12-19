@@ -324,6 +324,36 @@ fn markdown_text_draws_callouts_tables_and_a_missing_image(cx: &mut TestAppConte
     assert!(drawn("notebook_image_missing_images/none.png", cx), "the image that is not there");
 }
 
+#[test]
+fn only_web_and_mail_links_are_opened() {
+    use crate::runbook::doc_tab::openable_link;
+    for ok in ["https://example.com", "HTTP://example.com/x", " mailto:a@b.c"] {
+        assert!(openable_link(ok), "{ok}");
+    }
+    for bad in [r"C:\Windows\System32\calc.exe", "file:///C:/x.exe", r"\\host\share\a", "//host/share", "calc", "javascript:alert(1)", ""] {
+        assert!(!openable_link(bad), "{bad}");
+    }
+}
+
+#[gpui::test]
+fn deleting_a_folder_keeps_the_tab_that_was_shown_shown(cx: &mut TestAppContext) {
+    let (root, dir, cx) = window(cx);
+    show(cx);
+    let side = sidebar(&root, cx);
+    side.update_in(cx, |s, window, cx| {
+        s.open_file(&dir.join("ops").join("inner.md"), window, cx);
+        s.open_file(&dir.join("alpha.md"), window, cx);
+        s.open_file(&dir.join("beta.md"), window, cx);
+        // Show alpha, the middle one; the folder's tab is before it.
+        s.active = 2;
+    });
+    let ops = dir.join("ops");
+    side.update(cx, |s, cx| s.delete_confirmed(&ops, false, cx));
+    cx.run_until_parked();
+    assert_eq!(side.read_with(cx, |s, _| s.open_paths()), [dir.join("alpha.md"), dir.join("beta.md")]);
+    assert_eq!(side.read_with(cx, |s, _| s.active), 1, "alpha is still the tab shown");
+}
+
 #[gpui::test]
 fn a_file_that_cannot_be_read_opens_a_tab_that_says_so(cx: &mut TestAppContext) {
     let (root, dir, cx) = window(cx);

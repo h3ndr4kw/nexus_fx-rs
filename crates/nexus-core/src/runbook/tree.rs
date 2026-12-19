@@ -133,7 +133,41 @@ fn io_error(action: &str, e: std::io::Error) -> FilesError {
 }
 
 fn validated(name: &str) -> Result<String, FilesError> {
-    validate_new_name(name).map_err(|why| FilesError(why.to_string()))
+    let name = validate_new_name(name).map_err(|why| FilesError(why.to_string()))?;
+    check_portable(&name)?;
+    Ok(name)
+}
+
+/// What Windows does with a name that the file dialog of Dart would also
+/// have refused: a drive prefix (`C:x` joins to somewhere else), a stream
+/// (`a:b`), characters it forbids, a trailing dot or space (dropped, so the
+/// path returned would not be the file made), and device names.
+fn check_portable(name: &str) -> Result<(), FilesError> {
+    let refuse = |why: &str| Err(FilesError(why.to_string()));
+    if name.chars().any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_control()) {
+        return refuse("A name cannot contain : < > \" | ? * or control characters.");
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return refuse("A name cannot end with a dot or a space.");
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0');
+    if device {
+        return refuse("That name is reserved by Windows.");
+    }
+    Ok(())
+}
+
+/// Takes `ext` (as `.md`) off the end of `text`, whatever its case.
+fn strip_suffix_ci(text: &mut String, ext: &str) -> bool {
+    let cut = text.len().wrapping_sub(ext.len());
+    if text.len() >= ext.len() && text.is_char_boundary(cut) && text[cut..].eq_ignore_ascii_case(ext) {
+        text.truncate(cut);
+        true
+    } else {
+        false
+    }
 }
 
 /// `_promptCreateNewFile`: `typed` loses a `.nxnb` or another supported
@@ -141,12 +175,9 @@ fn validated(name: &str) -> Result<String, FilesError> {
 /// there already is left as it is and returned. Returns the path.
 pub fn create_notebook(dir: &Path, typed: &str) -> Result<PathBuf, FilesError> {
     let mut base = validated(typed)?;
-    if base.to_lowercase().ends_with(".nxnb") {
-        base.truncate(base.len() - 5);
-    }
+    strip_suffix_ci(&mut base, ".nxnb");
     for ext in SUPPORTED_EXTENSIONS {
-        if base.to_lowercase().ends_with(ext) {
-            base.truncate(base.len() - ext.len());
+        if strip_suffix_ci(&mut base, ext) {
             break;
         }
     }
@@ -208,8 +239,8 @@ pub fn paste(source: &Path, target_dir: &Path, cut: bool) -> Result<Pasted, File
     }
     let name = file_name(source);
     if is_dir {
-        let src = normalize(source);
-        let dst = normalize(target_dir);
+        let src = normalize(source).to_lowercase();
+        let dst = normalize(target_dir).to_lowercase();
         if dst == src || dst.starts_with(&format!("{src}/")) {
             return Ok(Pasted::Refused);
         }
@@ -246,7 +277,13 @@ fn free_copy_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
         (name.to_string(), String::new())
     } else {
         let ext = extension(name);
-        if !ext.is_empty() && name.ends_with(&ext) { (name[..name.len() - ext.len()].to_string(), ext) } else { (name.to_string(), String::new()) }
+        let cut = name.len().wrapping_sub(ext.len());
+        if !ext.is_empty() && name.len() >= ext.len() && name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(&ext) {
+            // The extension keeps the case it has.
+            (name[..cut].to_string(), name[cut..].to_string())
+        } else {
+            (name.to_string(), String::new())
+        }
     };
     let first = dir.join(format!("{base}_copy{ext}"));
     if !first.exists() {
@@ -262,14 +299,28 @@ fn free_copy_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     }
 }
 
+/// Folders deeper than this are not copied (a loop made by a junction would never end).
+const MAX_COPY_DEPTH: usize = 32;
+
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    copy_dir_at(src, dst, 0)
+}
+
+fn copy_dir_at(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
+    if depth >= MAX_COPY_DEPTH {
+        return Err(std::io::Error::other("the folder is nested too deeply"));
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        // A link (symlink or junction) is not followed: it may lead out of the folder, or round to it.
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         let to = dst.join(entry.file_name());
         let path = entry.path();
         if path.is_dir() {
-            copy_dir(&path, &to)?;
+            copy_dir_at(&path, &to, depth + 1)?;
         } else if path.is_file() {
             fs::copy(&path, &to)?;
         }
@@ -294,7 +345,9 @@ pub fn rename(path: &Path, typed: &str) -> Result<Option<PathBuf>, FilesError> {
     if normalize(&target) == normalize(path) {
         return Ok(None);
     }
-    if target.exists() {
+    // `readme.md` to `README.md` is the same file on Windows: not a clash.
+    let case_only = normalize(&target).to_lowercase() == normalize(path).to_lowercase();
+    if target.exists() && !case_only {
         return Err(already_exists(&name));
     }
     fs::rename(path, &target).map_err(|e| io_error(&format!("rename \"{}\"", file_name(path)), e))?;
@@ -501,5 +554,74 @@ mod tests {
         assert_eq!(moved_path(old, new, true, Path::new("C:/r/ff/a.md")), None);
         assert_eq!(moved_path(Path::new("C:/r/a.md"), Path::new("C:/r/b.md"), false, Path::new("C:/r/a.md")), Some(PathBuf::from("C:/r/b.md")));
         assert!(is_within(old, Path::new("C:/r/f")) && is_within(old, Path::new(r"C:\r\f\x")) && !is_within(old, Path::new("C:/r/ff")));
+    }
+
+    #[test]
+    fn names_that_leave_the_folder_or_mean_a_device_are_refused() {
+        let dir = temp();
+        for bad in ["C:evil", "D:x", "a:b", "a<b", "a|b", "a?b", "a*b", "a\"b", "a.", "CON", "nul", "Com1", "LPT9.txt", "aux.md", "a\u{1}b"] {
+            assert!(create_folder(dir.path(), bad).is_err(), "folder {bad:?}");
+            assert!(create_notebook(dir.path(), bad).is_err(), "notebook {bad:?}");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was made");
+        // Names that only look like those are fine.
+        for good in ["console", "COM0", "COM10", "lpt", "a.b", "my notes"] {
+            assert!(create_folder(dir.path(), good).is_ok(), "{good}");
+        }
+        let file = dir.path().join("x.md");
+        write(&file, "x");
+        assert!(rename(&file, "C:y").is_err() && rename(&file, "y.").is_err() && rename(&file, "PRN").is_err());
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn an_extension_in_capitals_or_an_odd_letter_is_handled_without_a_panic() {
+        let dir = temp();
+        // The Kelvin sign lower-cases to `k`: `.mar\u{212A}down` is not `.markdown`.
+        let made = create_notebook(dir.path(), "a.mar\u{212A}down").unwrap();
+        assert!(made.is_file());
+        let made = create_notebook(dir.path(), "Plan.MD").unwrap();
+        assert_eq!(file_name(&made), "Plan.nxnb");
+        let upper = dir.path().join("FILE.MD");
+        write(&upper, "x");
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(paste(&upper, &sub, false).unwrap(), Pasted::Done(sub.join("FILE.MD")));
+        assert_eq!(paste(&upper, &sub, false).unwrap(), Pasted::Done(sub.join("FILE_copy.MD")), "the extension keeps its place and case");
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_the_case_is_not_a_clash() {
+        let dir = temp();
+        let file = dir.path().join("readme.md");
+        write(&file, "x");
+        let new = rename(&file, "README").unwrap();
+        assert_eq!(new.as_deref().map(file_name), Some("README.md".to_string()));
+        let names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["README.md"]);
+    }
+
+    #[test]
+    fn a_folder_goes_nowhere_into_itself_whatever_the_case() {
+        let dir = temp();
+        let a = dir.path().join("A");
+        fs::create_dir_all(a.join("b")).unwrap();
+        let inside = PathBuf::from(a.join("b").to_string_lossy().to_uppercase());
+        assert_eq!(paste(&a, &inside, false).unwrap(), Pasted::Refused);
+        assert_eq!(paste(&a, &a, false).unwrap(), Pasted::Refused);
+    }
+
+    #[test]
+    fn a_copy_of_a_folder_that_is_too_deep_stops_with_an_error() {
+        let dir = temp();
+        let mut deep = dir.path().join("src");
+        for _ in 0..40 {
+            deep = deep.join("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let target = dir.path().join("dst");
+        fs::create_dir_all(&target).unwrap();
+        let err = paste(&dir.path().join("src"), &target, false).unwrap_err();
+        assert!(err.0.contains("copy folder"), "{}", err.0);
     }
 }

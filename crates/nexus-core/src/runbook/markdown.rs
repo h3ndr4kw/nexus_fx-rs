@@ -149,10 +149,14 @@ fn split_row(line: &str) -> Vec<String> {
 /// `parseNotebookMarkdown`. `line_offset` is added to list item line numbers
 /// (used for the lines inside a quote).
 pub fn parse(source: &str) -> Vec<MdBlock> {
-    parse_at(source, 0)
+    parse_at(source, 0, 0)
 }
 
-fn parse_at(source: &str, line_offset: usize) -> Vec<MdBlock> {
+/// Quotes inside quotes go this deep; below it a `>` is plain text, so a line of
+/// a hundred thousand of them cannot overflow the stack.
+const MAX_QUOTE_DEPTH: usize = 24;
+
+fn parse_at(source: &str, line_offset: usize, quote_depth: usize) -> Vec<MdBlock> {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut blocks = Vec::new();
@@ -189,7 +193,7 @@ fn parse_at(source: &str, line_offset: usize) -> Vec<MdBlock> {
             i += 1;
             continue;
         }
-        if QUOTE_RE.is_match(line) {
+        if quote_depth < MAX_QUOTE_DEPTH && QUOTE_RE.is_match(line) {
             flush(&mut para, &mut blocks);
             let start = i;
             let mut inner: Vec<String> = Vec::new();
@@ -213,7 +217,7 @@ fn parse_at(source: &str, line_offset: usize) -> Vec<MdBlock> {
                 inner.remove(0);
                 inner_offset += 1;
             }
-            let children = parse_at(&inner.join("\n"), line_offset + inner_offset);
+            let children = parse_at(&inner.join("\n"), line_offset + inner_offset, quote_depth + 1);
             blocks.push(MdBlock::Quote { callout, children });
             continue;
         }
@@ -624,5 +628,18 @@ mod tests {
         let nest = format!("{}x{}", "**".repeat(300), "**".repeat(300));
         let _ = inline(&nest);
         assert_eq!(joined(&inline("é*é*é")), "ééé");
+    }
+
+    #[test]
+    fn a_line_of_nothing_but_quote_marks_does_not_overflow_the_stack() {
+        let blocks = parse(&">".repeat(100_000));
+        assert_eq!(blocks.len(), 1);
+        let mut depth = 0;
+        let mut at = &blocks;
+        while let Some(MdBlock::Quote { children, .. }) = at.first() {
+            depth += 1;
+            at = children;
+        }
+        assert!(depth <= MAX_QUOTE_DEPTH, "{depth}");
     }
 }

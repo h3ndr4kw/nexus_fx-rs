@@ -197,9 +197,10 @@ impl NexusView {
     }
 
     /// Alt+Shift+Left/H widen the sidebar, Alt+Shift+Right/L narrow it.
-    pub fn step_runbook_width(&mut self, wider: bool, cx: &mut Context<Self>) {
+    pub fn step_runbook_width(&mut self, wider: bool, window: &Window, cx: &mut Context<Self>) {
         if self.runbook_visible {
-            let next = if wider { self.runbook_width + RUNBOOK_STEP } else { self.runbook_width - RUNBOOK_STEP };
+            let shown = self.runbook_shown_width(window);
+            let next = if wider { shown + RUNBOOK_STEP } else { shown - RUNBOOK_STEP };
             self.set_runbook_width(next, cx);
         }
     }
