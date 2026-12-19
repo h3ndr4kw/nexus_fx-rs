@@ -94,6 +94,8 @@ pub struct TransferSnapshot {
     pub unnamed: usize,
     /// Moved items whose source was kept, as not all of it arrived.
     pub kept: usize,
+    /// Time spent transferring, pauses left out; for a job that ended, until it ended.
+    pub active_elapsed: Duration,
 }
 
 impl TransferSnapshot {
@@ -252,6 +254,7 @@ impl Job {
             links: self.links,
             unnamed: self.unnamed,
             kept: self.kept,
+            active_elapsed: self.active_elapsed(),
         }
     }
 }

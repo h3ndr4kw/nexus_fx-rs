@@ -678,3 +678,5 @@ built and called once in a manual run, which I cannot see.
    not removed by the app (a note in the README says where it is).
 2. **The toast is made with the `windows` crate directly** and not with a notification crate.
 3. **No "send a test notification" button**: Dart has none, and this app adds no control Dart does not have.
+
+Approved by the owner 2026-12-19: all three.
