@@ -770,3 +770,21 @@ entry, the Settings button, drag, Escape and focus.
    including the Runbook rows and the editor ones. I recommend the first.
 2. **F1 opens this dialog in the File Explorer too**, as Dart does (16.3 item 2).
 3. **The Settings section appears** with its button, as Dart (the test that says it is absent changes).
+
+Approved by the owner 2026-12-19: all three.
+
+### 16.7 Settled while building the shortcuts
+
+- Rows: 30 of Dart's 105, by Dart's number: 1-4, 6-11, 17-20, 54, 56, 83-90, 92-97. Row 22 (`Runbook: Focus Terminal`,
+  Alt+H) is left out too: the key works on the Nexus page but its row says Runbook. Each kept global and terminal row is
+  tied to the router / terminal key code by a test, so a row cannot outlive its key.
+- The dialog sits in the app's shared draggable frame (38 px title bar with the keyboard icon, `Keyboard Shortcuts`,
+  the close button), not Dart's own 44 px bar; the body (search row, table header, rows, key caps, colours, flex
+  4:3:4:2 in the header and 4:3:5:2 in the rows as Dart has them) is Dart's. It is at most 1080 x 640.
+- F1 takes any modifiers (as F11), `Ctrl+/` only without Shift and Alt. The File Explorer's own help is `?` (Shift+/)
+  and its help button, whose tooltip keeps Dart's `[F1/?]`.
+- `ShowKeyboardShortcuts` is the first palette command after the sessions; Dart's `New NexusFX Window`, which would
+  follow it, is not built.
+- The Settings tile is 72 px high at least (a two-line `ListTile`) and its outlined button is the 11 px label / 14 px
+  icon button in the input-border colour; whether Dart's is exactly that is on the visual list.
+- Two icons are new: `keyboard.svg` and `filter_list.svg` (Material, Apache-2.0).
