@@ -37,3 +37,4 @@ section 15).
 7. Focus Assist / Do Not Disturb on: Windows keeps the toasts in the Action Center, as for any app.
 8. The shortcut `NexusFX-rs.lnk` exists in the Start-menu programs folder after the first toast, and not before.
 9. Settings page: the tile and its note next to Dart's, at a narrow and a wide window.
+10. A click on an old toast in the Action Center (after other toasts came): may do nothing; not testable by me.

@@ -680,3 +680,16 @@ built and called once in a manual run, which I cannot see.
 3. **No "send a test notification" button**: Dart has none, and this app adds no control Dart does not have.
 
 Approved by the owner 2026-12-19: all three.
+
+### 15.7 Settled while building the notifications
+
+- The shortcut is made at the first toast that finds it missing, and a failure is tried again at the next toast
+  (Dart clears its setup on an error too). The process's own app id is not set: the toast takes the id directly.
+- Texts are cleaned before they go in: characters XML 1.0 refuses become `U+FFFD`, a title is cut at 200 and a body at
+  1000 characters with `…`. Dart passes them to the plugin as they are.
+- A click works while the app holds the toast (the last 16). A click on an old entry in the Action Center after its
+  object is gone may do nothing; the shortcut has no activator, and I could not test it. Listed in the visual ledger.
+- A shortcut with the right target is kept even if its app id was lost by an edit of another tool (not repaired).
+- Left on purpose: a conflict on the same destination name of the same job that is settled and raised again before
+  the app sees the list between (the user just acted in the window, so no toast is wanted).
+- The shortcut folder is the real `%APPDATA%`; no test or `--smoke` path reaches it (the test toaster is silent).

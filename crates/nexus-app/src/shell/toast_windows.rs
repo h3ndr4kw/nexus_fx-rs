@@ -7,7 +7,8 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
@@ -20,7 +21,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::Shell::{IShellLinkW, SetCurrentProcessExplicitAppUserModelID, ShellLink};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, Result};
 
 use crate::shell::notify::Toaster;
@@ -54,15 +55,33 @@ fn string_variant(text: &str) -> PROPVARIANT {
     value
 }
 
+/// What a toast may hold: names and errors from a node can carry characters
+/// XML 1.0 refuses, and a long text can pass the size Windows takes.
+const MOST_TITLE: usize = 200;
+const MOST_BODY: usize = 1000;
+
+fn clean(text: &str, most: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .map(|c| if (c < ' ' && !matches!(c, '\n' | '\t')) || matches!(c, '\u{7f}'..='\u{9f}' | '\u{fffe}' | '\u{ffff}') { '\u{fffd}' } else { c })
+        .take(most + 1)
+        .collect();
+    if out.chars().count() > most {
+        out = out.chars().take(most - 1).collect();
+        out.push('…');
+    }
+    out
+}
+
 /// The toast as XML. The texts go in as text nodes, never as markup: a file
 /// named `<b>&` shows as it is named.
 pub fn toast_document(title: &str, body: &str) -> Result<XmlDocument> {
     let doc = XmlDocument::new()?;
     doc.LoadXml(&HSTRING::from(SKELETON))?;
     let texts = doc.GetElementsByTagName(&HSTRING::from("text"))?;
-    for (at, text) in [title, body].into_iter().enumerate() {
+    for (at, (text, most)) in [(title, MOST_TITLE), (body, MOST_BODY)].into_iter().enumerate() {
         let node = texts.Item(at as u32)?;
-        node.AppendChild(&doc.CreateTextNode(&HSTRING::from(text))?)?;
+        node.AppendChild(&doc.CreateTextNode(&HSTRING::from(clean(text, most)))?)?;
     }
     Ok(doc)
 }
@@ -129,29 +148,30 @@ fn programs_dir() -> Option<PathBuf> {
 pub struct WindowsToaster {
     /// Where the shortcut goes: the real folder in the app, a temp one in a test.
     programs: Option<PathBuf>,
-    prepared: OnceLock<()>,
+    /// Set when the shortcut is there; a failure is tried again at the next toast, as Dart does.
+    prepared: AtomicBool,
     held: Mutex<Vec<ToastNotification>>,
 }
 
 impl WindowsToaster {
     pub fn new() -> WindowsToaster {
-        WindowsToaster { programs: programs_dir(), prepared: OnceLock::new(), held: Mutex::new(Vec::new()) }
+        WindowsToaster { programs: programs_dir(), prepared: AtomicBool::new(false), held: Mutex::new(Vec::new()) }
     }
 
-    /// The shortcut and the process id, once, at the first toast.
+    /// The shortcut, at the first toast that finds it missing. Windows shows no
+    /// toast for an id without one, so a failure is tried again.
     fn prepare(&self) {
-        self.prepared.get_or_init(|| {
-            let (Some(programs), Ok(exe)) = (&self.programs, std::env::current_exe()) else {
-                eprintln!("Transfer notification: no folder for the shortcut");
-                return;
-            };
-            if let Err(e) = ensure_shortcut(programs, &exe) {
-                eprintln!("Transfer notification: the shortcut could not be made: {e}");
-            }
-            if let Err(e) = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(AUMID)) } {
-                eprintln!("Transfer notification: the app id could not be set: {e}");
-            }
-        });
+        if self.prepared.load(Ordering::Acquire) {
+            return;
+        }
+        let (Some(programs), Ok(exe)) = (&self.programs, std::env::current_exe()) else {
+            eprintln!("Transfer notification: no folder for the shortcut");
+            return;
+        };
+        match ensure_shortcut(programs, &exe) {
+            Ok(_) => self.prepared.store(true, Ordering::Release),
+            Err(e) => eprintln!("Transfer notification: the shortcut could not be made: {e}"),
+        }
     }
 
     fn toast(&self, title: &str, body: &str, on_click: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
@@ -202,6 +222,19 @@ mod tests {
         let texts = doc.GetElementsByTagName(&HSTRING::from("text")).unwrap();
         assert_eq!(texts.Length().unwrap(), 2);
         assert_eq!(texts.Item(0).unwrap().InnerText().unwrap().to_string(), "a <b>bold</b> & \"quoted\"");
+    }
+
+    #[test]
+    fn control_characters_and_huge_texts_still_make_a_toast() {
+        init_com();
+        let doc = toast_document("a\u{1}b", &"x".repeat(5000)).unwrap();
+        let texts = doc.GetElementsByTagName(&HSTRING::from("text")).unwrap();
+        assert_eq!(texts.Item(0).unwrap().InnerText().unwrap().to_string(), "a\u{fffd}b");
+        let body = texts.Item(1).unwrap().InnerText().unwrap().to_string();
+        assert_eq!(body.chars().count(), MOST_BODY);
+        assert!(body.ends_with('…'));
+        assert_eq!(clean("short", 10), "short");
+        assert_eq!(clean("two\nlines\tok", 50), "two\nlines\tok");
     }
 
     #[test]
