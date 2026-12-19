@@ -1024,7 +1024,8 @@ fn toast(text: SharedString, kind: ToastKind, secs: u64, window: &mut Window, cx
 /// with.
 fn session_host(workspace: &Workspace, id: SessionId) -> String {
     let Some(info) = workspace.open_sessions().into_iter().find(|s| s.id == id) else {
-        return String::new();
+        // One of the File Explorer's terminals: no profile, only where it was started.
+        return workspace.started_host(id).unwrap_or_default();
     };
     let now = {
         let sessions = workspace.sessions();

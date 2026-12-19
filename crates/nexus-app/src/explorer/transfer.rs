@@ -23,6 +23,9 @@ impl ExplorerPage {
     /// The confirmation, and on yes the job. `side` is the pane the items
     /// are in; they go to the folder the other pane is at.
     pub(super) fn ask_transfer(&mut self, side: Side, is_move: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_while_cli(cx) {
+            return;
+        }
         let targets = self.targets(side);
         let verb = if is_move { "move" } else { "copy" };
         let question = match targets.as_slice() {

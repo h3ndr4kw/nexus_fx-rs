@@ -50,6 +50,14 @@ pub enum NodeTarget {
     },
 }
 
+/// Which source the other pane uses when it is sent to `source`'s folder
+/// (Dart `mirrorTarget`). Two nodes keep their own, to compare the same path
+/// on both; a local path means nothing on a node, so then it takes the
+/// source too.
+pub fn mirror_target(source: &NodeTarget, destination: &NodeTarget) -> NodeTarget {
+    if source.is_local() == destination.is_local() { destination.clone() } else { source.clone() }
+}
+
 impl NodeTarget {
     /// A saved session: `spec` is its resolved route.
     pub fn session(label: &str, session_id: &str, spec: SshSpec) -> NodeTarget {
@@ -462,5 +470,20 @@ mod tests {
         assert_eq!(names, ["..", "log", "A", "b"]);
         assert_eq!(listed[0].path, "/");
         assert!(arranged(vec![entry("x", false)], "/").iter().all(|e| !e.is_parent()));
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[test]
+    fn two_of_a_kind_keep_their_own_and_a_local_path_never_goes_to_a_node() {
+        let home = Path::new("h");
+        let (a, b) = (NodeTarget::custom("a", None, "u", "p", home), NodeTarget::custom("b", None, "u", "p", home));
+        assert_eq!(mirror_target(&a, &b).label(), "SSH (b)", "two nodes keep their own");
+        assert!(mirror_target(&NodeTarget::Local, &NodeTarget::Local).is_local());
+        assert_eq!(mirror_target(&a, &NodeTarget::Local).label(), "SSH (a)", "a node's path means nothing here");
+        assert!(mirror_target(&NodeTarget::Local, &a).is_local(), "a local path means nothing on a node");
     }
 }
