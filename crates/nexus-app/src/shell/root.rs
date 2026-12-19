@@ -494,6 +494,12 @@ impl Root {
         self.dots_timer = None;
     }
 
+    /// The title bar's button and Ctrl+Shift+B.
+    pub(crate) fn toggle_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx));
+        cx.notify();
+    }
+
     pub fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.nav.select(page);
         self.page_shown(cx);
@@ -536,7 +542,11 @@ impl Root {
                 self.save_sidebar_width(cx);
                 cx.notify();
             }
-            GlobalAction::ToggleFullscreen => window.toggle_fullscreen(),
+            GlobalAction::ToggleFullscreen => {
+                // F11 takes the window out from under a session fullscreen.
+                self.nexus_page.update(cx, |n, cx| n.forget_fullscreen(cx));
+                window.toggle_fullscreen();
+            }
             GlobalAction::ShowShortcuts => {
                 // The modal stack updates this view: after this update.
                 window.defer(cx, |window, cx| {
@@ -564,7 +574,10 @@ impl Root {
             GlobalAction::CloseTab => self.nexus_page.update(cx, |n, cx| n.close_active(cx)),
             GlobalAction::SelectTab(i) => self.nexus_page.update(cx, |n, cx| n.select_number(i, cx)),
             GlobalAction::FocusTerminal => self.nexus_page.update(cx, |n, cx| n.focus_active(window, cx)),
-            GlobalAction::ToggleRunbook => self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx)),
+            GlobalAction::ToggleRunbook => self.toggle_runbook(window, cx),
+            GlobalAction::ToggleSessionFullscreen => {
+                self.nexus_page.update(cx, |n, cx| n.toggle_session_fullscreen(None, window, cx))
+            }
             GlobalAction::FocusRunbook => self.nexus_page.update(cx, |n, cx| n.focus_runbook(window, cx)),
             GlobalAction::GrowRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(true, window, cx)),
             GlobalAction::ShrinkRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(false, window, cx)),
@@ -711,8 +724,16 @@ impl Root {
             runbook_open: self.nexus_page.read(cx).runbook_visible(),
             runbook_focused: self.nexus_page.read(cx).runbook_focused(window, cx),
         };
+        // Fullscreen shows one session: a tab key would swap it unseen.
+        let tab_key = matches!(e.keystroke.key.as_str(), "tab" | "t" | "pageup" | "pagedown");
+        if ctx.page == Page::Nexus && m.control && tab_key && self.nexus_page.read(cx).is_session_fullscreen() {
+            return;
+        }
         if let Some(action) = route_global(&e.keystroke.key, mods, ctx) {
-            self.run_global(action, window, cx);
+            // Held down, it would flip in and out.
+            if action != GlobalAction::ToggleSessionFullscreen || !e.is_held {
+                self.run_global(action, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1013,12 +1034,18 @@ impl Render for Root {
             window.focus(&self.sidebar_focus, cx);
         }
         self.sidebar_focus_pending = false;
+        // Another page ends the session fullscreen, which covers the window.
+        if self.nav.page != Page::Nexus && self.nexus_page.read(cx).is_session_fullscreen() {
+            self.nexus_page.update(cx, |n, cx| n.exit_fullscreen(window, cx));
+        }
+        let full = self.nexus_page.read(cx).is_session_fullscreen();
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
                 sidebar_visible: self.sidebar_visible,
                 maximized: window.is_maximized(),
                 fullscreen: window.is_fullscreen(),
+                runbook: (self.nav.page == Page::Nexus).then(|| self.nexus_page.read(cx).runbook_visible()),
             },
             p,
             cx,
@@ -1033,15 +1060,11 @@ impl Render for Root {
             .id("body")
             .flex_1()
             .min_w_0()
-            .ml(px(if self.sidebar_visible { 0.0 } else { 3.0 }))
-            .mr(px(3.0))
-            .my(px(3.0))
+            .when(!full, |d| d.ml(px(if self.sidebar_visible { 0.0 } else { 3.0 })).mr(px(3.0)).my(px(3.0)).rounded(px(8.0)).border_1())
             .flex()
             .flex_col()
-            .rounded(px(8.0))
             .overflow_hidden()
             .bg(p.surface.hsla())
-            .border_1()
             .border_color(p.border_subtle().with_alpha(0.6).hsla())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.select_main(window, cx)))
             .child(self.render_banners(cx))
@@ -1056,7 +1079,7 @@ impl Render for Root {
             );
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
-        if self.sidebar_visible {
+        if self.sidebar_visible && !full {
             row = row
                 .child(render_sidebar(
                     self.sidebar_width,
@@ -1089,10 +1112,10 @@ impl Render for Root {
             .when_some(interface_font, |d, family| d.font_family(family))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_mouse_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
-            .child(title_bar)
+            .when(!full, |d| d.child(title_bar))
             .child(row.child(body))
             // App-wide, at the bottom of the window: every page sees it.
-            .child(self.transfer_bar.clone())
+            .when(!full, |d| d.child(self.transfer_bar.clone()))
             .children(
                 self.modals
                     .layers()

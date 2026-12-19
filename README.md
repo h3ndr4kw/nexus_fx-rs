@@ -93,7 +93,8 @@ holds.
 | Session Tabs | Tab style and tab width |
 | Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
 | Logs | The logs folder and the sessions folder |
-| Runbooks | The runbook folder (`Choose Folder…`, `Use Default`) |
+| Runbooks | The runbook folder (`Choose Folder…`, `Use Default`); `Show send progress` |
+| Notebook Typography | Render Markdown, the fonts and sizes of headings, text and script cells, line height, content width, `Reset to defaults`, and a sample |
 | Startup & Sessions | Whether the Sessions dialog opens at the start |
 | File Transfers | Desktop notifications for file transfers on or off (on by default) |
 | Keyboard Shortcuts & Assistance | `View Shortcuts (F1)`, which opens the list of shortcuts |
@@ -102,7 +103,9 @@ holds.
 Not there yet, though the Dart app's screen has them:
 
 - **Runbooks, in part:** the sidebar reads, edits and runs notebooks (see Runbooks below); the Command Pane (and so
-  running a cell on several nodes at once) and the Notebook Typography and `Show send progress` settings are not built yet.
+  running a cell on several nodes at once) is not built.
+- **Session fullscreen:** `Ctrl+Shift+Enter`, or `Fullscreen` in the menu of a terminal or of its tab, fills the
+  screen with that session; the same keys, the bar at the top edge, `F11` or another page leave it.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.

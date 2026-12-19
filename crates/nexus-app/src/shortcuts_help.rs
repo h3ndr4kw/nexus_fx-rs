@@ -12,7 +12,7 @@ pub struct ShortcutEntry {
     pub source: &'static str,
 }
 
-pub const SHORTCUTS: [ShortcutEntry; 75] = [
+pub const SHORTCUTS: [ShortcutEntry; 76] = [
     ShortcutEntry { command: "Command Palette", keys: &["Ctrl", "Shift", "P"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Quick Search Nodes", keys: &["Ctrl", "Space"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Sidebar", keys: &["Ctrl", "B"], when: "global", source: "Smart-E HE" },
@@ -73,6 +73,7 @@ pub const SHORTCUTS: [ShortcutEntry; 75] = [
     ShortcutEntry { command: "Runbook: Copy Selection", keys: &["Ctrl", "C"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Runbook: Paste Selection", keys: &["Ctrl", "V"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Toggle Full Screen", keys: &["F11"], when: "global", source: "Smart-E HE" },
+    ShortcutEntry { command: "Toggle Session Fullscreen", keys: &["Ctrl", "Shift", "Enter"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Exit Application", keys: &["Ctrl", "Q"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "File Explorer: Help / Shortcuts", keys: &["F1"], when: "fileExplorerFocus", source: "File Explorer" },
     ShortcutEntry { command: "File Explorer: Switch Active Pane", keys: &["Tab"], when: "fileExplorerFocus", source: "File Explorer" },
@@ -124,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_table_has_the_rows_of_dart_this_app_can_do_and_none_of_what_it_lacks() {
-        assert_eq!(SHORTCUTS.len(), 75);
+        assert_eq!(SHORTCUTS.len(), 76);
         for row in &SHORTCUTS {
             assert!(["Smart-E HE", "File Explorer", "Nexus Terminal", "Runbook Sidebar"].contains(&row.source), "{row:?}");
             assert!(!row.keys.is_empty() && !row.command.is_empty() && !row.when.is_empty(), "{row:?}");
@@ -135,7 +136,6 @@ mod tests {
             "Antigravity",
             "New NexusFX Window",
             "Command Pane",
-            "Session Fullscreen",
         ] {
             assert!(SHORTCUTS.iter().all(|row| !row.command.contains(absent)), "{absent}");
         }
@@ -144,14 +144,14 @@ mod tests {
             (SHORTCUTS[0].command, SHORTCUTS[0].keys, SHORTCUTS[0].when, SHORTCUTS[0].source),
             ("Command Palette", &["Ctrl", "Shift", "P"][..], "global", "Smart-E HE")
         );
-        assert_eq!(SHORTCUTS[74].command, "Terminal: Reset Zoom");
-        assert_eq!(SHORTCUTS[74].keys, ["Ctrl", "Shift", "0"]);
+        assert_eq!(SHORTCUTS[75].command, "Terminal: Reset Zoom");
+        assert_eq!(SHORTCUTS[75].keys, ["Ctrl", "Shift", "0"]);
     }
 
     #[test]
     fn an_empty_or_blank_query_shows_every_row() {
-        assert_eq!(filter("").len(), 75);
-        assert_eq!(filter("   ").len(), 75);
+        assert_eq!(filter("").len(), 76);
+        assert_eq!(filter("   ").len(), 76);
     }
 
     #[test]

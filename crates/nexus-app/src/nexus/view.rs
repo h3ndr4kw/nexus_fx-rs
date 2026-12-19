@@ -18,6 +18,7 @@ use gpui::{
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
 use crate::nexus::status_bar::{bar_state, render_status_bar};
@@ -66,6 +67,8 @@ pub struct NexusView {
     /// `keepAlive`), so its open documents stay.
     runbook: Option<Entity<RunbookSidebar>>,
     runbook_visible: bool,
+    /// The session that fills the screen.
+    pub(crate) fullscreen: Option<Fullscreen>,
     /// `right_sidebar_width`, as the page shows it (Settings is saved after).
     runbook_width: f32,
     /// Pointer x and sidebar width when a drag of its handle started.
@@ -111,6 +114,7 @@ impl NexusView {
             bar_width: Default::default(),
             runbook: None,
             runbook_visible: false,
+            fullscreen: None,
             runbook_width: RUNBOOK_DEFAULT_WIDTH,
             runbook_drag: None,
             _runbook_events: None,
@@ -132,6 +136,57 @@ impl NexusView {
     #[cfg(test)]
     pub fn runbook_width(&self) -> f32 {
         self.runbook_width
+    }
+
+    pub fn is_session_fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
+    }
+
+    /// `toggleSessionFullscreen`: of `session`, or of the active one.
+    pub fn toggle_session_fullscreen(&mut self, session: Option<SessionId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fullscreen.is_some() {
+            self.exit_fullscreen(window, cx);
+            return;
+        }
+        let Some(session) = session.or_else(|| self.shown(self.tabs.effective_pane())) else { return };
+        let Some((pane, index)) = self.tabs.position(session) else { return };
+        self.tabs.select(pane, index);
+        let was_window = window.is_fullscreen();
+        if !was_window {
+            window.toggle_fullscreen();
+        }
+        self.fullscreen = Some(Fullscreen::new(session, was_window, cx));
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    pub fn exit_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.fullscreen.take() else { return };
+        if !f.was_window && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Ends the session fullscreen and leaves the window as it is.
+    pub(crate) fn forget_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.fullscreen.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Fullscreen shows one session: it ends when that one is no longer the
+    /// active one (closed, another opened or picked), or when the window was
+    /// taken out of fullscreen.
+    pub(crate) fn follow_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.shown(self.tabs.effective_pane());
+        let windowed = !window.is_fullscreen();
+        let Some(f) = self.fullscreen.as_mut() else { return };
+        f.confirmed |= !windowed;
+        if active != Some(f.session) || (f.confirmed && windowed) {
+            self.exit_fullscreen(window, cx);
+        }
     }
 
     /// `isRightSidebarVisible`.
@@ -499,7 +554,8 @@ impl NexusView {
             if !self.terminals.contains_key(&session) && self.workspace.terminal(session).is_some() {
                 let workspace = self.workspace.clone();
                 let view = cx.new(|cx| TerminalView::new(workspace, session, window, cx));
-                cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| match event {
+                cx.subscribe_in(&view, window, move |this, _, event: &TerminalEvent, window, cx| match event {
+                    TerminalEvent::ToggleFullscreen => this.toggle_session_fullscreen(Some(session), window, cx),
                     TerminalEvent::CloseTab => this.close_tab(session, cx),
                     TerminalEvent::LogChanged => cx.notify(),
                 })
@@ -507,9 +563,13 @@ impl NexusView {
                 self.terminals.insert(session, view);
             }
         }
+        let full = self.fullscreen.as_ref().map(|f| f.session);
         for (session, view) in &self.terminals {
             let active = shown.contains(session);
-            view.update(cx, |v, _| v.set_active(active));
+            view.update(cx, |v, _| {
+                v.set_active(active);
+                v.set_fullscreen(full == Some(*session));
+            });
         }
         if self.focus_pending
             && let Some(handle) = self.active_terminal().map(|t| t.read(cx).focus_handle().clone())
@@ -555,8 +615,7 @@ impl NexusView {
         });
     }
 
-    /// `_showTabContextMenu` without the Fullscreen and pulse entries (later
-    /// tasks).
+    /// `_showTabContextMenu` without the pulse entries (a later task).
     fn tab_menu(&mut self, session: SessionId, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pane, _)) = self.tabs.position(session) else { return };
         self.tabs.focus_pane(pane);
@@ -575,7 +634,14 @@ impl NexusView {
             danger: false,
             on_click,
         };
+        let full = self.fullscreen.as_ref().is_some_and(|f| f.session == session);
         let mut items = vec![
+            action(
+                if full { "Exit Fullscreen" } else { "Fullscreen" },
+                if full { IconName::FullscreenExit } else { IconName::Fullscreen },
+                true,
+                run(|v, s, window, cx| v.toggle_session_fullscreen(Some(s), window, cx)),
+            ),
             action("Duplicate Tab", IconName::ControlPointDuplicate, true, run(|v, s, _, cx| {
                 v.duplicate(s, cx);
             })),
@@ -601,6 +667,11 @@ impl NexusView {
         }
         let position = e.position;
         window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
+    }
+
+    fn tab_title(&self, session: SessionId) -> SharedString {
+        let tab = self.tabs.position(session).and_then(|(pane, i)| self.tabs.tabs(pane).get(i));
+        tab.map(|t| SharedString::from(t.title.clone())).unwrap_or_default()
     }
 
     fn tab_style(&self) -> TabStyle {
@@ -902,6 +973,7 @@ fn empty_state(p: &AppPalette) -> Div {
 
 impl Render for NexusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_fullscreen(window, cx);
         self.sync_terminals(window, cx);
         let theme = cx.global::<Theme>();
         let p = theme.palette();
@@ -917,6 +989,11 @@ impl Render for NexusView {
                 d.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.runbook_drag_move(e, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.runbook_drag_end(cx)))
             });
+        if let Some((pane, session)) = self.fullscreen.as_ref().and_then(|f| Some((self.tabs.position(f.session)?.0, f.session))) {
+            let label = self.workspace.session_target(session).map(|_| self.tab_title(session)).unwrap_or_default();
+            let overlay = self.fullscreen_overlay(label, p, cx);
+            return root.relative().flex().child(self.pane_body(pane, p, cx)).child(overlay);
+        }
         let docked = self.runbook_docked(window, p, cx);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
             return root.flex().flex_row().child(div().flex_1().min_w_0().h_full().child(empty_state(p))).children(docked);
@@ -1804,4 +1881,61 @@ mod tests {
         cleanup(&root, cx);
     }
 
+
+    fn keys(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn full(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> bool {
+        view.read_with(cx, |v, _| v.is_session_fullscreen())
+    }
+
+    #[gpui::test]
+    fn ctrl_shift_enter_fills_the_screen_and_leaves_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("title-runbook").is_some());
+        keys(cx, "ctrl-shift-enter");
+        assert!(full(&view, cx));
+        assert!(cx.update(|window, _| window.is_fullscreen()));
+        assert!(cx.debug_bounds("title-runbook").is_none(), "no title bar");
+        assert!(cx.debug_bounds("fullscreen-hint").is_some());
+        keys(cx, "ctrl-shift-enter");
+        assert!(!full(&view, cx));
+        assert!(!cx.update(|window, _| window.is_fullscreen()));
+
+        // F11 out of the window's fullscreen ends it too.
+        keys(cx, "ctrl-shift-enter");
+        keys(cx, "f11");
+        assert!(!full(&view, cx));
+
+        // So does another page.
+        keys(cx, "ctrl-shift-enter");
+        root.update(cx, |r, cx| r.select_page(crate::shell::root::Page::FileExplorer, cx));
+        cx.run_until_parked();
+        assert!(!full(&view, cx));
+        assert!(!cx.update(|window, _| window.is_fullscreen()));
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn the_title_bar_button_shows_and_hides_the_runbook(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        click(cx, "title-runbook");
+        assert!(view.read_with(cx, |v, _| v.runbook_visible()));
+        click(cx, "title-runbook");
+        assert!(!view.read_with(cx, |v, _| v.runbook_visible()));
+    }
 }

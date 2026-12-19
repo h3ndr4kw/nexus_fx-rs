@@ -19,6 +19,9 @@ use nexus_core::settings::{
 use nexus_core::connection::local::{ShellNote, default_local_shell, local_shell_note};
 use nexus_core::workspace::Workspace;
 
+#[path = "notebook.rs"]
+mod notebook;
+
 use crate::assets::IconName;
 use crate::palette::items::theme_name;
 use crate::settings::controls::{
@@ -326,6 +329,7 @@ pub struct SettingsPage {
     font_size: Entity<FuzzyDropdown<f64>>,
     tab_style: Entity<FuzzyDropdown<TabStyle>>,
     tab_width: Entity<FuzzyDropdown<i64>>,
+    notebook: notebook::NotebookFields,
     interface_font: TypedField,
     local_shell: TypedField,
     /// What new local tabs will start: worked out for another shell and
@@ -408,6 +412,7 @@ impl SettingsPage {
             ),
             tab_style: dropdown(TabStyle::ALL, |s| s.label().to_string(), &stored.nexus_tab_style, &this, Self::pick_tab_style, cx),
             tab_width: dropdown(&tab_widths(), tab_width_label, &stored.nexus_tab_width, &this, Self::pick_tab_width, cx),
+            notebook: notebook::NotebookFields::new(&stored, &this, cx),
             interface_font,
             local_shell,
             shell_note: shell_note_for(&stored.local_shell),
@@ -579,6 +584,7 @@ impl SettingsPage {
         self.font_size.update(cx, |d, cx| d.set_items(sizes, at, cx));
         select(&self.tab_style, TabStyle::ALL, &s.nexus_tab_style, cx);
         select(&self.tab_width, &tab_widths(), &s.nexus_tab_width, cx);
+        self.notebook.sync(s, cx);
         if another_shell {
             self.shell_note = shell_note_for(&s.local_shell);
         }
@@ -1339,6 +1345,8 @@ impl Render for SettingsPage {
             .child(section_title("Runbooks", p))
             .child(self.render_folder_row(FolderSetting::Runbooks, tile, p, cx))
             .child(self.render_send_progress_tile(cx))
+            .child(space(24.0))
+            .child(self.render_notebook_typography(p, cx))
             .child(space(24.0))
             .child(section_title("Local Terminal", p))
             .child(self.render_local_shell(p, cx))
@@ -2478,7 +2486,7 @@ mod tests {
         let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
         // After Runbooks and before Logs, 24 px apart.
         let title = b("settings_section:Local Terminal", cx);
-        assert_eq!(title.top() - b("settings_send_progress_tile", cx).bottom(), px(24.0));
+        assert_eq!(title.top() - b("settings_notebook_preview", cx).bottom(), px(24.0));
         let (field, browse, page_bounds) = (b("settings_local_shell_field", cx), b("settings_local_shell_browse", cx), b("settings_page", cx));
         // The field fills the row up to the button: 30 px high, 8 px, then
         // `Browse…` (32 px high) at the page's right padding.
@@ -2738,7 +2746,7 @@ mod tests {
         use gpui::{MouseButton, point};
         let (root, _page, cx) = shown(cx);
         // Tall enough for the button to be on the screen.
-        cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+        cx.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
         cx.run_until_parked();
         let browse = cx.debug_bounds("settings_local_shell_browse").unwrap();
         let down = browse.center();
@@ -2771,7 +2779,7 @@ mod tests {
         use gpui::{MouseButton, point};
         let (root, _page, cx) = shown(cx);
         // Tall enough for the button to be on the screen.
-        cx.simulate_resize(gpui::size(px(1000.0), px(1400.0)));
+        cx.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
         cx.run_until_parked();
         let down = cx.debug_bounds("settings_local_shell_browse").unwrap().center();
         cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
@@ -3274,12 +3282,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_has_exactly_the_nine_sections(cx: &mut TestAppContext) {
+    fn the_notebook_typography_is_picked_and_reset(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert!(cx.debug_bounds("settings_notebook_preview").is_some());
+        page.update(cx, |p, cx| p.pick_heading_size(28.0, cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| p.toggle_render_markdown(cx));
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).notebook_heading_size, 28.0);
+        assert!(!stored(&root, cx).notebook_render_markdown);
+        assert!(file(&root, cx).contains("notebook_heading_size: 28"));
+        page.update(cx, |p, cx| p.reset_notebook_typography(cx));
+        cx.run_until_parked();
+        assert_eq!(stored(&root, cx).notebook_heading_size, 20.0);
+        assert!(stored(&root, cx).notebook_render_markdown);
+    }
+
+    #[gpui::test]
+    fn the_page_has_exactly_the_ten_sections(cx: &mut TestAppContext) {
         let (_root, _page, cx) = shown(cx);
         let tops: Vec<_> = [
             "settings_section:Theme & Font",
             "settings_section:Session Tabs",
             "settings_section:Runbooks",
+            "settings_section:Notebook Typography",
             "settings_section:Local Terminal",
             "settings_section:Logs",
             "settings_section:Startup & Sessions",
@@ -3292,12 +3318,7 @@ mod tests {
         .collect();
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
         // The sections of Dart's screen whose features this app has not.
-        for absent in [
-            "settings_section:SSH Session Tab Beacon Indicator",
-            "settings_section:Notebook Typography",
-        ] {
-            assert!(cx.debug_bounds(absent).is_none(), "{absent}");
-        }
+        assert!(cx.debug_bounds("settings_section:SSH Session Tab Beacon Indicator").is_none());
     }
 
     #[gpui::test]

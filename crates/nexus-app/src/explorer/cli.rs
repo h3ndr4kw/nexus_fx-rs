@@ -99,6 +99,8 @@ impl ExplorerPage {
         let workspace = self.workspace.clone();
         let view = cx.new(|cx| TerminalView::new(workspace, id, window, cx));
         cx.subscribe_in(&view, window, move |this, _, event: &TerminalEvent, window, cx| match event {
+            // Its menu has no such entry.
+            TerminalEvent::ToggleFullscreen => {}
             // The banner's or the end screen's `Close Tab`.
             TerminalEvent::CloseTab => this.cli_close_session(id, window, cx),
             TerminalEvent::LogChanged => cx.notify(),
