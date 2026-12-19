@@ -7,11 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Div, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, TextRun, UnderlineStyle, Window, div, img, prelude::FluentBuilder, px, relative,
-    svg,
-};
+use gpui::{AnyElement, App, Div, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, TextRun, UnderlineStyle, Window, div, img, prelude::FluentBuilder, px, relative, svg, MouseButton};
 use nexus_core::runbook::markdown::{Align, Callout, ListItem, MdBlock, Span, SpanKind, inline, inline_bold, parse};
 use nexus_core::runbook::typography::resolve_image;
 
@@ -30,6 +26,7 @@ pub struct MdTheme {
 }
 
 type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+type OnTask = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The renderer's own state while it draws one block: a counter for element ids.
 struct Pen<'a> {
@@ -38,6 +35,7 @@ struct Pen<'a> {
     id: SharedString,
     next: Cell<usize>,
     on_link: OnLink,
+    on_task: OnTask,
 }
 
 impl Pen<'_> {
@@ -56,8 +54,9 @@ pub fn markdown_view(
     theme: &MdTheme,
     base_dir: Option<&Path>,
     on_link: impl Fn(&str, &mut Window, &mut App) + 'static,
+    on_task: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let pen = Pen { theme, base_dir, id: id.into(), next: Cell::new(0), on_link: Rc::new(on_link) };
+    let pen = Pen { theme, base_dir, id: id.into(), next: Cell::new(0), on_link: Rc::new(on_link), on_task: Rc::new(on_task) };
     blocks(&parse(source), &pen)
 }
 
@@ -229,7 +228,18 @@ fn list(items: &[ListItem], pen: &Pen) -> AnyElement {
         let marker: AnyElement = match item.checked {
             Some(checked) => {
                 let line = size * theme.line_height;
+                let on_task = pen.on_task.clone();
+                let source_line = item.line;
                 div()
+                    .id(pen.element_id())
+                    .debug_selector(move || format!("notebook_task_{source_line}"))
+                    .cursor_pointer()
+                    // The block behind does not take this press as one to select or edit.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_task(source_line, window, cx)
+                    })
                     .h(px(line))
                     .flex()
                     .items_center()

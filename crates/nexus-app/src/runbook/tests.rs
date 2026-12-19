@@ -369,3 +369,154 @@ fn a_file_that_cannot_be_read_opens_a_tab_that_says_so(cx: &mut TestAppContext) 
     let message = side.read_with(cx, |s, _| s.tabs[0].error.clone()).expect("an error tab");
     assert!(message.starts_with("Failed to load bad.md"), "{message}");
 }
+
+// ---- editing ----
+
+/// The sidebar with `alpha.md` open: a heading, a text block and a `bash` cell.
+fn open_alpha<'a>(cx: &'a mut TestAppContext) -> (Entity<RunbookSidebar>, PathBuf, &'a mut VisualTestContext) {
+    let (root, dir, cx) = window(cx);
+    show(cx);
+    keys(cx, "j enter");
+    let side = sidebar(&root, cx);
+    (side, dir, cx)
+}
+
+fn contents(side: &Entity<RunbookSidebar>, cx: &mut VisualTestContext) -> Vec<String> {
+    side.read_with(cx, |s, _| s.tabs[s.active - 1].doc.as_ref().unwrap().blocks.iter().map(|b| b.content.clone()).collect())
+}
+
+fn modified(side: &Entity<RunbookSidebar>, cx: &mut VisualTestContext) -> bool {
+    side.read_with(cx, |s, _| s.tabs[s.active - 1].doc.as_ref().unwrap().is_modified)
+}
+
+fn editing(side: &Entity<RunbookSidebar>, cx: &mut VisualTestContext) -> bool {
+    side.read_with(cx, |s, _| s.editing.editor.is_some())
+}
+
+const ALPHA: [&str; 3] = ["Alpha", "Some **text** here.", "ls -la\nwhoami"];
+
+#[gpui::test]
+fn a_click_types_in_a_block_and_the_letters_are_not_block_keys(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    click("runbook_body_1", cx);
+    assert!(editing(&side, cx));
+    keys(cx, "d");
+    keys(cx, "j");
+    assert_eq!(contents(&side, cx)[1], "Some **text** here.dj", "typed at the end, nothing deleted");
+    assert!(modified(&side, cx));
+    keys(cx, "escape");
+    assert!(!editing(&side, cx), "escape ends the typing");
+    keys(cx, "ctrl-s");
+    let saved = std::fs::read_to_string(dir.join("alpha.md")).unwrap();
+    assert_eq!(saved, "# Alpha\n\nSome **text** here.dj\n\n```bash\nls -la\nwhoami\n```");
+    assert!(!modified(&side, cx));
+}
+
+#[gpui::test]
+fn ctrl_s_saves_while_still_typing(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    click("runbook_body_2", cx);
+    keys(cx, "x ctrl-s");
+    assert!(std::fs::read_to_string(dir.join("alpha.md")).unwrap().contains("```bash\nls -la\nwhoamix\n```"));
+    assert!(editing(&side, cx));
+}
+
+#[gpui::test]
+fn the_block_keys_add_delete_undo_copy_paste_and_move(cx: &mut TestAppContext) {
+    let (side, _dir, cx) = open_alpha(cx);
+    keys(cx, "g g j");
+    keys(cx, "b");
+    assert_eq!(contents(&side, cx), [ALPHA[0], ALPHA[1], "", ALPHA[2]], "a script cell below");
+    keys(cx, "d");
+    assert_eq!(contents(&side, cx), ALPHA);
+    keys(cx, "u");
+    assert_eq!(contents(&side, cx).len(), 4);
+    keys(cx, "ctrl-z");
+    assert_eq!(contents(&side, cx).len(), 4, "nothing more to undo");
+    keys(cx, "ctrl-alt-d");
+    keys(cx, "g g y shift-g p");
+    assert_eq!(contents(&side, cx), [ALPHA[0], ALPHA[1], ALPHA[2], ALPHA[0]]);
+    keys(cx, "shift-k");
+    assert_eq!(contents(&side, cx), [ALPHA[0], ALPHA[1], ALPHA[0], ALPHA[2]]);
+    keys(cx, "alt-down ctrl-d");
+    assert_eq!(contents(&side, cx), [ALPHA[0], ALPHA[1], ALPHA[2], ALPHA[0], ALPHA[0]]);
+    keys(cx, "ctrl-alt-shift-a");
+    assert!(editing(&side, cx), "with ctrl+alt the new block is typed in");
+    assert_eq!(contents(&side, cx).len(), 6);
+}
+
+#[gpui::test]
+fn the_insert_and_delete_buttons_work_with_the_mouse(cx: &mut TestAppContext) {
+    let (side, _dir, cx) = open_alpha(cx);
+    click("runbook_top_add_text", cx);
+    assert!(!drawn("runbook_top_add_text", cx) || contents(&side, cx).len() == 4);
+    assert_eq!(contents(&side, cx)[1], "", "after the first block, as Dart");
+    click("runbook_delete_1", cx);
+    assert_eq!(contents(&side, cx), ALPHA);
+    click("add_below_1_script", cx);
+    assert_eq!(contents(&side, cx), [ALPHA[0], ALPHA[1], "", ALPHA[2]]);
+    assert!(!editing(&side, cx));
+}
+
+#[gpui::test]
+fn colon_w_saves_colon_w_name_makes_a_copy_and_colon_q_closes(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    keys(cx, "g g b");
+    keys(cx, ": w");
+    assert!(!modified(&side, cx), "saved at once");
+    keys(cx, "space c o p y enter");
+    assert!(dir.join("copy.nxnb").is_file());
+    assert_eq!(side.read_with(cx, |s, _| s.open_paths().len()), 2);
+    keys(cx, ": q");
+    assert_eq!(side.read_with(cx, |s, _| s.open_paths().len()), 1);
+}
+
+#[gpui::test]
+fn a_file_changed_on_disk_is_written_over_only_when_asked_again(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    std::fs::write(dir.join("alpha.md"), "someone else wrote this, and it is longer than before\n").unwrap();
+    keys(cx, "g g b ctrl-s");
+    assert!(std::fs::read_to_string(dir.join("alpha.md")).unwrap().starts_with("someone else"));
+    assert!(modified(&side, cx));
+    keys(cx, "ctrl-s");
+    assert!(std::fs::read_to_string(dir.join("alpha.md")).unwrap().starts_with("# Alpha"));
+}
+
+#[gpui::test]
+fn find_counts_steps_and_closes(cx: &mut TestAppContext) {
+    let (side, _dir, cx) = open_alpha(cx);
+    keys(cx, "ctrl-f");
+    assert!(drawn("runbook_find_bar", cx));
+    keys(cx, "a");
+    let found = side.read_with(cx, |s, _| s.editing.find.as_ref().map(|f| (f.matches.len(), f.current)));
+    assert_eq!(found, Some((4, 0)), "Alpha twice, ls -la, whoami");
+    keys(cx, "enter enter");
+    assert_eq!(side.read_with(cx, |s, _| s.editing.find.as_ref().unwrap().current), 2);
+    keys(cx, "escape");
+    assert!(!drawn("runbook_find_bar", cx));
+}
+
+#[gpui::test]
+fn a_task_box_is_ticked_with_a_click(cx: &mut TestAppContext) {
+    let (root, dir, cx) = window(cx);
+    std::fs::write(dir.join("0tasks.md"), "- [ ] first\n- [x] second\n").unwrap();
+    show(cx);
+    keys(cx, "j enter");
+    let side = sidebar(&root, cx);
+    click("notebook_task_0", cx);
+    assert_eq!(contents(&side, cx), ["- [x] first\n- [x] second"]);
+    assert!(!editing(&side, cx));
+}
+
+#[gpui::test]
+fn a_picture_on_the_clipboard_is_saved_beside_the_notebook(cx: &mut TestAppContext) {
+    let (side, dir, cx) = open_alpha(cx);
+    click("runbook_body_1", cx);
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+    keys(cx, "ctrl-v");
+    let text = contents(&side, cx)[1].clone();
+    let reference = text.strip_prefix("Some **text** here.\n![](").and_then(|t| t.strip_suffix(')')).unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(std::fs::read(dir.join(reference)).unwrap(), [1, 2, 3]);
+    assert!(modified(&side, cx));
+}

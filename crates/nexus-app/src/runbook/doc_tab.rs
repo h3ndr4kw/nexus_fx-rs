@@ -1,18 +1,19 @@
 //! The document tab: the blocks of an open file, to read
 //! (`_buildDocumentTab` and the block builders of
 //! `interactive_runbook_sidebar_view.dart`, `script_cell_widget.dart`).
-//! Editing is the next part; running, the one after.
+//! What changes them is in `editing.rs`; running comes after.
 
 use std::path::Path;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg,
 };
+use gpui_component::input::{Textarea, TextareaState};
 use nexus_core::runbook::models::{PlaybookBlock, PlaybookBlockType};
-use nexus_core::runbook::tree;
 
 use crate::assets::IconName;
+use crate::runbook::editing::{Marks, editor_field};
 use crate::runbook::files_tab::file_icon;
 use crate::runbook::md_view::{MdTheme, markdown_view};
 use crate::runbook::sidebar::{Look, MONO, RunbookSidebar};
@@ -41,7 +42,7 @@ impl RunbookSidebar {
         let Some(id) = self.block_id_at(index) else { return };
         self.sel_block = Some(id.clone());
         self.last_block = Some(id);
-        self.doc_scroll.scroll_to_item(index);
+        self.doc_scroll.scroll_to_item(index + 1);
         cx.notify();
     }
 
@@ -64,19 +65,23 @@ impl RunbookSidebar {
         self.select_block(target, cx);
     }
 
-    /// The keys of a document that is read (`_handleDocumentKey`, the part that
-    /// moves). Editing keys come with editing.
-    pub(crate) fn document_key(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The keys of a document that is not being typed in (`_handleDocumentKey`).
+    pub(crate) fn document_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if m.control || m.platform || m.alt {
-            return false;
-        }
         if self.tabs.get(self.active.wrapping_sub(1)).is_none_or(|t| t.doc.is_none()) {
             return false;
         }
+        if self.command_key(e, window, cx) || self.block_key(e, window, cx) {
+            return true;
+        }
+        if m.control || m.platform || m.alt {
+            return false;
+        }
         if key == "escape" {
-            if self.sel_block.is_some() {
+            if self.editing.find.is_some() {
+                self.close_find(window, cx);
+            } else if self.sel_block.is_some() {
                 self.last_block = self.sel_block.take();
                 cx.notify();
             }
@@ -144,7 +149,10 @@ impl RunbookSidebar {
                 .into_any_element();
         }
         let Some(doc) = &tab.doc else { return div().into_any_element() };
-        let toolbar = self.document_toolbar(&tab.name, doc.is_modified, look, p, cx);
+        let toolbar = self.document_toolbar(&tab.name, doc.is_modified, tab.saved, look, p, cx);
+        let find_bar = self.find_bar(p, cx);
+        let query = self.query(cx);
+        let active_match = self.active_match();
         let width = self.width.get();
         let (left, right) = Self::document_padding(look.max_width, width);
         let base = Path::new(&doc.file_path).parent().map(Path::to_path_buf);
@@ -155,6 +163,7 @@ impl RunbookSidebar {
             size: look.typography.scaled_text_size() as f32,
             line_height: look.typography.text_line_height as f32,
         };
+        let ids: Vec<String> = doc.blocks.iter().map(|b| b.id.clone()).collect();
         let blocks: Vec<AnyElement> = doc
             .blocks
             .iter()
@@ -163,34 +172,19 @@ impl RunbookSidebar {
                 let preceded_by_text = i > 0 && doc.blocks[i - 1].block_type == PlaybookBlockType::Text;
                 let followed_by_script = doc.blocks.get(i + 1).is_some_and(|b| b.block_type == PlaybookBlockType::ScriptCell);
                 let selected = self.sel_block.as_deref() == Some(block.id.as_str());
+                let marks = Marks { query: &query, active: active_match.filter(|(b, _)| *b == i).map(|(_, m)| m), palette: p };
+                let editor = self.editing.editor.as_ref().filter(|e| e.block == block.id).map(|e| e.state.clone());
                 let body = match block.block_type {
-                    PlaybookBlockType::Heading => heading_block(block, look, p),
-                    PlaybookBlockType::Text => text_block(block, i, look, &theme, base.as_deref(), selected, followed_by_script, p, cx),
-                    PlaybookBlockType::ScriptCell => script_cell(block, look, selected, preceded_by_text, p),
+                    PlaybookBlockType::Heading => heading_block(block, look, &marks, editor, p),
+                    PlaybookBlockType::Text => {
+                        text_block(block, i, look, &theme, base.as_deref(), selected, followed_by_script, &marks, editor, p, cx)
+                    }
+                    PlaybookBlockType::ScriptCell => script_cell(block, look, selected, preceded_by_text, &marks, editor, p),
                 };
-                let id = block.id.clone();
-                div()
-                    .id(("runbook-block", i))
-                    .debug_selector({
-                        let key = format!("runbook_block_{i}");
-                        move || key
-                    })
-                    .w_full()
-                    .flex_shrink_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            window.focus(&this.focus, cx);
-                            this.last_block = Some(id.clone());
-                            this.sel_block = Some(id.clone());
-                            cx.notify();
-                        }),
-                    )
-                    .child(body)
-                    .into_any_element()
+                self.block_frame(i, &ids[i], body, p, cx)
             })
             .collect();
+        let top_bar = self.top_action_bar(p, cx);
         let content = div()
             .id("runbook-doc-scroll")
             .size_full()
@@ -202,6 +196,7 @@ impl RunbookSidebar {
             .pr(px(right))
             .pt(px(10.0))
             .pb(px(20.0))
+            .child(top_bar)
             .children(blocks);
         let area = div()
             .flex_1()
@@ -218,13 +213,25 @@ impl RunbookSidebar {
                 }),
             )
             .child(content);
-        div().size_full().flex().flex_col().child(toolbar).child(area).into_any_element()
+        div().size_full().flex().flex_col().child(toolbar).children(find_bar).child(area).into_any_element()
     }
 
     /// `_buildDocumentToolbar`: the file's icon and name, and the zoom chip.
-    fn document_toolbar(&self, name: &str, modified: bool, look: &Look, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let color = if modified { p.accent } else { p.text.with_alpha(0.8) };
-        let label = if modified { format!("{name} (Modified)") } else { name.to_string() };
+    fn document_toolbar(&self, name: &str, modified: bool, saved: bool, look: &Look, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let color = if saved {
+            p.primary
+        } else if modified {
+            p.accent
+        } else {
+            p.text.with_alpha(0.8)
+        };
+        let label = if saved {
+            format!("{name} (Saved)")
+        } else if modified {
+            format!("{name} (Modified)")
+        } else {
+            name.to_string()
+        };
         let zoomed = (look.zoom - 1.0).abs() > f64::EPSILON;
         let chip = zoomed.then(|| {
             let percent = (look.zoom * 100.0).round() as i64;
@@ -258,13 +265,15 @@ impl RunbookSidebar {
             .border_color(p.input_border.hsla())
             .child(svg().path(file_icon(name).path()).size(px(14.0)).flex_shrink_0().mr(px(6.0)).text_color(p.primary.hsla()))
             .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(11.0)).text_color(color.hsla()).child(SharedString::from(label)))
+            .child(self.image_button(cx))
             .children(chip)
+            .children(self.command_chips(p))
             .into_any_element()
     }
 }
 
 /// `_buildHeadingBlock`: H1 and H2 get a rule underneath.
-fn heading_block(block: &PlaybookBlock, look: &Look, p: &'static AppPalette) -> AnyElement {
+fn heading_block(block: &PlaybookBlock, look: &Look, marks: &Marks, editor: Option<Entity<TextareaState>>, p: &'static AppPalette) -> AnyElement {
     let level = (block.heading_level as usize).clamp(1, 6);
     let size = look.typography.heading_font_size(level) as f32;
     let color = match level {
@@ -282,7 +291,7 @@ fn heading_block(block: &PlaybookBlock, look: &Look, p: &'static AppPalette) -> 
     div()
         .w_full()
         .mt(px(if level <= 2 { 14.0 } else { 10.0 }))
-        .mb(px(6.0))
+        .mb(px(12.0))
         .when(rule.is_some(), |d| d.pb(px(4.0)).border_b_1().border_color(rule.unwrap().hsla()))
         .child(
             div()
@@ -292,7 +301,11 @@ fn heading_block(block: &PlaybookBlock, look: &Look, p: &'static AppPalette) -> 
                 .line_height(relative(1.25))
                 .font_weight(weight)
                 .text_color(color.hsla())
-                .child(SharedString::from(block.content.clone())),
+                .child(match editor {
+                    Some(state) => editor_field(&state),
+                    None if block.content.is_empty() => div().text_color(p.dim_text(0.4).hsla()).child("Heading").into_any_element(),
+                    None => marks.text(&block.content, 0).0,
+                }),
         )
         .into_any_element()
 }
@@ -307,33 +320,65 @@ fn text_block(
     base: Option<&Path>,
     selected: bool,
     followed_by_script: bool,
+    marks: &Marks,
+    editor: Option<Entity<TextareaState>>,
     p: &'static AppPalette,
     cx: &mut Context<RunbookSidebar>,
 ) -> AnyElement {
-    let _ = cx;
     let t = &look.typography;
     let size = t.scaled_text_size() as f32;
-    let content: AnyElement = if look.render_markdown {
-        markdown_view(format!("runbook-md-{index}"), &block.content, theme, base, |url, _, cx| {
-            if openable_link(url) {
-                cx.open_url(url)
-            }
-        })
-    } else {
+    let plain = |child: AnyElement| {
         div()
             .w_full()
             .font_family(SharedString::from(t.text_font.clone()))
             .text_size(px(size))
             .line_height(relative(t.text_line_height as f32))
             .text_color(p.text.hsla())
-            .children(block.content.split('\n').map(|line| div().min_h(px(size * t.text_line_height as f32)).child(SharedString::from(line.to_string()))).collect::<Vec<_>>())
+            .child(child)
             .into_any_element()
+    };
+    let content: AnyElement = if let Some(state) = editor {
+        let weak = cx.entity().downgrade();
+        let block_id = block.id.clone();
+        plain(
+            Textarea::new(&state)
+                .appearance(false)
+                .bordered(false)
+                // A picture on the clipboard is saved beside the notebook and written as a line.
+                .on_paste(move |item, window, cx| weak.update(cx, |s, cx| s.paste_picture(&block_id, item, window, cx)).unwrap_or(false))
+                .into_any_element(),
+        )
+    } else if block.content.trim().is_empty() {
+        plain(div().italic().text_color(p.dim_text(0.4).hsla()).child("Empty text block. Click to write.").into_any_element())
+    } else if look.render_markdown && marks.query.is_empty() {
+        let weak = cx.entity().downgrade();
+        let block_id = block.id.clone();
+        markdown_view(
+            format!("runbook-md-{index}"),
+            &block.content,
+            theme,
+            base,
+            |url, _, cx| {
+                // Not a press to type in the block.
+                cx.stop_propagation();
+                if openable_link(url) {
+                    cx.open_url(url)
+                }
+            },
+            move |line, _, cx| {
+                let _ = weak.update(cx, |s, cx| s.toggle_task(&block_id, line, cx));
+            },
+        )
+    } else {
+        // The source, so that what was found can be marked in it.
+        plain(marks.text(&block.content, 0).0)
     };
     // `_HoverablePlaybookBlockContainer`: a frame that shows when the block is selected.
     div()
         .w_full()
-        .mt(px(4.0))
-        .mb(px(if followed_by_script { 0.0 } else { 4.0 }))
+        // Room above and below for the insertion bars (Dart keeps 14 px).
+        .mt(px(12.0))
+        .mb(px(if followed_by_script { 6.0 } else { 12.0 }))
         .px(px(8.0))
         .py(px(6.0))
         .rounded(px(6.0))
@@ -352,7 +397,15 @@ pub(crate) fn openable_link(url: &str) -> bool {
 
 /// `ScriptCellWidget`, to read: the box with its line numbers. The Send button
 /// and the target chip come with running.
-fn script_cell(block: &PlaybookBlock, look: &Look, selected: bool, preceded_by_text: bool, p: &'static AppPalette) -> AnyElement {
+fn script_cell(
+    block: &PlaybookBlock,
+    look: &Look,
+    selected: bool,
+    preceded_by_text: bool,
+    marks: &Marks,
+    editor: Option<Entity<TextareaState>>,
+    p: &'static AppPalette,
+) -> AnyElement {
     let t = &look.typography;
     let size = t.scaled_code_size() as f32;
     let line_height = size * 1.45;
@@ -377,15 +430,32 @@ fn script_cell(block: &PlaybookBlock, look: &Look, selected: bool, preceded_by_t
         .children((0..lines.len().max(1)).map(|n| {
             div().h(px(line_height)).font_family(SharedString::from(t.code_font.clone())).text_size(px(size)).text_color(p.dim_text(0.4).hsla()).child(format!("{}", n + 1))
         }));
-    let code = div().flex_1().min_w_0().px(px(10.0)).py(px(10.0)).flex().flex_col().children(lines.into_iter().map(|line| {
-        div()
-            .min_h(px(line_height))
-            .font_family(SharedString::from(t.code_font.clone()))
-            .text_size(px(size))
-            .line_height(px(line_height))
-            .text_color(p.text.hsla())
-            .child(SharedString::from(line))
-    }));
+    let code = div().flex_1().min_w_0().px(px(10.0)).py(px(10.0)).flex().flex_col();
+    let code = match editor {
+        Some(state) => code.child(
+            div()
+                .w_full()
+                .font_family(SharedString::from(t.code_font.clone()))
+                .text_size(px(size))
+                .line_height(px(line_height))
+                .text_color(p.text.hsla())
+                .child(Textarea::new(&state).appearance(false).bordered(false)),
+        ),
+        None => {
+            let mut found = 0;
+            code.children(lines.into_iter().map(|line| {
+                let (text, count) = marks.text(&line, found);
+                found += count;
+                div()
+                    .min_h(px(line_height))
+                    .font_family(SharedString::from(t.code_font.clone()))
+                    .text_size(px(size))
+                    .line_height(px(line_height))
+                    .text_color(p.text.hsla())
+                    .child(text)
+            }))
+        }
+    };
     div()
         .w_full()
         .relative()
@@ -410,9 +480,4 @@ fn script_cell(block: &PlaybookBlock, look: &Look, selected: bool, preceded_by_t
                 .child(code),
         )
         .into_any_element()
-}
-
-#[allow(dead_code)]
-fn _paths(_: &Path) -> String {
-    tree::normalize(Path::new(""))
 }

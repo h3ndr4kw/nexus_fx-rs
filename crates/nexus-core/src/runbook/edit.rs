@@ -125,7 +125,7 @@ pub fn find(doc: &PlaybookDocument, query: &str) -> Vec<(usize, usize)> {
     doc.blocks.iter().enumerate().flat_map(|(b, block)| (0..match_ranges(&block.content, query).len()).map(move |m| (b, m))).collect()
 }
 
-static TASK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]").unwrap());
+static TASK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^((?:\s*>)*\s*(?:[-*+]|\d{1,9}[.)])\s+)\[([ xX])\]").unwrap());
 
 /// Ticks or unticks the box of the task on `line`.
 pub fn toggle_task(source: &str, line: usize) -> String {
@@ -317,6 +317,7 @@ mod tests {
         assert_eq!(toggle_task(text, 1), "- [ ] a\n2) [ ] b\nplain [ ]");
         assert_eq!(toggle_task(text, 2), text);
         assert_eq!(toggle_task(text, 9), text);
+        assert_eq!(toggle_task("> [!NOTE]\n> - [ ] q", 1), "> [!NOTE]\n> - [x] q");
     }
 
     #[test]
