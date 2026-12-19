@@ -132,7 +132,7 @@ fn io_error(action: &str, e: std::io::Error) -> FilesError {
     FilesError(format!("Could not {action}: {e}"))
 }
 
-fn validated(name: &str) -> Result<String, FilesError> {
+pub(crate) fn validated(name: &str) -> Result<String, FilesError> {
     let name = validate_new_name(name).map_err(|why| FilesError(why.to_string()))?;
     check_portable(&name)?;
     Ok(name)

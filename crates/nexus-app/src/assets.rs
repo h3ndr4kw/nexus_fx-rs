@@ -83,6 +83,7 @@ icons! {
     Tune => "tune.svg",
     Key => "key.svg",
     KeyboardArrowDown => "keyboard_arrow_down.svg",
+    KeyboardArrowUp => "keyboard_arrow_up.svg",
     Check => "check.svg",
     CloudQueue => "cloud_queue.svg",
     Close => "close.svg",

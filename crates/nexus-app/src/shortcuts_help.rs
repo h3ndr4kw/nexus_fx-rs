@@ -12,7 +12,7 @@ pub struct ShortcutEntry {
     pub source: &'static str,
 }
 
-pub const SHORTCUTS: [ShortcutEntry; 53] = [
+pub const SHORTCUTS: [ShortcutEntry; 72] = [
     ShortcutEntry { command: "Command Palette", keys: &["Ctrl", "Shift", "P"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Quick Search Nodes", keys: &["Ctrl", "Space"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Sidebar", keys: &["Ctrl", "B"], when: "global", source: "Smart-E HE" },
@@ -35,15 +35,34 @@ pub const SHORTCUTS: [ShortcutEntry; 53] = [
     ShortcutEntry { command: "Runbook: Focus Terminal", keys: &["Alt", "H"], when: "runbookSidebarFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook: Next Sidebar Tab", keys: &["Ctrl", "Tab"], when: "runbookSidebarFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook: Previous Sidebar Tab", keys: &["Ctrl", "Shift", "Tab"], when: "runbookSidebarFocused", source: "Smart-E HE" },
-    ShortcutEntry { command: "Runbook: Close Active Tab", keys: &["Ctrl", "W"], when: "runbookSidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Close Active Tab", keys: &["Ctrl", "W", "or", ":", "q"], when: "runbookSidebarFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Files: Navigate Up/Down", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookFilesFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Files: Expand/Open File", keys: &["l", "or", "Enter"], when: "runbookFilesFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Files: Collapse/Parent", keys: &["h", "or", "←"], when: "runbookFilesFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Zoom In", keys: &["Ctrl", "="], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Zoom Out", keys: &["Ctrl", "-"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Add Script Cell Above", keys: &["a", "or", "Ctrl", "Alt", "A"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Add Script Cell Below", keys: &["b", "or", "Ctrl", "Alt", "B"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Add Text Box Above", keys: &["Shift", "A", "or", "Ctrl", "Alt", "Shift", "A"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Add Text Box Below", keys: &["Shift", "B", "or", "Ctrl", "Alt", "Shift", "B"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Navigate Cells", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Edit Selected Cell", keys: &["Enter"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Exit Edit Mode", keys: &["Escape"], when: "runbookCellFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Delete Selected Cell", keys: &["d", "or", "Ctrl", "Alt", "D"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Yank (Copy) Block", keys: &["y"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Paste Block Below", keys: &["p"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Paste Block Above", keys: &["Shift", "P"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Undo Delete Block", keys: &["u", "or", "Ctrl", "Z"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Duplicate Block", keys: &["Ctrl", "D"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Move Block Up", keys: &["Alt", "↑", "or", "Shift", "K"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Move Block Down", keys: &["Alt", "↓", "or", "Shift", "J"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Jump to First Block", keys: &["g", "g"], when: "runbookDocFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Runbook Doc: Jump to Last Block", keys: &["Shift", "G"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Save Document", keys: &["Ctrl", "S", "or", ":", "w"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Save to New File", keys: &[":", "w", " ", "<filename>"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Close Document", keys: &["Ctrl", "W", "or", ":", "q"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Save Document", keys: &["Ctrl", "S"], when: "runbookDocumentOpen", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Find in Document", keys: &["Ctrl", "F"], when: "runbookDocumentOpen", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Runbook: Open Selected File", keys: &["Enter"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Runbook: Rename File / Folder", keys: &["F2"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Runbook: Delete File / Folder", keys: &["Del"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
@@ -102,19 +121,16 @@ mod tests {
 
     #[test]
     fn the_table_has_the_rows_of_dart_this_app_can_do_and_none_of_what_it_lacks() {
-        assert_eq!(SHORTCUTS.len(), 53);
+        assert_eq!(SHORTCUTS.len(), 72);
         for row in &SHORTCUTS {
             assert!(["Smart-E HE", "File Explorer", "Nexus Terminal", "Runbook Sidebar"].contains(&row.source), "{row:?}");
             assert!(!row.keys.is_empty() && !row.command.is_empty() && !row.when.is_empty(), "{row:?}");
         }
-        // Editing and running a notebook come with their parts.
+        // Running a notebook comes with its part.
         for absent in [
             "Runbook Cell",
-            "Runbook Doc: Add",
-            "Runbook Doc: Edit",
-            "Runbook Doc: Save",
-            "Runbook: Save",
-            "Runbook: Find",
+            "Set Notebook Target",
+            "Set Target",
             "Inline",
             "Browser:",
             "Antigravity",
@@ -129,14 +145,14 @@ mod tests {
             (SHORTCUTS[0].command, SHORTCUTS[0].keys, SHORTCUTS[0].when, SHORTCUTS[0].source),
             ("Command Palette", &["Ctrl", "Shift", "P"][..], "global", "Smart-E HE")
         );
-        assert_eq!(SHORTCUTS[52].command, "Terminal: Reset Zoom");
-        assert_eq!(SHORTCUTS[52].keys, ["Ctrl", "Shift", "0"]);
+        assert_eq!(SHORTCUTS[71].command, "Terminal: Reset Zoom");
+        assert_eq!(SHORTCUTS[71].keys, ["Ctrl", "Shift", "0"]);
     }
 
     #[test]
     fn an_empty_or_blank_query_shows_every_row() {
-        assert_eq!(filter("").len(), 53);
-        assert_eq!(filter("   ").len(), 53);
+        assert_eq!(filter("").len(), 72);
+        assert_eq!(filter("   ").len(), 72);
     }
 
     #[test]
@@ -207,7 +223,7 @@ mod tests {
         assert_eq!(runbook_global("tab", true, false, false, true, true), None);
         assert_eq!(row("Runbook: Previous Sidebar Tab").keys, ["Ctrl", "Shift", "Tab"]);
         assert_eq!(runbook_global("tab", true, true, false, true, true), None);
-        assert_eq!(row("Runbook: Close Active Tab").keys, ["Ctrl", "W"]);
+        assert_eq!(row("Runbook: Close Active Tab").keys, ["Ctrl", "W", "or", ":", "q"]);
         assert_eq!(runbook_global("w", true, false, false, true, false), Some(CloseTab));
         assert_eq!(runbook_global("w", true, false, false, true, true), None);
         // Ctrl+Shift+B is the Nexus page's: not on the File Explorer.

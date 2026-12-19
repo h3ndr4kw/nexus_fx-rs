@@ -20,6 +20,7 @@ use nexus_core::runbook::typography::{MAX_ZOOM, MIN_ZOOM, NotebookTypography, ZO
 use nexus_core::settings::{Settings, SettingsStore, TabStyle};
 use nexus_core::workspace::Workspace;
 
+use crate::runbook::editing::{Editing, Stamp, stamp};
 use crate::assets::IconName;
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics};
 use crate::shell::title_bar::dart_tooltip;
@@ -50,6 +51,10 @@ pub struct OpenTab {
     pub name: String,
     pub doc: Option<PlaybookDocument>,
     pub error: Option<String>,
+    /// The file as it was read or last written: a change since is not written over.
+    pub stamp: Option<Stamp>,
+    /// "(Saved)" after a save, for two seconds.
+    pub saved: bool,
 }
 
 /// The settings the sidebar draws by, read on each render.
@@ -88,6 +93,7 @@ pub struct RunbookSidebar {
     pub(crate) width: Rc<Cell<f32>>,
     /// The notebook zoom, shown at once; Settings follows.
     pub(crate) zoom: f64,
+    pub(crate) editing: Editing,
 }
 
 impl RunbookSidebar {
@@ -111,6 +117,7 @@ impl RunbookSidebar {
             pending_g: false,
             width: Rc::new(Cell::new(0.0)),
             zoom: 1.0,
+            editing: Editing::default(),
         };
         this.zoom = this.stored_zoom();
         let (root, create) = this.resolved_root();
@@ -215,8 +222,8 @@ impl RunbookSidebar {
         }
         let name = tree::file_name(path);
         let tab = match PlaybookParser::load_from_path(path) {
-            Ok(doc) => OpenTab { path: path.to_path_buf(), name, doc: Some(doc), error: None },
-            Err(e) => OpenTab { path: path.to_path_buf(), error: Some(format!("Failed to load {name}: {e}")), name, doc: None },
+            Ok(doc) => OpenTab { path: path.to_path_buf(), name, doc: Some(doc), error: None, stamp: stamp(path), saved: false },
+            Err(e) => OpenTab { path: path.to_path_buf(), error: Some(format!("Failed to load {name}: {e}")), name, doc: None, stamp: None, saved: false },
         };
         let loaded = tab.doc.is_some();
         self.tabs.push(tab);
@@ -233,7 +240,10 @@ impl RunbookSidebar {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if let Some(doc) = closed.doc {
+            self.forget_deleted(&doc.file_path);
+        }
         if self.tabs.is_empty() || self.active == index + 1 {
             self.active = 0;
         } else if self.active > index + 1 {
@@ -247,6 +257,8 @@ impl RunbookSidebar {
         self.sel_block = None;
         self.last_block = None;
         self.pending_g = false;
+        self.editing.editor = None;
+        self.editing.command.clear();
     }
 
     /// `_focusActiveTabContent`.
@@ -306,6 +318,9 @@ impl RunbookSidebar {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         let ctrl = m.control || m.platform;
+        if self.editing_key(e, window, cx) {
+            return true;
+        }
         // The sidebar's own tab keys (the page leaves them to it while it is active).
         if ctrl && !m.alt {
             match (key, m.shift) {
@@ -337,6 +352,10 @@ impl RunbookSidebar {
                 }
                 _ => {}
             }
+        }
+        // Typing in a block or in the find field is not for the keys below.
+        if self.typing(window, cx) {
+            return false;
         }
         if self.active == 0 { self.files_key(e, window, cx) } else { self.document_key(e, window, cx) }
     }
@@ -484,6 +503,7 @@ impl Render for RunbookSidebar {
         )
         .absolute()
         .size_full();
+        self.follow_find(cx);
         let body = if self.active == 0 { self.files_tab(&look, p, cx) } else { self.document_tab(&look, p, window, cx) };
         // `Material` with the border at 60% of the input border, radius 8.
         div()
