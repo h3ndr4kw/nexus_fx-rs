@@ -12,7 +12,7 @@ pub struct ShortcutEntry {
     pub source: &'static str,
 }
 
-pub const SHORTCUTS: [ShortcutEntry; 30] = [
+pub const SHORTCUTS: [ShortcutEntry; 53] = [
     ShortcutEntry { command: "Command Palette", keys: &["Ctrl", "Shift", "P"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Quick Search Nodes", keys: &["Ctrl", "Space"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Sidebar", keys: &["Ctrl", "B"], when: "global", source: "Smart-E HE" },
@@ -23,10 +23,33 @@ pub const SHORTCUTS: [ShortcutEntry; 30] = [
     ShortcutEntry { command: "Focus Left Sidebar", keys: &["Ctrl", "0"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Sidebar: Select Previous Item", keys: &["↑", "or", "k"], when: "sidebarFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Sidebar: Select Next Item", keys: &["↓", "or", "j"], when: "sidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Toggle Runbook Sidebar", keys: &["Ctrl", "Shift", "B"], when: "nexusTabActive", source: "Smart-E HE" },
+    ShortcutEntry { command: "Nexus: Enlarge Right Sidebar", keys: &["Alt", "Shift", "LeftArrow", "or", "h"], when: "nexusTabActive", source: "Smart-E HE" },
+    ShortcutEntry { command: "Nexus: Shrink Right Sidebar", keys: &["Alt", "Shift", "RightArrow", "or", "l"], when: "nexusTabActive", source: "Smart-E HE" },
+    ShortcutEntry { command: "Nexus: Reset Right Sidebar Width", keys: &["Alt", "="], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Close Active SSH Tab", keys: &["Ctrl", "W"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Next SSH Tab", keys: &["Ctrl", "Tab", "or", "Ctrl", "T"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Previous SSH Tab", keys: &["Ctrl", "Shift", "Tab", "or", "Ctrl", "Shift", "T"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Switch to SSH Tab 1-9", keys: &["Alt", "1-9"], when: "nexusTabActive", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Focus Sidebar", keys: &["Alt", "L"], when: "nexusTabActive", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Focus Terminal", keys: &["Alt", "H"], when: "runbookSidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Next Sidebar Tab", keys: &["Ctrl", "Tab"], when: "runbookSidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Previous Sidebar Tab", keys: &["Ctrl", "Shift", "Tab"], when: "runbookSidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Close Active Tab", keys: &["Ctrl", "W"], when: "runbookSidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Files: Navigate Up/Down", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookFilesFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Files: Expand/Open File", keys: &["l", "or", "Enter"], when: "runbookFilesFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Files: Collapse/Parent", keys: &["h", "or", "←"], when: "runbookFilesFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Zoom In", keys: &["Ctrl", "="], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Zoom Out", keys: &["Ctrl", "-"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Navigate Cells", keys: &["j", "/", "k", "or", "↓", "/", "↑"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Jump to First Block", keys: &["g", "g"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook Doc: Jump to Last Block", keys: &["Shift", "G"], when: "runbookDocFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Runbook: Open Selected File", keys: &["Enter"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Rename File / Folder", keys: &["F2"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Delete File / Folder", keys: &["Del"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Cut Selection", keys: &["Ctrl", "X"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Copy Selection", keys: &["Ctrl", "C"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
+    ShortcutEntry { command: "Runbook: Paste Selection", keys: &["Ctrl", "V"], when: "runbookFilesFocus", source: "Runbook Sidebar" },
     ShortcutEntry { command: "Toggle Full Screen", keys: &["F11"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Exit Application", keys: &["Ctrl", "Q"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "File Explorer: Help / Shortcuts", keys: &["F1"], when: "fileExplorerFocus", source: "File Explorer" },
@@ -78,13 +101,27 @@ mod tests {
     }
 
     #[test]
-    fn the_table_has_thirty_rows_of_dart_and_none_of_what_this_app_lacks() {
-        assert_eq!(SHORTCUTS.len(), 30);
+    fn the_table_has_the_rows_of_dart_this_app_can_do_and_none_of_what_it_lacks() {
+        assert_eq!(SHORTCUTS.len(), 53);
         for row in &SHORTCUTS {
-            assert!(["Smart-E HE", "File Explorer", "Nexus Terminal"].contains(&row.source), "{row:?}");
+            assert!(["Smart-E HE", "File Explorer", "Nexus Terminal", "Runbook Sidebar"].contains(&row.source), "{row:?}");
             assert!(!row.keys.is_empty() && !row.command.is_empty() && !row.when.is_empty(), "{row:?}");
         }
-        for absent in ["Runbook", "Inline", "Browser:", "Antigravity", "New NexusFX Window", "Command Pane", "Session Fullscreen"] {
+        // Editing and running a notebook come with their parts.
+        for absent in [
+            "Runbook Cell",
+            "Runbook Doc: Add",
+            "Runbook Doc: Edit",
+            "Runbook Doc: Save",
+            "Runbook: Save",
+            "Runbook: Find",
+            "Inline",
+            "Browser:",
+            "Antigravity",
+            "New NexusFX Window",
+            "Command Pane",
+            "Session Fullscreen",
+        ] {
             assert!(SHORTCUTS.iter().all(|row| !row.command.contains(absent)), "{absent}");
         }
         // Dart's words, in Dart's order, for the first and the last row.
@@ -92,14 +129,14 @@ mod tests {
             (SHORTCUTS[0].command, SHORTCUTS[0].keys, SHORTCUTS[0].when, SHORTCUTS[0].source),
             ("Command Palette", &["Ctrl", "Shift", "P"][..], "global", "Smart-E HE")
         );
-        assert_eq!(SHORTCUTS[29].command, "Terminal: Reset Zoom");
-        assert_eq!(SHORTCUTS[29].keys, ["Ctrl", "Shift", "0"]);
+        assert_eq!(SHORTCUTS[52].command, "Terminal: Reset Zoom");
+        assert_eq!(SHORTCUTS[52].keys, ["Ctrl", "Shift", "0"]);
     }
 
     #[test]
     fn an_empty_or_blank_query_shows_every_row() {
-        assert_eq!(filter("").len(), 30);
-        assert_eq!(filter("   ").len(), 30);
+        assert_eq!(filter("").len(), 53);
+        assert_eq!(filter("   ").len(), 53);
     }
 
     #[test]
@@ -108,7 +145,18 @@ mod tests {
         assert_eq!(commands("palette"), ["Command Palette"]);
         assert_eq!(commands("PALETTE"), ["Command Palette"]);
         assert_eq!(commands("f11"), ["Toggle Full Screen"]);
-        assert_eq!(commands("sidebarfocused"), ["Sidebar: Select Previous Item", "Sidebar: Select Next Item"]);
+        // `runbookSidebarFocused` holds the word too, as in Dart.
+        assert_eq!(
+            commands("sidebarfocused"),
+            [
+                "Sidebar: Select Previous Item",
+                "Sidebar: Select Next Item",
+                "Runbook: Focus Terminal",
+                "Runbook: Next Sidebar Tab",
+                "Runbook: Previous Sidebar Tab",
+                "Runbook: Close Active Tab"
+            ]
+        );
         assert_eq!(commands("nexus terminal").len(), 6);
         assert_eq!(filter("file explorer").len(), 9, "eight rows of the source, and Open File Explorer");
         assert!(filter("no such shortcut").is_empty());
@@ -120,7 +168,53 @@ mod tests {
     }
 
     fn global(key: &str, ctrl: bool, shift: bool, alt: bool, page: Page, sidebar_focused: bool) -> Option<GlobalAction> {
-        route_global(key, mods(ctrl, shift, alt), RouteContext { modal_open: false, sidebar_focused, page })
+        route_global(key, mods(ctrl, shift, alt), RouteContext { modal_open: false, sidebar_focused, page, runbook_open: false, runbook_focused: false })
+    }
+
+    fn runbook_global(key: &str, ctrl: bool, shift: bool, alt: bool, open: bool, focused: bool) -> Option<GlobalAction> {
+        route_global(
+            key,
+            mods(ctrl, shift, alt),
+            RouteContext { modal_open: false, sidebar_focused: false, page: Page::Nexus, runbook_open: open, runbook_focused: focused },
+        )
+    }
+
+    #[test]
+    fn the_runbook_rows_are_keys_that_do_what_they_say() {
+        use GlobalAction::*;
+        assert_eq!(row("Toggle Runbook Sidebar").keys, ["Ctrl", "Shift", "B"]);
+        assert_eq!(runbook_global("b", true, true, false, false, false), Some(ToggleRunbook));
+        assert_eq!(row("Nexus: Enlarge Right Sidebar").keys, ["Alt", "Shift", "LeftArrow", "or", "h"]);
+        assert_eq!(runbook_global("left", false, true, true, true, false), Some(GrowRunbook));
+        assert_eq!(runbook_global("h", false, true, true, true, false), Some(GrowRunbook));
+        assert_eq!(row("Nexus: Shrink Right Sidebar").keys, ["Alt", "Shift", "RightArrow", "or", "l"]);
+        assert_eq!(runbook_global("right", false, true, true, true, false), Some(ShrinkRunbook));
+        assert_eq!(runbook_global("l", false, true, true, true, false), Some(ShrinkRunbook));
+        assert_eq!(row("Nexus: Reset Right Sidebar Width").keys, ["Alt", "="]);
+        assert_eq!(runbook_global("=", false, false, true, true, false), Some(ResetRunbook));
+        // The width keys need the sidebar open.
+        for key in ["left", "h", "right", "l"] {
+            assert_eq!(runbook_global(key, false, true, true, false, false), None, "{key}");
+        }
+        assert_eq!(runbook_global("=", false, false, true, false, false), None);
+        assert_eq!(row("Runbook: Focus Sidebar").keys, ["Alt", "L"]);
+        assert_eq!(runbook_global("l", false, false, true, false, false), Some(FocusRunbook));
+        assert_eq!(row("Runbook: Focus Terminal").keys, ["Alt", "H"]);
+        assert_eq!(runbook_global("h", false, false, true, true, true), Some(FocusTerminal));
+        // The sidebar's tabs keep the tab keys while it has the keyboard.
+        assert_eq!(row("Runbook: Next Sidebar Tab").keys, ["Ctrl", "Tab"]);
+        assert_eq!(runbook_global("tab", true, false, false, true, false), Some(NextTab));
+        assert_eq!(runbook_global("tab", true, false, false, true, true), None);
+        assert_eq!(row("Runbook: Previous Sidebar Tab").keys, ["Ctrl", "Shift", "Tab"]);
+        assert_eq!(runbook_global("tab", true, true, false, true, true), None);
+        assert_eq!(row("Runbook: Close Active Tab").keys, ["Ctrl", "W"]);
+        assert_eq!(runbook_global("w", true, false, false, true, false), Some(CloseTab));
+        assert_eq!(runbook_global("w", true, false, false, true, true), None);
+        // Ctrl+Shift+B is the Nexus page's: not on the File Explorer.
+        assert_eq!(
+            route_global("b", mods(true, true, false), RouteContext { modal_open: false, sidebar_focused: false, page: Page::FileExplorer, runbook_open: false, runbook_focused: false }),
+            None
+        );
     }
 
     #[test]

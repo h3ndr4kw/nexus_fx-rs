@@ -55,6 +55,16 @@ pub enum GlobalAction {
     FocusTerminal,
     /// F1 (any modifiers) and Ctrl+/ : the Keyboard Shortcuts dialog.
     ShowShortcuts,
+    /// Nexus page: Ctrl+Shift+B shows or hides the runbook sidebar.
+    ToggleRunbook,
+    /// Nexus page: Alt+L opens the runbook sidebar and gives it the keyboard.
+    FocusRunbook,
+    /// Nexus page, sidebar open: Alt+Shift+Left or Alt+Shift+H widen it.
+    GrowRunbook,
+    /// Nexus page, sidebar open: Alt+Shift+Right or Alt+Shift+L narrow it.
+    ShrinkRunbook,
+    /// Nexus page, sidebar open: Alt+= back to the default width.
+    ResetRunbook,
 }
 
 /// What the router needs to know about the window.
@@ -64,6 +74,10 @@ pub struct RouteContext {
     pub modal_open: bool,
     pub sidebar_focused: bool,
     pub page: Page,
+    /// The runbook sidebar of the Nexus page is shown.
+    pub runbook_open: bool,
+    /// The keyboard is in the runbook sidebar: it keeps the tab keys.
+    pub runbook_focused: bool,
 }
 
 /// The action bound to `key` (a gpui key name such as "b", "space", "left",
@@ -97,6 +111,18 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
             "e" => return Some(GlobalAction::ShowPage(Page::FileExplorer)),
             "x" => return Some(GlobalAction::ShowPage(Page::Nexus)),
             "p" => return Some(GlobalAction::CommandPalette),
+            "b" if ctx.page == Page::Nexus => return Some(GlobalAction::ToggleRunbook),
+            _ => {}
+        }
+    }
+    // The runbook sidebar's own keys (`_handleGlobalKeyEvent`): the width steps
+    // need it open, Alt+L opens it.
+    if ctx.page == Page::Nexus && alt && !ctrl {
+        match (key, shift) {
+            ("l", false) => return Some(GlobalAction::FocusRunbook),
+            ("left" | "h", true) if ctx.runbook_open => return Some(GlobalAction::GrowRunbook),
+            ("right" | "l", true) if ctx.runbook_open => return Some(GlobalAction::ShrinkRunbook),
+            ("=", false) if ctx.runbook_open => return Some(GlobalAction::ResetRunbook),
             _ => {}
         }
     }
@@ -113,7 +139,7 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
         }
     }
     if ctx.page == Page::Nexus
-        && let Some(action) = route_nexus(key, ctrl, shift, alt)
+        && let Some(action) = route_nexus(key, ctrl, shift, alt, ctx.runbook_focused)
     {
         return Some(action);
     }
@@ -144,8 +170,9 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
 
 /// `nexus_screen.dart` `_handleGlobalKeyEvent` (tab keys). It runs after
 /// main_screen's handler, so Alt+1..4 without Shift never get here.
-fn route_nexus(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<GlobalAction> {
-    if ctrl && !alt {
+fn route_nexus(key: &str, ctrl: bool, shift: bool, alt: bool, runbook_focused: bool) -> Option<GlobalAction> {
+    // The runbook sidebar has the keyboard: its own tabs take these keys.
+    if ctrl && !alt && !runbook_focused {
         match (key, shift) {
             ("tab" | "t" | "pagedown", false) => return Some(GlobalAction::NextTab),
             ("tab" | "t", true) => return Some(GlobalAction::PrevTab),
@@ -191,7 +218,7 @@ mod tests {
     const PLAIN: Mods = Mods { ctrl: false, alt: false, shift: false, meta: false };
 
     fn ctx(page: Page) -> RouteContext {
-        RouteContext { modal_open: false, sidebar_focused: false, page }
+        RouteContext { modal_open: false, sidebar_focused: false, page, runbook_open: false, runbook_focused: false }
     }
 
     fn route(key: &str, mods: Mods) -> Option<GlobalAction> {
@@ -304,7 +331,7 @@ mod tests {
             assert_eq!(at("/", ALT), None);
         }
         // Not under a dialog, a menu or the palette.
-        let open = RouteContext { modal_open: true, sidebar_focused: false, page: Page::Nexus };
+        let open = RouteContext { modal_open: true, sidebar_focused: false, page: Page::Nexus, runbook_open: false, runbook_focused: false };
         assert_eq!(route_global("f1", PLAIN, open), None);
         assert_eq!(route_global("/", CTRL, open), None);
         // With the sidebar focused it still shows them.
@@ -329,7 +356,9 @@ mod tests {
 
     #[test]
     fn extra_modifiers_do_not_match() {
-        assert_eq!(route("b", CTRL_SHIFT), None);
+        // Ctrl+Shift+B is the runbook sidebar's, on the Nexus page only.
+        assert_eq!(route("b", CTRL_SHIFT), Some(ToggleRunbook));
+        assert_eq!(route_global("b", CTRL_SHIFT, ctx(Page::FileExplorer)), None);
         assert_eq!(route("b", Mods { alt: true, ..CTRL }), None);
         assert_eq!(route("s", CTRL), None);
         assert_eq!(route("p", CTRL), None);
@@ -385,7 +414,7 @@ mod tests {
             ("l", PLAIN),
         ];
         for (key, mods) in keys {
-            let open = RouteContext { modal_open: true, sidebar_focused: true, page: Page::Nexus };
+            let open = RouteContext { modal_open: true, sidebar_focused: true, page: Page::Nexus, runbook_open: false, runbook_focused: false };
             assert_eq!(route_global(key, mods, open), None, "{key}");
             let shut = RouteContext { modal_open: false, ..open };
             assert!(route_global(key, mods, shut).is_some(), "{key} routes when no modal is open");
@@ -397,14 +426,17 @@ mod tests {
         let alt = ALT;
         for (key, mods) in [
             ("n", CTRL_SHIFT),
-            ("b", CTRL_SHIFT),
             ("space", CTRL_SHIFT),
             ("enter", CTRL_SHIFT),
-            ("l", alt),
         ] {
             assert_eq!(route(key, mods), None, "{key}");
             assert_eq!(sidebar_none(key, mods), None, "{key}");
         }
+        // The runbook sidebar's keys are the Nexus page's, not the File Explorer's.
+        for (key, mods) in [("b", CTRL_SHIFT), ("l", alt)] {
+            assert_eq!(sidebar_none(key, mods), None, "{key}");
+        }
+        assert_eq!(route("l", alt), Some(FocusRunbook));
     }
 
     fn sidebar_none(key: &str, mods: Mods) -> Option<GlobalAction> {

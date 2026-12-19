@@ -793,3 +793,125 @@ Approved by the owner 2026-12-19: all three.
   are the app's page keys first, so a tab 1..4 needs Shift. The row stays as Dart has it (a test pins both facts).
   The `when` of `File Explorer: Help / Shortcuts` (`fileExplorerFocus`) and of `Quick Search Nodes` (`global`, not on
   the File Explorer page) are Dart's words and stay. The Keybinding column scrolls sideways when the caps do not fit.
+
+## 17. Runbooks (the Nexus Notebook sidebar)
+
+Status: design, written 2026-12-19, waiting for the owner. Dart reference `eec7d17`, unchanged.
+
+### 17.1 What Dart has
+
+The Nexus page has a **right sidebar** (`InteractiveRunbookSidebar`, about 4,800 lines in six files, plus
+`notebook_markdown.dart`, `script_cell_widget.dart`, `runbook_target_picker.dart`,
+`floating_send_progress_dialog.dart`, `nexus_screen_runbook.dart`). It slides over the terminals; `Ctrl+Shift+B`
+shows or hides it, `Alt+L` focuses it (opening it first), `Alt+H` gives the keyboard back to the terminal.
+
+- **Files tab.** A tree of the runbook folder (Settings, else `Documents\NexusFX\nxnb`). It lists `.nxnb`, `.md`,
+  `.markdown`, `.docx`, `.sh`, `.bash`, `.txt`, `.conf`, and skips an `images` folder that holds no notebook. Toolbar:
+  new file, new folder, choose folder, collapse all, refresh. `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `F2`, `Delete`; a delete
+  asks first. A file opens as another tab of the sidebar.
+- **Document tab.** The file as blocks: heading, text, script cell (`PlaybookDocument`, already in
+  `nexus-core/src/runbook`). Text renders as Markdown (headings, lists, task boxes, quotes and callouts, tables,
+  images, rules, code spans, links) when "render markdown" is on. A block is selected by click or arrow keys, edited in
+  place, inserted above or below by hover pills, deleted with undo (`_DeletedBlockHistory`). `Ctrl+S` saves,
+  `Ctrl+F` finds in the blocks, `Esc` closes the find bar. Images are pasted or inserted into an `images` folder
+  beside the file. A zoom chip steps the notebook zoom.
+- **Script cell.** A code editor with a header: the target chip, the last run ("sent to X at HH:MM"), a Run button,
+  and a hover bar. `Ctrl+Enter` / `Shift+Enter` run the selected lines, or all of them.
+- **Targets.** A notebook has a target and a cell may override it. The picker offers `Broadcast` (the nodes of the
+  Command Pane), `Active Tab`, and each open session. A cell with no target runs on the Command Pane.
+- **Running.** Each non-empty line is sent to the target tab(s) and the run waits for the shell prompt (up to 15 s a
+  line) before the next one. With several tabs the lines go one tab after the other, or at once in parallel mode.
+  Settings: "Show send progress" dims the window with a progress dialog that can cancel and may close itself after a
+  delay; off, the cell shows a spinner and then when and where it was sent. A disconnected target stops the run with
+  the host name in the message.
+- **Notebook Typography** (Settings): fonts and sizes of headings, text and code, line height, column width, and the
+  zoom. The Settings section "Runbooks" holds the folder row and "Show send progress".
+
+### 17.2 What Rust has, and what it lacks
+
+Has: `nexus-core::runbook` (the block model, the Markdown/script/docx parser and writer, tested); the settings
+fields `runbook_folder` and `nexus_runbook_show_send_progress` / `auto_close` / `auto_close_delay`, and the notebook
+typography fields; `paths.default_runbook_dir`; `Workspace::send_command` (writes a line and logs `[CMD]`) and
+`subscribe_output`; the Nexus page and its tabs; the gpui text input; image loading in the app.
+
+Lacks: **the sidebar, the file tree, the document view, the Markdown renderer, the script cell, the target picker,
+the run engine, the progress dialog, the two Settings sections, the shell-prompt test, and the Command Pane.** The
+Command Pane (the broadcast bar, `Ctrl+Shift+Space`, "Synced with Command Pane") is a Stage 2 item that was never
+built; `terminal/view.rs` only swallows its key. Dart's default Runbook target is that pane, so this matters (17.6).
+
+### 17.3 Parts
+
+Four parts, each ending in a merge to `master`, like 4A to 4D.
+
+- **R1: the sidebar and reading.** `Ctrl+Shift+B`, `Alt+L`, `Alt+H`; the sliding panel with the Files tab (tree, new,
+  delete, cut/copy/paste, `F2`, choose folder, refresh); opening a file as a tab; the read-only document view with the
+  Markdown renderer, images, and the zoom chip; the Settings section "Runbooks" (the folder row now, the progress
+  tile in R3); the palette and shortcut-list rows that now have a feature.
+- **R2: editing.** Selecting, editing and inserting blocks, delete with undo, `Ctrl+S`, find, task boxes, image paste
+  and insert, the unsaved marker on the tab, `.docx` and script files saved back.
+- **R3: running.** The shell-prompt test (Dart's `_isShellPrompt`, ported as is), the run engine in `nexus-core`
+  (lines, waiting, cancel, disconnect), the script cell with its target chip and last-run label, the target picker,
+  the progress dialog, and the Settings tile "Show send progress".
+- **R4: Notebook Typography.** The Settings section and the typography in the renderer and the cells.
+
+R1 and R2 have no dependence on the Command Pane. R3 does (17.6).
+
+### 17.4 Where it lives
+
+- `nexus-core::runbook`: `prompt.rs` (the prompt test, pure), `run.rs` (the run engine over a small `RunTarget` trait so
+  tests use a fake; the real one wraps `Workspace::send_command` and `subscribe_output`), and the tree/clipboard
+  helpers that touch only files (`tree.rs`).
+- `nexus-app`: `runbook/` with `sidebar.rs`, `files_tab.rs`, `document.rs`, `markdown.rs` (parser to blocks and the
+  gpui view), `cell.rs`, `target_picker.rs`, `progress.rs`. The Nexus page owns the panel, as Dart's screen does.
+
+### 17.5 Not testable by me
+
+The look beside the Dart app (the slide, the 14 px bars, block hover pills, callout colours, fonts), `Alt+L` and
+`Alt+H` on real focus, pasting an image from the system clipboard, a run on a real F5 or a slow jump host (the
+prompt test is a heuristic, in Dart too), and Word files made by Word itself.
+
+### 17.6 Decisions for you
+
+1. **The Command Pane is missing.** Dart's "Broadcast" target and every cell without a target use it. I suggest R3
+   runs on `Active Tab` and on named sessions only, with `Broadcast` absent from the picker, and a notebook that
+   stores `Synced...` keeps that text when saved (nothing is lost) but runs on the active tab until the pane exists.
+   The Command Pane then becomes its own feature after Runbooks. The other way is to build the Command Pane first,
+   which is a design of the same size as 4D.
+2. **Four parts, merged one by one** (17.3), or one long branch. I suggest four, so each can be checked on screen.
+3. **The prompt test is Dart's heuristic as is**, with the 15 s limit per line. It can end a wait too early on an
+   odd prompt, as in Dart.
+4. **No close guard.** Closing a Nexus tab or the window in the middle of a run just stops it, as Dart does.
+
+Approved by the owner 2026-12-19: all four.
+
+### 17.7 Settled while building R1
+
+- A cut-paste or a rename onto a name that exists is **refused** (Dart replaces the file without a word). A name with
+  a path separator or `..` is refused (Dart accepted it). New notebook of an existing name returns the file that is
+  there, not overwriting it.
+- Images from a URL show the "Image not found" box: the app has no HTTP client, and a notebook that loads from the
+  network is a thing to decide, not to copy.
+- Showing the sidebar selects the first row, as `focusSidebar` does; a new file or folder goes into the selected folder
+  (the root when the empty space was clicked).
+- The Settings page gets the **Runbooks** section with the folder row only. `Show send progress` comes with running
+  (R3), Notebook Typography with R4: a control is not shown before it works.
+- `Runbook: Close Active Tab` is listed with `Ctrl W` only; Dart's `: q` is a vim command of editing (R2).
+- The sidebar's width goes through `right_sidebar_width` (clamped 320..1200) as in Dart; the page keeps 400 px for the
+  terminals beside the left sidebar. There is no slide animation: this app has none.
+- Not modelled: the full-screen exception for the tab keys, because the Nexus page has no session full-screen yet.
+
+### 17.8 Found by the independent review of R1, and settled
+
+Fixed, each with a test: a name with a drive prefix, a stream colon, a character Windows forbids, a trailing dot, or a
+device name (`CON`, `NUL`, `COM1`...) is refused for a new file, folder and rename (it would have been created beside the
+runbook folder, or not at all); a rename that changes only the case is not a clash; a copy of `FILE.MD` keeps its
+extension and case; an extension with a letter that lower-cases differently (the Kelvin sign) no longer panics; a folder
+copy skips links and stops at 32 levels, and the "folder into itself" test ignores the case; a line of a hundred
+thousand `>` stops nesting at 24 levels; only `http:`, `https:` and `mailto:` links are opened, and an image on a
+network path is not touched; deleting a folder keeps the tab that was shown; the width keys step from the width that is
+shown.
+
+Left as Dart has them, on purpose: a document is read on the UI thread when it opens, and a tab does not reload when its
+file changes on disk (R2 decides this together with saving); a very long line or a table with thousands of cells is
+slow to draw (`inline()` is quadratic on one line); the resize drag keeps the saved width even when the window leaves
+less room than it.

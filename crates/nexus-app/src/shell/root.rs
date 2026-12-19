@@ -564,6 +564,11 @@ impl Root {
             GlobalAction::CloseTab => self.nexus_page.update(cx, |n, cx| n.close_active(cx)),
             GlobalAction::SelectTab(i) => self.nexus_page.update(cx, |n, cx| n.select_number(i, cx)),
             GlobalAction::FocusTerminal => self.nexus_page.update(cx, |n, cx| n.focus_active(window, cx)),
+            GlobalAction::ToggleRunbook => self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx)),
+            GlobalAction::FocusRunbook => self.nexus_page.update(cx, |n, cx| n.focus_runbook(window, cx)),
+            GlobalAction::GrowRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(true, window, cx)),
+            GlobalAction::ShrinkRunbook => self.nexus_page.update(cx, |n, cx| n.step_runbook_width(false, window, cx)),
+            GlobalAction::ResetRunbook => self.nexus_page.update(cx, |n, cx| n.reset_runbook_width(cx)),
         }
     }
 
@@ -703,6 +708,8 @@ impl Root {
             modal_open: self.modals.is_open(),
             sidebar_focused: self.sidebar_visible && self.sidebar_focus.is_focused(window),
             page: self.nav.page,
+            runbook_open: self.nexus_page.read(cx).runbook_visible(),
+            runbook_focused: self.nexus_page.read(cx).runbook_focused(window, cx),
         };
         if let Some(action) = route_global(&e.keystroke.key, mods, ctx) {
             self.run_global(action, window, cx);

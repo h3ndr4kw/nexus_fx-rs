@@ -6,6 +6,7 @@ mod host_key;
 mod nexus;
 mod palette;
 mod properties;
+mod runbook;
 mod sessions;
 mod settings;
 mod shell;
