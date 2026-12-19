@@ -101,7 +101,7 @@ holds.
 
 Not there yet, though the Dart app's screen has them:
 
-- **Runbooks, in part:** the sidebar reads notebooks (see Runbooks below); editing them, running a script cell, and
+- **Runbooks, in part:** the sidebar reads and edits notebooks (see Runbooks below); running a script cell, and
   the Notebook Typography and `Show send progress` settings are not built yet.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
@@ -114,9 +114,9 @@ included (as `enc:v1:` values).
 
 `F1` (with any modifier) or `Ctrl+/`, the palette entry `Show Keyboard Shortcuts`, or the button in Settings opens
 a table of the shortcuts (Command, Keybinding, When, Source) with a search over all four columns. Dart's table is
-fixed text of 105 rows, and most of them name keys this app does not have (editing and running a runbook, editor and
-browser bindings of another program); this one shows the 53 rows whose key does what the row says here, with Dart's
-words (`Runbook: Close Active Tab` shows `Ctrl W` only: the `:q` of Dart comes with editing). The dialog can
+fixed text of 105 rows, and most of them name keys this app does not have (running a runbook, editor and
+browser bindings of another program); this one shows the 72 rows whose key does what the row says here, with Dart's
+words. The dialog can
 be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
 
 ## Runbooks
@@ -131,10 +131,21 @@ focuses it, `Alt+H` goes back to the terminal, `Alt+Shift+Left/Right` (or `H`/`L
   `a` new file, `Shift+A` new folder, `r` or `F2` rename, `d` or `Del` delete (asks first), `Ctrl+X/C/V` cut, copy and
   paste; a right-click menu on a row and on the empty space; buttons for the same, to choose the folder, refresh and
   collapse. A cut item is dimmed.
-- **A document** opens in a tab of its own, to read: headings, Markdown text (lists, tables, quotes and callouts,
+- **A document** opens in a tab of its own: headings, Markdown text (lists, tables, quotes and callouts,
   images, links, code), and script cells as code boxes with line numbers. `j k` or the arrows select a block, `gg`
   and `G` jump, `Esc` clears; `Ctrl+=` and `Ctrl+-` zoom the document (60% to 200%, a chip shows when it is not
   100%). `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+W` change and close the sidebar's tabs while it has the keyboard.
+- **Editing:** a click on a block's text (or `Enter` on the selected block) types in it; `Esc` leaves it. The bars that
+  show at the top and bottom edge of a block, and the two buttons above the document, insert a script cell or a text
+  block; the bin on the right of a block deletes it. With the keyboard: `a`/`b` a script cell above/below,
+  `Shift+A`/`Shift+B` a text block (with `Ctrl+Alt` they also work while typing and start typing in the new block), `d`
+  delete, `u` or `Ctrl+Z` bring it back, `y`, `p`, `Shift+P` copy and paste, `Ctrl+D` duplicate, `Alt+Up/Down` or
+  `Shift+K`/`Shift+J` move. A task box is ticked with a click. An image is put in a text block with the button on the
+  toolbar or `Ctrl+V` while typing; it is saved in an `images` folder beside the notebook.
+- **Saving:** `Ctrl+S` or `:w`; `:w name` writes a new notebook beside this one (never over an existing file); `:q` or
+  `Ctrl+W` closes the tab. A tab with changes shows `*`. A file that was changed by something else since it was opened
+  is written over only when you save a second time. **Closing a tab, or the app, drops changes that were not saved**
+  (as in Dart). `Ctrl+F` finds in the document (`Enter` / `Shift+Enter` step, `Esc` closes).
 
 ## File Explorer
 

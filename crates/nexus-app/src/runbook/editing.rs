@@ -173,11 +173,9 @@ impl RunbookSidebar {
                 let value = state.read(cx).value().to_string();
                 this.set_content(&block, value, cx);
             }
-            InputEvent::Blur => {
-                if this.editing.editor.as_ref().is_some_and(|e| e.block == block) {
-                    this.editing.editor = None;
-                    cx.notify();
-                }
+            InputEvent::Blur if this.editing.editor.as_ref().is_some_and(|e| e.block == block) => {
+                this.editing.editor = None;
+                cx.notify();
             }
             _ => {}
         });

@@ -373,7 +373,7 @@ fn a_file_that_cannot_be_read_opens_a_tab_that_says_so(cx: &mut TestAppContext) 
 // ---- editing ----
 
 /// The sidebar with `alpha.md` open: a heading, a text block and a `bash` cell.
-fn open_alpha<'a>(cx: &'a mut TestAppContext) -> (Entity<RunbookSidebar>, PathBuf, &'a mut VisualTestContext) {
+fn open_alpha(cx: &mut TestAppContext) -> (Entity<RunbookSidebar>, PathBuf, &mut VisualTestContext) {
     let (root, dir, cx) = window(cx);
     show(cx);
     keys(cx, "j enter");
