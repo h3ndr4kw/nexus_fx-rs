@@ -9,3 +9,6 @@ pub mod name_dialog;
 pub mod sidebar;
 
 pub use sidebar::{RunbookEvent, RunbookSidebar};
+
+#[cfg(test)]
+mod tests;

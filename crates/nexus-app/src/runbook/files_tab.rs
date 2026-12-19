@@ -475,7 +475,7 @@ impl RunbookSidebar {
         });
     }
 
-    fn delete_confirmed(&mut self, path: &Path, is_file: bool, cx: &mut Context<Self>) {
+    pub(crate) fn delete_confirmed(&mut self, path: &Path, is_file: bool, cx: &mut Context<Self>) {
         let result = if is_file { tree::delete_file(path) } else { tree::delete_folder(path) };
         if let Err(e) = result {
             self.toast(e.0, ToastKind::Error, cx);

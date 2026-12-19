@@ -117,6 +117,16 @@ impl NexusView {
 
     // ---- the runbook sidebar ----
 
+    #[cfg(test)]
+    pub fn runbook(&self) -> Option<&Entity<RunbookSidebar>> {
+        self.runbook.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn runbook_width(&self) -> f32 {
+        self.runbook_width
+    }
+
     /// `isRightSidebarVisible`.
     pub fn runbook_visible(&self) -> bool {
         self.runbook_visible
