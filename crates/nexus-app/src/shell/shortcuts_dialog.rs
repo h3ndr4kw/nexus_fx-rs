@@ -306,6 +306,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn f1_and_ctrl_slash_open_it_once_and_not_under_another_dialog(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("f1");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(cx.debug_bounds("shortcuts_dialog").is_some());
+        // The search field has the keyboard, so F1 is still the app's and a dialog is open: nothing more opens.
+        cx.simulate_keystrokes("f1");
+        cx.simulate_keystrokes("ctrl-/");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 0);
+        cx.simulate_keystrokes("ctrl-/");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(cx.debug_bounds("shortcuts_dialog").is_some());
+    }
+
+    #[gpui::test]
+    fn the_palette_entry_opens_it(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        cx.simulate_input("keyboard");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(modal_count(&root, cx), 1, "the palette closed, the dialog is the only one");
+        assert!(cx.debug_bounds("shortcuts_dialog").is_some());
+    }
+
+    #[gpui::test]
     fn escape_closes_it(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
         open(cx);

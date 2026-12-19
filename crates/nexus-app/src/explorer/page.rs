@@ -1184,7 +1184,8 @@ impl ExplorerPage {
                 }
             }
             "f2" => self.pick_for_pane(side, window, cx),
-            "f1" | "?" => self.show_help(window, cx),
+            // F1 is the app's (the Keyboard Shortcuts dialog); the root takes it first.
+            "?" => self.show_help(window, cx),
             "/" if m.shift => self.show_help(window, cx),
             "/" => self.open_filter(side, window, cx),
             "space" => {

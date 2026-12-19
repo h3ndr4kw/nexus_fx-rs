@@ -12,6 +12,7 @@ use crate::theme::palette::palette;
 pub enum PaletteEntry {
     /// Connect a saved session. `local` picks the LOCAL or SSH badge.
     Session { id: String, label: String, subtitle: String, local: bool },
+    ShowKeyboardShortcuts,
     OpenSessionsManager,
     ToggleSplitView,
     SetTheme(AppTheme),
@@ -44,6 +45,7 @@ impl PaletteEntry {
     pub fn label(&self) -> String {
         match self {
             PaletteEntry::Session { label, .. } => label.clone(),
+            PaletteEntry::ShowKeyboardShortcuts => "Show Keyboard Shortcuts".into(),
             PaletteEntry::OpenSessionsManager => "Open Sessions Manager".into(),
             PaletteEntry::ToggleSplitView => "Toggle Split View".into(),
             PaletteEntry::SetTheme(t) => format!("Set Theme: {}", theme_name(*t)),
@@ -53,6 +55,7 @@ impl PaletteEntry {
     pub fn subtitle(&self) -> String {
         match self {
             PaletteEntry::Session { subtitle, .. } => subtitle.clone(),
+            PaletteEntry::ShowKeyboardShortcuts => "All shortcuts for navigation, terminals, sessions and explorer (F1)".into(),
             PaletteEntry::OpenSessionsManager => "Manage sessions, folders, and connection properties".into(),
             PaletteEntry::ToggleSplitView => "Toggle dual terminal panes (Left & Right)".into(),
             PaletteEntry::SetTheme(t) => {
@@ -69,6 +72,7 @@ impl PaletteEntry {
         match self {
             PaletteEntry::Session { local: true, .. } => IconName::Terminal,
             PaletteEntry::Session { local: false, .. } => IconName::CloudQueue,
+            PaletteEntry::ShowKeyboardShortcuts => IconName::KeyboardOutlined,
             PaletteEntry::OpenSessionsManager => IconName::FolderSpecialOutlined,
             PaletteEntry::ToggleSplitView => IconName::VerticalSplitOutlined,
             PaletteEntry::SetTheme(t) if palette(*t).is_light => IconName::LightModeOutlined,
@@ -108,6 +112,7 @@ pub fn session_entries(sessions: &[SessionProfile]) -> Vec<PaletteEntry> {
 fn all_entries(sessions: &[SessionProfile], sessions_only: bool) -> Vec<PaletteEntry> {
     let mut list = session_entries(sessions);
     if !sessions_only {
+        list.push(PaletteEntry::ShowKeyboardShortcuts);
         list.push(PaletteEntry::OpenSessionsManager);
         list.push(PaletteEntry::ToggleSplitView);
         list.extend(AppTheme::ALL.iter().copied().map(PaletteEntry::SetTheme));
@@ -184,17 +189,21 @@ mod tests {
     #[test]
     fn the_full_palette_lists_sessions_then_commands_then_one_theme_each() {
         let entries = all_entries(&sessions(), false);
-        assert_eq!(entries.len(), 4 + 2 + 17);
-        assert_eq!(entries[4], PaletteEntry::OpenSessionsManager);
-        assert_eq!(entries[5], PaletteEntry::ToggleSplitView);
-        assert_eq!(entries[6], PaletteEntry::SetTheme(AppTheme::Dark2026));
-        assert_eq!(entries[6].label(), "Set Theme: Dark 2026");
-        assert_eq!(entries[7].label(), "Set Theme: Dark Mode Antigravity");
-        assert_eq!(entries[8].label(), "Set Theme: Light (White)");
-        assert_eq!(entries[9].label(), "Set Theme: Light 2026");
-        assert_eq!(entries[10].label(), "Set Theme: Light Modern");
-        assert_eq!(entries[11].label(), "Set Theme: Dark Modern");
-        assert_eq!(entries[22].label(), "Set Theme: Gruvbox Dark");
+        assert_eq!(entries.len(), 4 + 3 + 17);
+        assert_eq!(entries[4], PaletteEntry::ShowKeyboardShortcuts);
+        assert_eq!(entries[4].label(), "Show Keyboard Shortcuts");
+        assert_eq!(entries[4].subtitle(), "All shortcuts for navigation, terminals, sessions and explorer (F1)");
+        assert_eq!(entries[4].icon(), IconName::KeyboardOutlined);
+        assert_eq!(entries[5], PaletteEntry::OpenSessionsManager);
+        assert_eq!(entries[6], PaletteEntry::ToggleSplitView);
+        assert_eq!(entries[7], PaletteEntry::SetTheme(AppTheme::Dark2026));
+        assert_eq!(entries[7].label(), "Set Theme: Dark 2026");
+        assert_eq!(entries[8].label(), "Set Theme: Dark Mode Antigravity");
+        assert_eq!(entries[9].label(), "Set Theme: Light (White)");
+        assert_eq!(entries[10].label(), "Set Theme: Light 2026");
+        assert_eq!(entries[11].label(), "Set Theme: Light Modern");
+        assert_eq!(entries[12].label(), "Set Theme: Dark Modern");
+        assert_eq!(entries[23].label(), "Set Theme: Gruvbox Dark");
     }
 
     #[test]
@@ -223,7 +232,7 @@ mod tests {
         assert_eq!(labels(&entries, &filter(&entries, "tokyo")), ["Set Theme: Tokyo Night", "Set Theme: Tokyo Night Storm"]);
         assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)", "Set Theme: Light 2026", "Set Theme: Light Modern"]);
         assert_eq!(filter(&entries, "set theme").len(), 17);
-        assert_eq!(entries[1].icon(), IconName::VerticalSplitOutlined);
+        assert_eq!(entries[2].icon(), IconName::VerticalSplitOutlined);
     }
 
     #[test]
