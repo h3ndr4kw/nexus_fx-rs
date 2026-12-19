@@ -163,3 +163,28 @@ fn t_and_shift_t_pick_where_cells_run(cx: &mut TestAppContext) {
     keys(cx, "up up enter");
     assert_eq!(target(&side, cx).1, notebook, "back to the notebook's");
 }
+
+#[gpui::test]
+fn a_held_or_repeated_enter_sends_once(cx: &mut TestAppContext) {
+    let (_root, side, _id, cx) = open(cx, 1, true);
+    keys(cx, "ctrl-enter");
+    wait_until(cx, "the run", |cx| !running(&side, cx));
+    let sent = |cx: &mut VisualTestContext| side.read_with(cx, |s, _| s.tabs[0].doc.as_ref().unwrap().blocks[0].last_executed_time);
+    let first = sent(cx);
+    assert!(first.is_some());
+    keys(cx, "ctrl-enter");
+    keys(cx, "shift-enter");
+    wait_until(cx, "the run", |cx| !running(&side, cx));
+    assert_eq!(sent(cx), first, "the repeats sent nothing");
+}
+
+#[gpui::test]
+fn a_changed_cell_no_longer_says_it_was_sent(cx: &mut TestAppContext) {
+    let (_root, side, _id, cx) = open(cx, 1, true);
+    click("runbook_send_0", cx);
+    wait_until(cx, "the run", |cx| !running(&side, cx));
+    assert!(sent_to(&side, cx).is_some());
+    click("runbook_body_0", cx);
+    keys(cx, "x");
+    assert_eq!(sent_to(&side, cx), None);
+}

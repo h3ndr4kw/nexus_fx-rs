@@ -89,8 +89,10 @@ impl PlaybookBlock {
             return Vec::new();
         };
         let text = self.normalized_content();
-        let sel_start = raw_start.min(raw_end);
-        let sel_end = raw_start.max(raw_end);
+        // The offsets are of `content` as it is; a `\r\n` of it is one byte shorter here.
+        let shorter = |at: usize| at - self.content.as_bytes()[..at.min(self.content.len())].windows(2).filter(|w| w == b"\r\n").count();
+        let sel_start = shorter(raw_start.min(raw_end));
+        let sel_end = shorter(raw_start.max(raw_end));
         if sel_start >= sel_end || sel_start >= text.len() {
             return Vec::new();
         }
@@ -195,5 +197,19 @@ mod tests {
             multi_sel,
             vec!["echo line1".to_string(), "echo line2".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_in_pasted_crlf_text_is_the_lines_that_are_selected() {
+        let cell = PlaybookBlock::new_script_cell("b", "cd /tmp\r\nrm -rf build\r\nls");
+        let at = cell.content.find("ls").unwrap();
+        assert_eq!(cell.lines_to_execute(Some((at, at + 2))), ["ls"]);
+        let at = cell.content.find("rm").unwrap();
+        assert_eq!(cell.lines_to_execute(Some((at, at + 12))), ["rm -rf build"]);
     }
 }

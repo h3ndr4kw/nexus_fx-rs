@@ -184,7 +184,7 @@ impl RunbookSidebar {
                         let code = script_cell(block, look, selected, preceded_by_text, &marks, editor, p);
                         let top = if preceded_by_text { 6.0 } else { 14.0 };
                         let overridden = block.target_node_override.is_some();
-                        self.script_controls(i, block, self.cell_target(doc, block), overridden, top, code, p, cx)
+                        self.script_controls(i, block, self.cell_target(doc, block), overridden, top, &doc.file_path, code, p, cx)
                     }
                 };
                 self.block_frame(i, &ids[i], body, p, cx)

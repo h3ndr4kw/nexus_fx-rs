@@ -26,12 +26,13 @@ impl RunbookSidebar {
         target: String,
         overridden: bool,
         top: f32,
+        file: &str,
         code: AnyElement,
         p: &'static AppPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = block.id.clone();
-        let running = self.running_block() == Some(block.id.as_str());
+        let running = self.is_sending(file, &block.id);
         let sent = block.last_executed_time;
         let selected = lines_to_send(&block.selected_lines(self.editor_selection(&block.id, cx))).len();
         let tip = if running {
@@ -66,9 +67,12 @@ impl RunbookSidebar {
         } else {
             (IconName::PlayArrow, p.primary.hsla())
         };
-        let send = button("runbook_send", icon, tint, tip).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let send = button("runbook_send", icon, tint, tip).on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            this.run_cell(&send_id, cx);
+            // The second click of a double click would stop what the first started.
+            if e.click_count() <= 1 {
+                this.run_cell(&send_id, cx);
+            }
         }));
         let pick = button("runbook_target", IconName::AltRoute, p.dim_text(0.7).hsla(), "Run this cell on another target (t)".into()).on_click(
             cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -95,7 +99,9 @@ impl RunbookSidebar {
             .capture_action(cx.listener(move |this, e: &Enter, _: &mut Window, cx| {
                 if e.secondary || e.shift {
                     cx.stop_propagation();
-                    this.run_cell(&enter_id, cx);
+                    if this.take_enter() {
+                        this.run_cell(&enter_id, cx);
+                    }
                 }
             }))
             .child(code)

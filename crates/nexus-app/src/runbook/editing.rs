@@ -202,6 +202,8 @@ impl RunbookSidebar {
         if doc.blocks[index].content != value {
             doc.blocks[index].content = value;
             doc.is_modified = true;
+            let file = doc.file_path.clone();
+            self.forget_sent(&file, id);
             cx.notify();
         }
     }
@@ -372,7 +374,7 @@ impl RunbookSidebar {
     pub(crate) fn block_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if self.run_key(key, m.control || m.platform, m.shift, m.alt, window, cx) {
+        if self.run_key(key, m.control || m.platform, m.shift, m.alt, e.is_held, window, cx) {
             return true;
         }
         if m.control || m.platform {

@@ -101,6 +101,10 @@ pub struct RunbookSidebar {
     pub(crate) editing: Editing,
     /// The file and cell being sent.
     pub(crate) running: Option<(String, String)>,
+    /// The cell being sent was changed since: this run is not its last one.
+    pub(crate) sent_is_stale: bool,
+    /// The last Ctrl or Shift Enter, to tell a held key.
+    pub(crate) last_enter: Option<std::time::Instant>,
     /// The target chosen for a notebook, by file (not written in it).
     pub(crate) notebook_targets: HashMap<String, String>,
 }
@@ -128,6 +132,8 @@ impl RunbookSidebar {
             zoom: 1.0,
             editing: Editing::default(),
             running: None,
+            sent_is_stale: false,
+            last_enter: None,
             notebook_targets: HashMap::new(),
         };
         this.zoom = this.stored_zoom();

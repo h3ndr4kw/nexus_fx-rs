@@ -934,3 +934,7 @@ less room than it.
   that is not built.
 - A stopped or failed run is not noted as the cell's last run.
 - A run goes on when the sidebar or the notebook tab is closed.
+- "Active Tab" is the active tab of the pane with the focus; if it is not connected nothing is sent (Dart takes the
+  left pane's tab, else the right one's).
+- A held Ctrl/Shift+Enter sends once; a second Enter send within 1.1 s of the last is taken as that repeat. A double
+  click on the send button does not stop the run.

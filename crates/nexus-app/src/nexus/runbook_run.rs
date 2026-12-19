@@ -10,7 +10,7 @@ use nexus_core::runbook::run::{self, ACTIVE_TAB, RunEvent, RunOptions, RunTarget
 use nexus_core::workspace::{SessionId, Workspace};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::nexus::tabs::{Pane, Tab};
+use crate::nexus::tabs::Tab;
 use crate::nexus::view::{NexusEvent, NexusView};
 use crate::runbook::RunbookSidebar;
 use crate::runbook::progress::ProgressDialog;
@@ -67,13 +67,14 @@ impl NexusView {
         self.tabs().left().iter().chain(self.tabs().right())
     }
 
-    /// The connected sessions a target names. "Active Tab" is the left pane's
-    /// active tab, else the right one's when split (as Dart).
+    /// The connected sessions a target names. "Active Tab" is the active tab of
+    /// the pane with the focus, and no other: a command never goes to a session
+    /// that is not the one in front (Dart takes the left pane's first).
     fn resolve_sessions(&self, target: &str) -> Vec<Session> {
         let tabs = self.tabs();
         let found: Vec<&Tab> = if target == ACTIVE_TAB {
-            let shown = |pane: Pane| tabs.active(pane).and_then(|i| tabs.tabs(pane).get(i)).filter(|t| self.connected(t.session));
-            shown(Pane::Left).or_else(|| tabs.is_split().then(|| shown(Pane::Right)).flatten()).into_iter().collect()
+            let pane = tabs.effective_pane();
+            tabs.active(pane).and_then(|i| tabs.tabs(pane).get(i)).filter(|t| self.connected(t.session)).into_iter().collect()
         } else {
             self.all_tabs()
                 .filter(|t| self.connected(t.session))

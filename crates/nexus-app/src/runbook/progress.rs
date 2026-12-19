@@ -148,6 +148,10 @@ impl Render for ProgressDialog {
             // Every key is this dialog's: Esc cancels, and after the end any key closes.
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 cx.stop_propagation();
+                // A key still held from before does nothing.
+                if e.is_held {
+                    return;
+                }
                 match this.state {
                     RunState::Sending if e.keystroke.key != "escape" => {}
                     _ => this.cancel(window, cx),
