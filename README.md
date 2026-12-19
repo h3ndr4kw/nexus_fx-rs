@@ -94,12 +94,13 @@ holds.
 | Local Terminal | The shell of the local tab (`Browse…`, `Use Default`) |
 | Logs | The logs folder and the sessions folder |
 | Startup & Sessions | Whether the Sessions dialog opens at the start |
+| File Transfers | Desktop notifications for file transfers on or off (on by default) |
 | Export / Import Sessions | All sessions to one JSON file, and from one (sessions the app already has are kept) |
 
 Not there yet, though the Dart app's screen has them:
 
 - **Keyboard Shortcuts** (the F1 list).
-- **Runbooks, Notebook Typography, File Transfers, the tab beacon:** the features
+- **Runbooks, Notebook Typography, the tab beacon:** the features
   themselves are not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.
@@ -176,9 +177,15 @@ pieces of 48 KB, up to 50 MB a file); on other nodes through SFTP, or
 `cat` over the shell. The taskbar button shows the mean progress, and closing
 the window asks first while a transfer is under way.
 
-Not there yet, though the Dart app has them: Windows toast notifications when a
-transfer ends. Their buttons, menu items and shortcuts are not shown until
-they work.
+**Notifications.** While the window is in the background (not the active one, or
+minimized) a Windows toast tells of a transfer that ended after 10 s of work, of
+any that failed, however short, and, once, of a name that waits for your word.
+Jobs ending within 2 s of each other are one toast; a job you cancelled never
+makes one. A click on the toast brings the window forward. Settings, File
+Transfers, turns them off. The first toast makes the Start-menu shortcut
+`NexusFX-rs.lnk` (in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`), which
+Windows needs to show the toasts of a program that is not installed; the app
+never removes it.
 
 ## Commands
 
