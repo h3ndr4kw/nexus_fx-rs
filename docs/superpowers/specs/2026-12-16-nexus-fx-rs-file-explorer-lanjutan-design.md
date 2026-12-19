@@ -881,3 +881,5 @@ prompt test is a heuristic, in Dart too), and Word files made by Word itself.
 3. **The prompt test is Dart's heuristic as is**, with the 15 s limit per line. It can end a wait too early on an
    odd prompt, as in Dart.
 4. **No close guard.** Closing a Nexus tab or the window in the middle of a run just stops it, as Dart does.
+
+Approved by the owner 2026-12-19: all four.
