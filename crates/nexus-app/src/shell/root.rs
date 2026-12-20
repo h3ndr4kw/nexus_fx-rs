@@ -347,6 +347,14 @@ impl Root {
         self.nexus_page.update(cx, |nexus, cx| nexus.open_profile(profile_id, cx))
     }
 
+    /// `_openSessionInFileExplorer`: a new File Explorer tab with this
+    /// session's node on the right. A local session has none.
+    pub fn open_in_explorer(&mut self, profile_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.workspace.node_for_session(profile_id) else { return };
+        self.select_page(Page::FileExplorer, cx);
+        self.file_explorer_page.update(cx, |page, cx| page.add_tab(node, window, cx));
+    }
+
     /// Where the modal stack is about to put the focus (see
     /// `ModalStack::queued_focus`).
     pub fn queued_modal_focus(&self) -> Option<FocusHandle> {

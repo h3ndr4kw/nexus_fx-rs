@@ -170,6 +170,9 @@ SSH node: a saved SSH session or a host typed in the node picker. It browses,
 it deletes, renames and makes files and folders, and it copies and moves them
 between panes, this computer and nodes.
 
+`Open in File Explorer` in the menu of an SSH session in the Sessions dialog
+opens a tab on that node and closes the dialog (Dart leaves it open).
+
 | What | How |
 |---|---|
 | Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |

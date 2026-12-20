@@ -200,6 +200,12 @@ impl ExplorerPage {
         }
     }
 
+    /// The node of the right pane of the tab in front.
+    #[cfg(test)]
+    pub(crate) fn front_target(&self) -> NodeTarget {
+        self.tab().pane(Side::Right).target.clone()
+    }
+
     /// A new tab: this computer on the left and `right` on the right, both
     /// panes shown. It becomes the tab in front.
     pub fn add_tab(&mut self, right: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {

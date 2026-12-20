@@ -162,14 +162,11 @@ pub fn new_menu() -> Vec<MenuEntryKind> {
     items
 }
 
-/// Whether the entry's action exists yet. Open in File Explorer waits for the
-/// File Explorer page, and session import is not part of Stage 1B; their
-/// entries are left out rather than shown doing nothing.
+/// Whether the entry's action exists yet. Session import is not part of Stage
+/// 1B; its entries are left out rather than shown doing nothing.
 pub fn is_wired(kind: MenuEntryKind) -> bool {
     use MenuEntryKind::*;
     match kind {
-        // File Explorer follows the file page.
-        OpenInFileExplorer => false,
         // Session import (OpenSSH config, PuTTY) is outside Stage 1B.
         ImportOpenSsh | ImportPutty => false,
         _ => true,
@@ -312,7 +309,7 @@ mod tests {
         );
         assert_eq!(
             wired_only(menu_for(MenuTarget::Session, false)),
-            [Connect, Duplicate, Divider, Cut, Copy, Divider, Properties, Divider, Delete]
+            [Connect, OpenInFileExplorer, Duplicate, Divider, Cut, Copy, Divider, Properties, Divider, Delete]
         );
         assert_eq!(wired_only(menu_for(MenuTarget::Empty, true)), [NewSession, NewFolder, Divider, Paste]);
         assert_eq!(wired_only(new_menu()), [NewSession, NewFolder]);

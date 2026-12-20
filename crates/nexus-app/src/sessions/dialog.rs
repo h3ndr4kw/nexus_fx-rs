@@ -49,6 +49,8 @@ const SSH_ORANGE: Rgba8 = Rgba8::hex(0xFF7043);
 pub enum SessionsEvent {
     /// Open a tab for this session (`onConnectSessions`).
     Connect(String),
+    /// Open a File Explorer tab on this session's node (`onOpenInFileExplorer`).
+    OpenInExplorer(String),
 }
 
 /// What Delete asks before it deletes (`_deleteSelected`).
@@ -287,10 +289,15 @@ impl SessionsDialog {
         // `onConnectSessions`: the root opens the tab on the Nexus page.
         let handle = window.window_handle();
         cx.subscribe(&content, move |_, event: &SessionsEvent, cx| {
-            let SessionsEvent::Connect(id) = event.clone();
+            let event = event.clone();
             let _ = handle.update(cx, |_, window, cx| {
                 if let Some(Some(root)) = window.root::<Root>() {
-                    root.update(cx, |root, cx| root.connect_profile(&id, cx));
+                    root.update(cx, |root, cx| match event {
+                        SessionsEvent::Connect(id) => {
+                            root.connect_profile(&id, cx);
+                        }
+                        SessionsEvent::OpenInExplorer(id) => root.open_in_explorer(&id, window, cx),
+                    });
                 }
             });
         })
@@ -760,6 +767,11 @@ impl SessionsDialog {
     fn menu_items(&self, kinds: Vec<MenuEntryKind>, row: Option<Row>, toolbar: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let this = cx.entity().downgrade();
         let multi = self.list.is_multi();
+        // A local session has no node to browse (Dart ignores the click).
+        let local = match &row {
+            Some(Row::Session(id)) => lock(&self.sessions).session(id).is_some_and(|s| s.is_local()),
+            _ => false,
+        };
         kinds
             .into_iter()
             .map(|kind| match kind {
@@ -771,7 +783,7 @@ impl SessionsDialog {
                         label: if toolbar { kind.toolbar_label() } else { kind.label() }.into(),
                         icon: kind.toolbar_icon().filter(|_| toolbar).map(IconName::file_path),
                         shortcut: kind.shortcut().filter(|_| !toolbar),
-                        enabled: !(multi && kind.single_only()),
+                        enabled: !(multi && kind.single_only() || local && kind == MenuEntryKind::OpenInFileExplorer),
                         danger: kind.is_danger(),
                         on_click: Rc::new(move |window, cx| {
                             let _ = this.update(cx, |d, cx| d.run_menu(kind, row.as_ref(), window, cx));
@@ -804,6 +816,12 @@ impl SessionsDialog {
                         self.connect(id.clone(), window, cx);
                     }
                     return;
+                }
+            }
+            MenuEntryKind::OpenInFileExplorer => {
+                if let Some(Row::Session(id)) = row {
+                    cx.emit(SessionsEvent::OpenInExplorer(id.clone()));
+                    close_modal(window, cx);
                 }
             }
             MenuEntryKind::NewSession => self.new_session(None, window, cx),
@@ -1734,8 +1752,9 @@ mod view_tests {
         let dialog = cx.update(|window, cx| {
             let dialog = cx.new(|cx| SessionsDialog::new(&workspace, window, cx));
             cx.subscribe(&dialog, move |_, event: &SessionsEvent, _| {
-                let SessionsEvent::Connect(id) = event.clone();
-                log.borrow_mut().push(id);
+                if let SessionsEvent::Connect(id) = event.clone() {
+                    log.borrow_mut().push(id);
+                }
             })
             .detach();
             SessionsDialog::show(&dialog, window, cx);
@@ -1767,6 +1786,53 @@ mod view_tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    /// Clicks `Open in File Explorer` in the menu of the session `name`.
+    fn open_in_explorer(dialog: &Entity<SessionsDialog>, name: &str, cx: &mut gpui::VisualTestContext) {
+        let row = Row::Session(format!("id_{name}"));
+        dialog.update_in(cx, |d, window, cx| {
+            d.show_menu(MenuTarget::Session, Some(row.clone()), gpui::point(gpui::px(240.0), gpui::px(200.0)), window, cx)
+        });
+        cx.run_until_parked();
+        let entries = wired_only(menu_for(MenuTarget::Session, false));
+        let at = entries.iter().position(|k| *k == MenuEntryKind::OpenInFileExplorer).expect("in the menu");
+        press(Box::leak(format!("popup-menu-row-{at}").into_boxed_str()), cx);
+    }
+
+    // `_openSessionInFileExplorer`
+    #[gpui::test]
+    fn open_in_file_explorer_opens_a_tab_on_that_node(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        // The new pane lists its node on the workspace's thread.
+        cx.executor().allow_parking();
+        add_sessions(&root, &["web"], cx);
+        let dialog = open_dialog(&root, cx);
+        pick(&dialog, &["web"], cx);
+        open_in_explorer(&dialog, "web", cx);
+        assert_eq!(modal_count(&root, cx), 0, "the menu and the dialog are gone");
+        root.read_with(cx, |r, cx| {
+            assert_eq!(r.shown_page(), crate::shell::root::Page::FileExplorer);
+            assert_eq!(r.file_explorer_page().read(cx).front_target().session_id(), Some("id_web"));
+        });
+    }
+
+    /// Dart does nothing for a local session, so the entry is not clickable.
+    #[gpui::test]
+    fn a_local_session_cannot_be_opened_in_the_file_explorer(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let mut p = SessionProfile::new("id_sh".into(), "sh".into(), chrono::Local::now().naive_local());
+        p.protocol = SessionProtocol::Local;
+        lock(&sessions).create_session(p).unwrap();
+        let dialog = open_dialog(&root, cx);
+        pick(&dialog, &["sh"], cx);
+        let enabled = dialog.update(cx, |d, cx| {
+            d.menu_items(vec![MenuEntryKind::OpenInFileExplorer], Some(Row::Session("id_sh".into())), false, cx)
+                .into_iter()
+                .any(|item| matches!(item, MenuItem::Action { enabled: true, .. }))
+        });
+        assert!(!enabled);
     }
 
     fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
