@@ -1,12 +1,13 @@
 //! The Command Pane (`nexus_screen_command_pane.dart`): one box whose command
 //! goes to several sessions, the picker of those, and the history.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, svg,
+    AnyElement, AppContext, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use nexus_core::broadcast::{BroadcastTarget, destructive_lines};
@@ -35,6 +36,9 @@ pub struct CommandPane {
     input: Entity<TextareaState>,
     search: Entity<InputState>,
     picker_open: bool,
+    /// Where the node button was painted: a press there is not "outside" the
+    /// picker, or the press would close it and the click open it again.
+    nodes_button: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 2],
 }
 
@@ -90,7 +94,7 @@ impl NexusView {
                     cx.notify();
                 }
             });
-            self.command_pane = Some(CommandPane { visible: false, input, search, picker_open: false, _changes: [typed, searched] });
+            self.command_pane = Some(CommandPane { visible: false, input, search, picker_open: false, nodes_button: Default::default(), _changes: [typed, searched] });
         }
         if let Some(pane) = &mut self.command_pane {
             pane.visible = true;
@@ -412,7 +416,11 @@ impl NexusView {
                 .rounded(px(8.0))
                 .shadow_lg()
                 .occlude()
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.set_picker(false, window, cx)))
+                .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    if !this.command_pane.as_ref().is_some_and(|p| p.nodes_button.get().contains(&e.position)) {
+                        this.set_picker(false, window, cx);
+                    }
+                }))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
                         cx.stop_propagation();
@@ -474,6 +482,11 @@ impl NexusView {
         };
         let nodes = tool("command-nodes", IconName::DnsOutlined, format!("Select target nodes ({picked} active)"))
             .when(picked > 0, |d| d.child(div().font_family(MONO).text_size(px(11.0)).text_color(p.primary.hsla()).child(picked.to_string())))
+            .relative()
+            .child({
+                let painted = pane.nodes_button.clone();
+                canvas(move |bounds, _, _| painted.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+            })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let open = this.command_pane.as_ref().is_some_and(|p| p.picker_open);
                 this.set_picker(!open, window, cx);
@@ -678,6 +691,37 @@ mod tests {
         assert_eq!(text(&view, cx), "one\ntwo");
         press_and_release(cx, "down");
         assert_eq!(text(&view, cx), "dra");
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn unsplitting_a_right_pane_target_is_all_nodes_again(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(1, cx);
+        view.update(cx, |v, cx| {
+            v.toggle_split(cx);
+            v.open_profile_in(LOCAL, Pane::Right, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let (left, right) = (ids(v.tabs().left()), ids(v.tabs().right()));
+            v.selection.toggle(left[0], &left, &right);
+            assert_eq!(v.selection.target(), BroadcastTarget::Right);
+            v.toggle_split(cx);
+        });
+        assert_eq!(view.read_with(cx, |v, _| (v.selection.target(), v.command_picked().len())), (BroadcastTarget::All, 2));
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn the_nodes_button_opens_and_closes_the_picker(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(1, cx);
+        open(cx);
+        for shown in [true, false] {
+            let button = cx.debug_bounds("command-nodes").expect("the button").center();
+            cx.simulate_click(button, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("command-all").is_some(), shown);
+        }
         close(&root, &view, cx);
     }
 

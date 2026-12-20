@@ -1,6 +1,6 @@
 # NexusFX Rust: Command Pane (rancangan)
 
-Status: **draf, menunggu persetujuan.** Acuan: `nexus_fx` (Dart) `eec7d17`, berkas
+Status: **disetujui dan dibangun** (tahap A, B, C) pada 2026-12-20. Acuan: `nexus_fx` (Dart) `eec7d17`, berkas
 `screens/nexus_screen_command_pane.dart`, `controllers/broadcast_coordinator.dart`,
 `services/snippet_manager_service.dart`, `widgets/snippet_dialogs.dart`.
 
@@ -74,6 +74,19 @@ itu dan jumlah node; tombol `Cancel` (fokus awal) dan `Proceed & Execute`. Pola 
 - Berbeda dari Dart: berkas yang gagal dibaca tidak ditimpa. Dart menampilkan bawaan, dan
   penyimpanan berikutnya menghapus isi lama.
 
+### 3.7 Runbooks (tahap C)
+
+- Target `Broadcast` (`Synced with Command Pane`) bisa dipilih untuk notebook atau cell.
+- **Berbeda dari Dart:** bawaan tetap `Active Tab`. Di Dart bawaannya Command Pane, sehingga
+  satu `Ctrl+Enter` tanpa memilih apa pun menjalankan script di semua tab.
+- Baris dikirim ke semua node bersamaan. Berhenti bila salah satu node putus.
+
+### 3.8 Perbedaan kecil lain
+
+- Snippet Docker bawaan memakai `\t` (teks), bukan karakter tab, supaya shell tidak
+  melengkapi nama berkas saat dikirim.
+- Kotak perintah tidak dikosongkan bila isinya diubah selagi perintah berjalan.
+
 ## 4. Pembuktian
 
 - Uji di `nexus-core`: aturan target, riwayat, pola berbahaya, pengiriman bersamaan dengan
@@ -81,7 +94,3 @@ itu dan jumlah node; tombol `Cancel` (fokus awal) dan `Proceed & Execute`. Pola 
 - Uji `gpui` di `nexus-app`: pintasan, fokus, pengiriman, dialog konfirmasi.
 - Tampilan diperiksa pemilik lewat buku besar visual.
 
-## 5. Yang perlu diputuskan
-
-1. Urutan A, B, C seperti di atas. Saran saya: ya.
-2. Bentuk pane: melayang seperti Dart. Saran saya: ya.

@@ -84,7 +84,10 @@ impl TargetPicker {
             subtitle: if s.connected { "Connected".into() } else { "Not connected".into() },
             icon: IconName::DnsOutlined,
         }));
-        let cursor = rows.iter().position(|r| r.current).unwrap_or(0);
+        // A target that is gone leaves no current row: Enter then takes the
+        // Active Tab, never the broadcast above it.
+        let active_tab = rows.iter().position(|r| r.value.as_deref() == Some(ACTIVE_TAB));
+        let cursor = rows.iter().position(|r| r.current).or(active_tab).unwrap_or(0);
         let focus = cx.focus_handle();
         let view = cx.new(|_| TargetPicker { focus: focus.clone(), title: spec.title, rows, cursor, on_pick: Rc::new(on_pick) });
         open_modal(window, cx, view, focus);

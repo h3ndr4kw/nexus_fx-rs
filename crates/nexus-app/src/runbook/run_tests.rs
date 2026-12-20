@@ -208,6 +208,20 @@ fn a_broadcast_with_no_node_picked_sends_nothing(cx: &mut TestAppContext) {
     assert_eq!(sent_to(&side, cx), None);
 }
 
+/// The notebook's tab is gone: Enter must not turn it into a broadcast.
+#[gpui::test]
+fn the_picker_of_a_vanished_target_starts_on_the_active_tab(cx: &mut TestAppContext) {
+    let (_root, side, _id, cx) = open(cx, 1, true);
+    side.update(cx, |s, _| {
+        let file = s.tabs[0].doc.as_ref().unwrap().file_path.clone();
+        s.notebook_targets.insert(file, "gone".into());
+    });
+    keys(cx, "shift-t");
+    keys(cx, "enter");
+    let target = side.read_with(cx, |s, _| s.notebook_target(s.tabs[0].doc.as_ref().unwrap()));
+    assert_eq!(target, "Active Tab");
+}
+
 #[gpui::test]
 fn a_held_or_repeated_enter_sends_once(cx: &mut TestAppContext) {
     let (_root, side, _id, cx) = open(cx, 1, true);

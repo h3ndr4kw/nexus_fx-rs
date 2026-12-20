@@ -433,7 +433,6 @@ mod tests {
         let alt = ALT;
         for (key, mods) in [
             ("n", CTRL_SHIFT),
-            ("space", CTRL_SHIFT),
         ] {
             assert_eq!(route(key, mods), None, "{key}");
             assert_eq!(sidebar_none(key, mods), None, "{key}");

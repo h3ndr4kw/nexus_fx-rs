@@ -102,8 +102,11 @@ holds.
 
 Not there yet, though the Dart app's screen has them:
 
-- **Runbooks, in part:** the sidebar reads, edits and runs notebooks (see Runbooks below); the Command Pane (and so
-  running a cell on several nodes at once) is not built.
+- **Command Pane:** `Ctrl+Shift+Space`, its button on the tab strip or `Broadcast` in the status bar. `Enter` sends
+  the command to the picked tabs (all, unless chosen otherwise), `Shift+Enter` makes a line, `Up`/`Down` walk the
+  history, `Ctrl+K` picks a saved snippet (kept in `snippets.json`). Lines that look destructive are asked about.
+- **Running a cell on several nodes:** pick `Broadcast` as the target of a notebook or a cell (`Shift+T`, `t`); it
+  runs on what the Command Pane sends to. Without a pick a cell runs on the active tab (Dart: on the Command Pane's).
 - **Session fullscreen:** `Ctrl+Shift+Enter`, or `Fullscreen` in the menu of a terminal or of its tab, fills the
   screen with that session; the same keys, the bar at the top edge, `F11` or another page leave it.
 - **Find in the terminal:** `Ctrl+F`, `Ctrl+Shift+F` or `Find...` in the menu searches the screen and the scrollback
@@ -122,8 +125,8 @@ included (as `enc:v1:` values).
 
 `F1` (with any modifier) or `Ctrl+/`, the palette entry `Show Keyboard Shortcuts`, or the button in Settings opens
 a table of the shortcuts (Command, Keybinding, When, Source) with a search over all four columns. Dart's table is
-fixed text of 105 rows, and most of them name keys this app does not have (the Command Pane, editor and
-browser bindings of another program); this one shows the 75 rows whose key does what the row says here, with Dart's
+fixed text of 105 rows, and most of them name keys this app does not have (editor and browser
+bindings of another program); this one shows the 77 rows whose key does what the row says here, with Dart's
 words. The dialog can
 be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
 

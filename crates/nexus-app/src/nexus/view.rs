@@ -15,7 +15,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
 };
-use nexus_core::broadcast::{History, Selection};
+use nexus_core::broadcast::{BroadcastTarget, History, Selection};
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
@@ -506,6 +506,11 @@ impl NexusView {
     pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
         let on = !self.tabs.is_split();
         self.tabs.set_split(on);
+        // Without panes "left" and "right" mean nothing (Dart goes back to all).
+        // A choice of one's own stays: it must not grow by itself.
+        if !on && matches!(self.selection.target(), BroadcastTarget::Left | BroadcastTarget::Right) {
+            self.selection.select_all();
+        }
         cx.notify();
     }
 
