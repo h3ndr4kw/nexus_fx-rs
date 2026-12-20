@@ -59,6 +59,8 @@ pub enum GlobalAction {
     ShowShortcuts,
     /// Nexus page: Ctrl+Shift+B shows or hides the runbook sidebar.
     ToggleRunbook,
+    /// Nexus page: Ctrl+Shift+Space shows or hides the Command Pane.
+    ToggleCommandPane,
     /// Nexus page: Alt+L opens the runbook sidebar and gives it the keyboard.
     FocusRunbook,
     /// Nexus page, sidebar open: Alt+Shift+Left or Alt+Shift+H widen it.
@@ -85,9 +87,8 @@ pub struct RouteContext {
 /// The action bound to `key` (a gpui key name such as "b", "space", "left",
 /// "f11") with `mods`, or `None` when the key is not a global shortcut.
 ///
-/// Dart counts Meta as Ctrl. Keys that belong to later stages (Ctrl+Shift+N,
-/// Ctrl+Shift+B, Ctrl+Shift+Space, Ctrl+Shift+Enter) are not
-/// routed; they fall through to the focused view as before.
+/// Dart counts Meta as Ctrl. Ctrl+Shift+N belongs to a later stage and is
+/// not routed; it falls through to the focused view as before.
 pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAction> {
     if ctx.modal_open {
         return None;
@@ -114,6 +115,7 @@ pub fn route_global(key: &str, mods: Mods, ctx: RouteContext) -> Option<GlobalAc
             "x" => return Some(GlobalAction::ShowPage(Page::Nexus)),
             "p" => return Some(GlobalAction::CommandPalette),
             "b" if ctx.page == Page::Nexus => return Some(GlobalAction::ToggleRunbook),
+            "space" if ctx.page == Page::Nexus => return Some(GlobalAction::ToggleCommandPane),
             _ => {}
         }
     }

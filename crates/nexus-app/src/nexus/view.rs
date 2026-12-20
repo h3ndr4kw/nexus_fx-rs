@@ -15,13 +15,15 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
 };
+use nexus_core::broadcast::{History, Selection};
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
-use crate::nexus::status_bar::{bar_state, render_status_bar};
+use crate::nexus::status_bar::{bar_state, broadcast_control, render_status_bar};
 use crate::nexus::tab_strip::{
     DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, list_pad_left, status_dot_color, tab_metrics, tab_width,
 };
@@ -74,6 +76,12 @@ pub struct NexusView {
     /// Pointer x and sidebar width when a drag of its handle started.
     runbook_drag: Option<(f32, f32)>,
     _runbook_events: Option<Subscription>,
+    /// The Command Pane, made when it is first shown.
+    pub(crate) command_pane: Option<CommandPane>,
+    /// The tabs a command goes to; kept while the pane is hidden.
+    pub(crate) selection: Selection,
+    pub(crate) history: History,
+    pub(crate) sending: Option<Sending>,
     /// The script being sent.
     pub(crate) runbook_run: Option<Run>,
     _events: Task<()>,
@@ -118,6 +126,10 @@ impl NexusView {
             runbook_width: RUNBOOK_DEFAULT_WIDTH,
             runbook_drag: None,
             _runbook_events: None,
+            command_pane: None,
+            selection: Selection::default(),
+            history: History::default(),
+            sending: None,
             runbook_run: None,
             _events: task,
         }
@@ -363,6 +375,7 @@ impl NexusView {
                 if let Some((pane, index)) = self.tabs.position(id) {
                     self.tabs.close(pane, index);
                     self.terminals.remove(&id);
+                    self.command_tabs_closed(cx);
                     cx.notify();
                 }
             }
@@ -427,6 +440,7 @@ impl NexusView {
         {
             self.terminals.remove(&tab.session);
             self.workspace.close_session(tab.session);
+            self.command_tabs_closed(cx);
             cx.notify();
         }
     }
@@ -451,6 +465,7 @@ impl NexusView {
                 self.terminals.remove(&tab.session);
                 self.workspace.close_session(tab.session);
             }
+            self.command_tabs_closed(cx);
             cx.notify();
         }
     }
@@ -461,6 +476,7 @@ impl NexusView {
             self.terminals.remove(&tab.session);
             self.workspace.close_session(tab.session);
         }
+        self.command_tabs_closed(cx);
         cx.notify();
     }
 
@@ -867,6 +883,25 @@ impl NexusView {
             )
     }
 
+    /// `_buildCommandPaneToggleButton`.
+    fn command_pane_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open = self.command_pane_visible();
+        div()
+            .id("nexus-command-pane-button")
+            .debug_selector(|| "nexus-command-pane-button".to_string())
+            .flex_shrink_0()
+            .h(px(STRIP_HEIGHT))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .when(style == TabStyle::Classic, |d| d.border_l_1().border_color(p.input_border.hsla()))
+            .when(open, |d| d.bg(p.primary.with_alpha(0.15).hsla()))
+            .tooltip(dart_tooltip(if open { "Hide command pane (Ctrl+Shift+Space)" } else { "Show command pane (Ctrl+Shift+Space)" }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_command_pane(window, cx)))
+            .child(svg().path(IconName::Terminal.path()).size(px(16.0)).text_color(if open { p.primary } else { p.dim_text(0.7) }.hsla()))
+    }
+
     fn close_all_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         close_all_button("nexus-close-all", style, STRIP_HEIGHT, "Close all tabs", p, move |window, cx| {
@@ -878,7 +913,11 @@ impl NexusView {
     fn tab_bar(&self, style: TabStyle, p: &AppPalette, body: Rgba8, cx: &mut Context<Self>) -> AnyElement {
         let total = self.tabs.left().len() + self.tabs.right().len();
         let tools = |this: &Self, cx: &mut Context<Self>| {
-            let mut v: Vec<AnyElement> = vec![this.split_button(style, p, cx).into_any_element()];
+            let mut v: Vec<AnyElement> = Vec::new();
+            if total > 1 {
+                v.push(this.command_pane_button(style, p, cx).into_any_element());
+            }
+            v.push(this.split_button(style, p, cx).into_any_element());
             if total > 1 {
                 v.push(this.close_all_button(style, p, cx).into_any_element());
             }
@@ -992,7 +1031,10 @@ impl Render for NexusView {
         if let Some((pane, session)) = self.fullscreen.as_ref().and_then(|f| Some((self.tabs.position(f.session)?.0, f.session))) {
             let label = self.workspace.session_target(session).map(|_| self.tab_title(session)).unwrap_or_default();
             let overlay = self.fullscreen_overlay(label, p, cx);
-            return root.relative().flex().child(self.pane_body(pane, p, cx)).child(overlay);
+            let command = self.command_pane_overlay(p, cx);
+            let room = if command.is_some() { PANE_ROOM } else { 0.0 };
+            let picker = self.node_picker(p, cx);
+            return root.relative().flex().pb(px(room)).child(self.pane_body(pane, p, cx)).children(command).children(picker).child(overlay);
         }
         let docked = self.runbook_docked(window, p, cx);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
@@ -1011,6 +1053,10 @@ impl Render for NexusView {
         } else {
             div().flex_1().min_h_0().flex().child(self.pane_body(Pane::Left, p, cx))
         };
+        let command = self.command_pane_overlay(p, cx);
+        let room = if command.is_some() { PANE_ROOM } else { 0.0 };
+        let picker = self.node_picker(p, cx);
+        let panes = div().relative().flex_1().min_h_0().flex().flex_col().child(panes.pb(px(room))).children(command).children(picker);
         let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx));
         root.flex().flex_row().child(main).children(docked)
     }
@@ -1072,12 +1118,18 @@ impl NexusView {
         )
         .absolute()
         .size_full();
+        let open = self.command_pane_visible();
+        let count = if open { self.command_targets().len() } else { 0 };
+        let this = cx.entity().downgrade();
+        let broadcast = broadcast_control(open, count, font_size, p, move |window, cx| {
+            let _ = this.update(cx, |v, cx| v.toggle_command_pane(window, cx));
+        });
         Some(
             div()
                 .flex_shrink_0()
                 .relative()
                 .child(sizer)
-                .child(render_status_bar(state, &target, log, font_size, width, p))
+                .child(render_status_bar(state, &target, log, font_size, width, broadcast, p))
                 .into_any_element(),
         )
     }

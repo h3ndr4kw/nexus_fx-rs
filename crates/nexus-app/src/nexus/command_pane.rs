@@ -1,0 +1,663 @@
+//! The Command Pane (`nexus_screen_command_pane.dart`): one box whose command
+//! goes to several sessions, the picker of those, and the history.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, svg,
+};
+use gpui_component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
+use nexus_core::broadcast::{BroadcastTarget, destructive_lines};
+use nexus_core::connection::ConnectionStatus;
+use nexus_core::runbook::run::{self, RunOptions};
+use nexus_core::workspace::SessionId;
+
+use crate::assets::IconName;
+use crate::nexus::tabs::{Pane, Tab};
+use crate::nexus::view::{NexusEvent, NexusView};
+use crate::shell::title_bar::dart_tooltip;
+use crate::shell::toast::ToastKind;
+use crate::theme::palette::AppPalette;
+use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
+use crate::widgets::menu::{MenuItem, show_popup_menu};
+
+const MONO: &str = "Courier New";
+/// The room the terminals leave for the pane under them.
+pub(crate) const PANE_ROOM: f32 = 68.0;
+const HISTORY_SHOWN: usize = 15;
+
+/// What the pane holds once it has been opened.
+pub struct CommandPane {
+    visible: bool,
+    input: Entity<TextareaState>,
+    search: Entity<InputState>,
+    picker_open: bool,
+    _changes: [Subscription; 2],
+}
+
+/// The command going out. Dropping it stops it.
+pub struct Sending {
+    task: tokio::task::JoinHandle<()>,
+    _follow: gpui::Task<()>,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn ids(tabs: &[Tab]) -> Vec<SessionId> {
+    tabs.iter().map(|t| t.session).collect()
+}
+
+/// The first line of a history entry and, for several, how many.
+fn history_label(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
+    let first = lines.first().copied().unwrap_or(command);
+    let first: String = first.chars().take(48).collect();
+    if lines.len() > 1 { format!("{first}  ({} lines)", lines.len()) } else { first }
+}
+
+impl NexusView {
+    pub fn command_pane_visible(&self) -> bool {
+        self.command_pane.as_ref().is_some_and(|p| p.visible)
+    }
+
+    pub fn toggle_command_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_pane_visible() {
+            self.hide_command_pane(cx);
+            self.focus_active(window, cx);
+        } else {
+            self.show_command_pane(window, cx);
+        }
+    }
+
+    pub(crate) fn show_command_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_pane.is_none() {
+            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).placeholder("Enter command to broadcast..."));
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search node by name or host..."));
+            let typed = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            let searched = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.command_pane = Some(CommandPane { visible: false, input, search, picker_open: false, _changes: [typed, searched] });
+        }
+        if let Some(pane) = &mut self.command_pane {
+            pane.visible = true;
+            let input = pane.input.clone();
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn hide_command_pane(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = &mut self.command_pane {
+            pane.visible = false;
+            pane.picker_open = false;
+            cx.notify();
+        }
+    }
+
+    /// After tabs went away: the choice drops them, and without any tab there
+    /// is nothing to send to.
+    pub(crate) fn command_tabs_closed(&mut self, cx: &mut Context<Self>) {
+        let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
+        self.selection.prune(&left, &right);
+        if left.is_empty() && right.is_empty() {
+            self.selection.select_all();
+            self.hide_command_pane(cx);
+        }
+    }
+
+    fn is_connected(&self, id: SessionId) -> bool {
+        matches!(self.workspace().status(id), Some(ConnectionStatus::Connected { .. }))
+    }
+
+    /// The connected sessions a command would go to now.
+    pub(crate) fn command_targets(&self) -> Vec<SessionId> {
+        let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
+        let mut targets = self.selection.targets(&left, &right, self.tabs().is_split());
+        targets.retain(|&id| self.is_connected(id));
+        targets
+    }
+
+    /// Every tab picked, connected or not: the marks of the picker.
+    fn command_picked(&self) -> Vec<SessionId> {
+        self.selection.selected(&ids(self.tabs().left()), &ids(self.tabs().right()))
+    }
+
+    fn command_text(&self, cx: &gpui::App) -> String {
+        self.command_pane.as_ref().map(|p| p.input.read(cx).value().to_string()).unwrap_or_default()
+    }
+
+    fn set_command_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = &self.command_pane else { return };
+        let end = text.len();
+        pane.input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.set_selected_range(end..end, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Enter and the Run button (`_sendBroadcastCommand`).
+    pub(crate) fn send_command_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let targets = self.command_targets();
+        if targets.is_empty() {
+            let place = match self.selection.target() {
+                BroadcastTarget::Left => "left pane",
+                BroadcastTarget::Right => "right pane",
+                BroadcastTarget::Custom => "selected targets",
+                BroadcastTarget::All => "active",
+            };
+            let text = format!("No connected SSH sessions in {place} to send command.");
+            cx.emit(NexusEvent::Toast(text.into(), ToastKind::Error, Duration::from_secs(2)));
+            return;
+        }
+        let text = self.command_text(cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        let dangerous = destructive_lines(&text);
+        if dangerous.is_empty() {
+            return self.dispatch_command(text, targets, window, cx);
+        }
+        let n = targets.len();
+        let spec = ConfirmSpec::new(
+            "Run potentially destructive command?",
+            format!(
+                "The following line(s) match destructive patterns and will be executed on {n} node{}:",
+                if n == 1 { "" } else { "s" }
+            ),
+        )
+        .detail(dangerous.join("\n"))
+        .confirm_label("Proceed & Execute")
+        .icon(IconName::WarningAmberRounded)
+        .danger();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            app_confirm(window, cx, spec, move |run, window, cx| {
+                if run {
+                    let (text, targets) = (text.clone(), targets.clone());
+                    let _ = this.update(cx, |v, cx| v.dispatch_command(text, targets, window, cx));
+                }
+            });
+        });
+    }
+
+    fn dispatch_command(&mut self, text: String, targets: Vec<SessionId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        self.history.record(&text);
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let targets = targets.into_iter().map(|id| self.run_target(id)).collect();
+        let task = self.workspace().runtime().spawn(run::broadcast(targets, lines, RunOptions::default()));
+        let abort = task.abort_handle();
+        let follow = cx.spawn_in(window, async move |this, cx| {
+            // The runtime's task is watched from here, without blocking the window.
+            while !abort.is_finished() {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.sending = None;
+                // What was typed meanwhile stays.
+                if view.command_text(cx) == text
+                    && let Some(pane) = &view.command_pane
+                {
+                    pane.input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                cx.notify();
+            });
+        });
+        self.sending = Some(Sending { task, _follow: follow });
+        cx.notify();
+    }
+
+    /// Up and Down walk the history from the first and the last line only.
+    fn command_history_key(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = &self.command_pane else { return false };
+        let (value, cursor) = {
+            let input = pane.input.read(cx);
+            (input.value().to_string(), input.cursor())
+        };
+        let at = cursor.min(value.len());
+        let edge = if up { !value[..at].contains('\n') } else { !value[at..].contains('\n') };
+        if !edge {
+            return false;
+        }
+        let found = if up { self.history.up(&value) } else { self.history.down() };
+        match found {
+            Some(text) => {
+                self.set_command_text(text, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn show_command_history(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let action = |label: String, enabled: bool, pick: Option<String>| {
+            let this = this.clone();
+            MenuItem::Action {
+                label: label.into(),
+                icon: None,
+                shortcut: None,
+                enabled,
+                danger: false,
+                on_click: Rc::new(move |window, cx| {
+                    if let Some(text) = pick.clone() {
+                        let _ = this.update(cx, |v, cx| v.set_command_text(text, window, cx));
+                    }
+                }),
+            }
+        };
+        let mut items: Vec<MenuItem> =
+            self.history.entries().iter().rev().take(HISTORY_SHOWN).map(|c| action(history_label(c), true, Some(c.clone()))).collect();
+        if items.is_empty() {
+            items.push(action("No history yet".into(), false, None));
+        }
+        show_popup_menu(window, cx, position, items);
+    }
+
+    fn set_picker(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = &mut self.command_pane else { return };
+        pane.picker_open = open;
+        let (input, search) = (pane.input.clone(), pane.search.clone());
+        if open {
+            search.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        } else {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn node_picker(&self, p: &AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pane = self.command_pane.as_ref().filter(|p| p.picker_open)?;
+        let query = pane.search.read(cx).value().to_lowercase();
+        let picked = self.command_picked();
+        let total = self.tabs().left().len() + self.tabs().right().len();
+        let rows: Vec<AnyElement> = [Pane::Left, Pane::Right]
+            .into_iter()
+            .flat_map(|side| self.tabs().tabs(side))
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                let session = tab.session;
+                let host = match self.workspace().session_target(session) {
+                    Some(t) if !t.is_local => t.host,
+                    _ => "Local Shell".to_string(),
+                };
+                let shown = tab.title.to_lowercase().contains(&query) || host.to_lowercase().contains(&query);
+                if !shown {
+                    return None;
+                }
+                let online = if self.is_connected(session) { "online" } else { "offline" };
+                let on = picked.contains(&session);
+                Some(
+                    div()
+                        .id(("command-node", i))
+                        .debug_selector(move || format!("command-node-{i}"))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(p.primary.with_alpha(0.1).hsla()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let (left, right) = (ids(this.tabs().left()), ids(this.tabs().right()));
+                            this.selection.toggle(session, &left, &right);
+                            this.set_picker(false, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().text_size(px(12.0)).child(SharedString::from(tab.title.clone())))
+                                .child(div().truncate().text_size(px(10.5)).text_color(p.dim_text(0.6).hsla()).child(format!("{host} \u{2022} {online}"))),
+                        )
+                        .when(on, |d| d.child(svg().path(IconName::CheckCircle.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla())))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        let head = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .px(px(8.0))
+                .py(px(3.0))
+                .cursor_pointer()
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .text_color(p.primary.hsla())
+                .hover(|s| s.bg(p.primary.with_alpha(0.1).hsla()))
+                .child(label)
+        };
+        Some(
+            div()
+                .id("command-node-picker")
+                .absolute()
+                .left(px(8.0))
+                .bottom(px(PANE_ROOM - 6.0))
+                .w(px(280.0))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .bg(p.surface.hsla())
+                .border_1()
+                .border_color(p.input_border.hsla())
+                .rounded(px(8.0))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.set_picker(false, window, cx)))
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.set_picker(false, window, cx);
+                    }
+                }))
+                .child(Input::new(&pane.search))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(head("command-all", format!("All nodes ({total})")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.selection.select_all();
+                            this.set_picker(false, window, cx);
+                        })))
+                        .child(head("command-none", "None".into()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.selection.clear();
+                            this.set_picker(false, window, cx);
+                        }))),
+                )
+                .child(div().id("command-node-list").max_h(px(260.0)).overflow_y_scroll().flex().flex_col().children(rows))
+                .into_any_element(),
+        )
+    }
+
+    /// The pane floating over the bottom of the terminals.
+    pub(crate) fn command_pane_overlay(&self, p: &AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pane = self.command_pane.as_ref().filter(|p| p.visible)?;
+        let picked = self.command_picked().len();
+        let targets = self.command_targets().len();
+        let sending = self.sending.is_some();
+        let can_run = !sending && targets > 0 && !self.command_text(cx).trim().is_empty();
+        let hint = if sending {
+            "Executing...".to_string()
+        } else if targets == 0 {
+            "No target node selected".to_string()
+        } else if !can_run {
+            "Enter command".to_string()
+        } else {
+            format!("Run on {targets} node{} (Enter)", if targets == 1 { "" } else { "s" })
+        };
+        let tool = |id: &'static str, icon: IconName, tip: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex_shrink_0()
+                .h(px(28.0))
+                .px(px(7.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(p.input_border.hsla())
+                .tooltip(dart_tooltip(tip))
+                .child(svg().path(icon.path()).size(px(14.0)).text_color(p.dim_text(0.8).hsla()))
+        };
+        let nodes = tool("command-nodes", IconName::DnsOutlined, format!("Select target nodes ({picked} active)"))
+            .when(picked > 0, |d| d.child(div().font_family(MONO).text_size(px(11.0)).text_color(p.primary.hsla()).child(picked.to_string())))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let open = this.command_pane.as_ref().is_some_and(|p| p.picker_open);
+                this.set_picker(!open, window, cx);
+            }));
+        let history = tool("command-history", IconName::Schedule, "Command History".into())
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| this.show_command_history(e.position(), window, cx)));
+        let run = div()
+            .id("command-run")
+            .debug_selector(|| "command-run".to_string())
+            .flex_shrink_0()
+            .size(px(32.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(if can_run || sending { p.primary } else { p.text.with_alpha(0.08) }.hsla())
+            .tooltip(dart_tooltip(hint))
+            .child(
+                svg()
+                    .path(if sending { IconName::Sync } else { IconName::PlayArrow }.path())
+                    .size(px(18.0))
+                    .text_color(if can_run || sending { p.background } else { p.dim_text(0.3) }.hsla()),
+            )
+            .when(can_run, |d| d.cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send_command_pane(window, cx))));
+        let bar = div()
+            .id("command-pane")
+            .debug_selector(|| "command-pane".to_string())
+            .occlude()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(18.0))
+            .border_1()
+            .border_color(if sending { p.primary } else { p.text.with_alpha(0.22) }.hsla())
+            .bg(p.surface.hsla())
+            .shadow_lg()
+            // A click here does not move the focused pane or reach a terminal.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Enter sends; with Shift (or Ctrl) it makes a line.
+            .capture_action(cx.listener(|this, e: &Enter, window, cx| {
+                if !e.shift && !e.secondary {
+                    cx.stop_propagation();
+                    this.send_command_pane(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.command_history_key(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.command_history_key(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(nodes)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(MONO)
+                    .text_size(px(12.5))
+                    .child(Textarea::new(&pane.input).appearance(false).bordered(false)),
+            )
+            .child(history)
+            .child(run);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .p(px(8.0))
+                .child(bar)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::shell::root::Root;
+    use crate::shell::root::test_support::{modal_count, press_and_release, root_window};
+
+    const LOCAL: &str = "sess_local_default";
+
+    /// A window with `n` local shells, all connected.
+    fn window_with(n: usize, cx: &mut TestAppContext) -> (Entity<Root>, Entity<NexusView>, &mut VisualTestContext) {
+        let (root, cx) = root_window(cx);
+        // Real sessions run on the workspace's own threads.
+        cx.executor().allow_parking();
+        let view = root.read_with(cx, |r, _| r.nexus().clone());
+        for _ in 0..n {
+            view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).expect("a local shell opens");
+            cx.run_until_parked();
+        }
+        wait(cx, "the shells", |cx| view.read_with(cx, |v, _| v.command_targets().len() == n));
+        (root, view, cx)
+    }
+
+    fn wait(cx: &mut VisualTestContext, what: &str, mut f: impl FnMut(&mut VisualTestContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if f(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            cx.executor().advance_clock(Duration::from_millis(50));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn open(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("ctrl-shift-space");
+        cx.run_until_parked();
+    }
+
+    fn type_in(view: &Entity<NexusView>, text: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.set_command_text(text.to_string(), window, cx));
+        cx.run_until_parked();
+    }
+
+    fn text(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |v, cx| v.command_text(cx))
+    }
+
+    fn sent(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |v, _| v.history.entries().to_vec())
+    }
+
+    fn close(root: &Entity<Root>, view: &Entity<NexusView>, cx: &mut VisualTestContext) {
+        view.update(cx, |v, cx| v.close_all(cx));
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.workspace().open_sessions().len()), 0);
+    }
+
+    #[gpui::test]
+    fn ctrl_shift_space_shows_and_hides_the_pane(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(1, cx);
+        open(cx);
+        assert!(cx.debug_bounds("command-pane").is_some());
+        cx.simulate_input("ab");
+        assert_eq!(text(&view, cx), "ab", "the box has the keyboard");
+        open(cx);
+        assert!(cx.debug_bounds("command-pane").is_none());
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn enter_sends_to_every_tab_and_clears_the_box(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(2, cx);
+        open(cx);
+        let workspace = view.read_with(cx, |v, _| v.workspace().clone());
+        let mut outputs: Vec<_> =
+            view.read_with(cx, |v, _| v.command_targets()).into_iter().map(|id| workspace.subscribe_output(id).unwrap()).collect();
+        type_in(&view, "echo bcast-ok", cx);
+        press_and_release(cx, "enter");
+        assert_eq!(sent(&view, cx), ["echo bcast-ok"]);
+        let mut seen = vec![String::new(); outputs.len()];
+        wait(cx, "the line in both shells", |_| {
+            for (seen, output) in seen.iter_mut().zip(&mut outputs) {
+                while let Ok(chunk) = output.try_recv() {
+                    seen.push_str(&chunk);
+                }
+            }
+            seen.iter().all(|s| s.contains("bcast-ok"))
+        });
+        wait(cx, "the box to clear", |cx| text(&view, cx).is_empty());
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn shift_enter_makes_a_line_and_up_and_down_walk_the_history(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(1, cx);
+        open(cx);
+        cx.simulate_input("one");
+        press_and_release(cx, "shift-enter");
+        cx.simulate_input("two");
+        assert_eq!(text(&view, cx), "one\ntwo");
+        assert!(sent(&view, cx).is_empty());
+        press_and_release(cx, "enter");
+        wait(cx, "the send to end", |cx| view.read_with(cx, |v, _| v.sending.is_none()));
+        type_in(&view, "dra", cx);
+        press_and_release(cx, "up");
+        assert_eq!(text(&view, cx), "one\ntwo");
+        press_and_release(cx, "down");
+        assert_eq!(text(&view, cx), "dra");
+        close(&root, &view, cx);
+    }
+
+    /// `echo halt` matches the pattern of `halt` and does no harm.
+    #[gpui::test]
+    fn a_destructive_line_is_asked_about_and_cancel_sends_nothing(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(1, cx);
+        open(cx);
+        type_in(&view, "echo halt", cx);
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1);
+        press_and_release(cx, "escape");
+        assert_eq!(modal_count(&root, cx), 0);
+        assert!(sent(&view, cx).is_empty());
+        assert_eq!(text(&view, cx), "echo halt");
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn with_no_node_picked_nothing_is_sent_and_closing_the_tabs_hides_the_pane(cx: &mut TestAppContext) {
+        let (root, view, cx) = window_with(2, cx);
+        open(cx);
+        view.update_in(cx, |v, window, cx| v.set_picker(true, window, cx));
+        cx.run_until_parked();
+        let none = cx.debug_bounds("command-none").expect("the picker").center();
+        cx.simulate_click(none, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.command_targets().is_empty()));
+        type_in(&view, "echo x", cx);
+        press_and_release(cx, "enter");
+        assert!(sent(&view, cx).is_empty());
+        close(&root, &view, cx);
+        assert!(!view.read_with(cx, |v, _| v.command_pane_visible()));
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::All);
+    }
+}

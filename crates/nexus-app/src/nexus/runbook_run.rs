@@ -92,6 +92,16 @@ impl NexusView {
             .collect()
     }
 
+    /// The session as something lines are sent to.
+    pub(crate) fn run_target(&self, id: SessionId) -> Arc<dyn RunTarget> {
+        Arc::new(Session {
+            workspace: self.workspace().clone(),
+            id,
+            label: self.workspace().session_label(id).unwrap_or_default(),
+            is_local: self.workspace().session_target(id).is_some_and(|s| s.is_local),
+        })
+    }
+
     fn runbook_toast(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         cx.emit(NexusEvent::Toast(text.into(), ToastKind::Error, Duration::from_secs(4)));
     }

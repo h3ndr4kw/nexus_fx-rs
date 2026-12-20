@@ -2,7 +2,7 @@
 //! commit b9040a3): the active session's state, its target and whether it
 //! is logged.
 
-use gpui::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg};
+use gpui::{AnyElement, App, Window, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg};
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::settings::STATUS_BAR_FONT_SIZE_DEFAULT;
 use nexus_core::workspace::SessionTarget;
@@ -88,6 +88,37 @@ pub fn visible_items(width: f32, font_size: f64, has_log: bool) -> BarItems {
     BarItems { state_label: width >= 300.0 * k, log_badge: has_log && width >= 380.0, encoding: width >= 470.0 * k }
 }
 
+/// `Broadcast: On (n)` / `Off`, which shows and hides the Command Pane.
+pub fn broadcast_control(
+    open: bool,
+    count: usize,
+    font_size: f64,
+    p: &AppPalette,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let suffix = if open && count > 0 { format!(" ({count})") } else { String::new() };
+    div()
+        .debug_selector(|| "nexus-status-broadcast".to_string())
+        .id("nexus-status-broadcast")
+        .flex_shrink_0()
+        .ml(px(12.0))
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .text_size(px(font_size as f32))
+        .when(open, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .text_color(if open { p.primary } else { p.dim_text(0.68) }.hsla())
+        .hover(|s| s.bg(p.text.with_alpha(0.08).hsla()))
+        .tooltip(dart_tooltip(if open {
+            "Hide broadcast command pane (Ctrl+Shift+Space)"
+        } else {
+            "Show broadcast command pane (Ctrl+Shift+Space)"
+        }))
+        .on_click(move |_, window, cx| on_toggle(window, cx))
+        .child(format!("Broadcast: {}{suffix}", if open { "On" } else { "Off" }))
+        .into_any_element()
+}
+
 /// The bar for one session. `width` is the bar's own width at the last
 /// paint (0 before the first one: everything shows).
 pub fn render_status_bar(
@@ -96,6 +127,7 @@ pub fn render_status_bar(
     log_path: Option<String>,
     font_size: f64,
     width: f32,
+    broadcast: AnyElement,
     p: &AppPalette,
 ) -> AnyElement {
     let k = scale(font_size);
@@ -174,6 +206,7 @@ pub fn render_status_bar(
         .border_t_1()
         .border_color(p.input_border.hsla())
         .child(left)
+        .child(broadcast)
         .when(items.encoding, |d| {
             d.child(
                 div()

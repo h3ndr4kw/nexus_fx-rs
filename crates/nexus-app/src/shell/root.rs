@@ -536,6 +536,7 @@ impl Root {
             GlobalAction::QuickConnect => self.open_command_palette(true, window, cx),
             GlobalAction::CommandPalette => self.open_command_palette(false, window, cx),
             GlobalAction::ShowPage(page) => self.select_page(page, cx),
+            GlobalAction::ToggleCommandPane => self.nexus_page.update(cx, |n, cx| n.toggle_command_pane(window, cx)),
             GlobalAction::ToggleSettings => self.toggle_settings(cx),
             GlobalAction::FocusSidebar => {
                 self.sidebar_visible = true;

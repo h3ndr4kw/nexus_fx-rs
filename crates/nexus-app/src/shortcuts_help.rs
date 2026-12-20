@@ -12,7 +12,7 @@ pub struct ShortcutEntry {
     pub source: &'static str,
 }
 
-pub const SHORTCUTS: [ShortcutEntry; 76] = [
+pub const SHORTCUTS: [ShortcutEntry; 77] = [
     ShortcutEntry { command: "Command Palette", keys: &["Ctrl", "Shift", "P"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Quick Search Nodes", keys: &["Ctrl", "Space"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Sidebar", keys: &["Ctrl", "B"], when: "global", source: "Smart-E HE" },
@@ -23,6 +23,7 @@ pub const SHORTCUTS: [ShortcutEntry; 76] = [
     ShortcutEntry { command: "Focus Left Sidebar", keys: &["Ctrl", "0"], when: "global", source: "Smart-E HE" },
     ShortcutEntry { command: "Sidebar: Select Previous Item", keys: &["↑", "or", "k"], when: "sidebarFocused", source: "Smart-E HE" },
     ShortcutEntry { command: "Sidebar: Select Next Item", keys: &["↓", "or", "j"], when: "sidebarFocused", source: "Smart-E HE" },
+    ShortcutEntry { command: "Toggle Command Pane", keys: &["Ctrl", "Shift", "Space"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Toggle Runbook Sidebar", keys: &["Ctrl", "Shift", "B"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Enlarge Right Sidebar", keys: &["Alt", "Shift", "LeftArrow", "or", "h"], when: "nexusTabActive", source: "Smart-E HE" },
     ShortcutEntry { command: "Nexus: Shrink Right Sidebar", keys: &["Alt", "Shift", "RightArrow", "or", "l"], when: "nexusTabActive", source: "Smart-E HE" },
@@ -125,7 +126,7 @@ mod tests {
 
     #[test]
     fn the_table_has_the_rows_of_dart_this_app_can_do_and_none_of_what_it_lacks() {
-        assert_eq!(SHORTCUTS.len(), 76);
+        assert_eq!(SHORTCUTS.len(), 77);
         for row in &SHORTCUTS {
             assert!(["Smart-E HE", "File Explorer", "Nexus Terminal", "Runbook Sidebar"].contains(&row.source), "{row:?}");
             assert!(!row.keys.is_empty() && !row.command.is_empty() && !row.when.is_empty(), "{row:?}");
@@ -135,7 +136,6 @@ mod tests {
             "Browser:",
             "Antigravity",
             "New NexusFX Window",
-            "Command Pane",
         ] {
             assert!(SHORTCUTS.iter().all(|row| !row.command.contains(absent)), "{absent}");
         }
@@ -144,14 +144,14 @@ mod tests {
             (SHORTCUTS[0].command, SHORTCUTS[0].keys, SHORTCUTS[0].when, SHORTCUTS[0].source),
             ("Command Palette", &["Ctrl", "Shift", "P"][..], "global", "Smart-E HE")
         );
-        assert_eq!(SHORTCUTS[75].command, "Terminal: Reset Zoom");
-        assert_eq!(SHORTCUTS[75].keys, ["Ctrl", "Shift", "0"]);
+        assert_eq!(SHORTCUTS[76].command, "Terminal: Reset Zoom");
+        assert_eq!(SHORTCUTS[76].keys, ["Ctrl", "Shift", "0"]);
     }
 
     #[test]
     fn an_empty_or_blank_query_shows_every_row() {
-        assert_eq!(filter("").len(), 76);
-        assert_eq!(filter("   ").len(), 76);
+        assert_eq!(filter("").len(), 77);
+        assert_eq!(filter("   ").len(), 77);
     }
 
     #[test]

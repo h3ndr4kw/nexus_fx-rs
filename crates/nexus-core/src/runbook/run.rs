@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::task::JoinSet;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -136,6 +137,21 @@ pub async fn run(targets: Vec<Arc<dyn RunTarget>>, lines: Vec<String>, options: 
     let _ = events.send(RunEvent::Done);
 }
 
+/// The Command Pane's send: each line goes to every target at once, and the
+/// next one waits until all are back at a prompt. A target that is not
+/// connected is skipped; the others go on.
+pub async fn broadcast(targets: Vec<Arc<dyn RunTarget>>, lines: Vec<String>, options: RunOptions) {
+    for line in lines_to_send(&lines) {
+        // Dropping the set, as when this is aborted, stops the waits.
+        let mut sends = JoinSet::new();
+        for target in &targets {
+            let (target, line) = (target.clone(), line.clone());
+            sends.spawn(async move { send_and_wait(target.as_ref(), &line, options).await });
+        }
+        while sends.join_next().await.is_some() {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -235,6 +251,26 @@ mod tests {
         task.abort();
         sleep(QUICK.prompt_timeout * 2).await;
         assert_eq!(*fake.sent.lock().unwrap(), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn broadcast_sends_a_line_to_all_at_once_and_waits_before_the_next() {
+        let (a, b) = (Arc::new(Fake::default()), Arc::new(Fake::default()));
+        let task = tokio::spawn(broadcast(vec![a.clone(), b.clone()], vec!["x".into(), " ".into(), "y".into()], QUICK));
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!((a.sent.lock().unwrap().clone(), b.sent.lock().unwrap().clone()), (vec!["x".to_string()], vec!["x".to_string()]));
+        task.await.unwrap();
+        assert_eq!(*a.sent.lock().unwrap(), ["x", "y"]);
+        assert_eq!(*b.sent.lock().unwrap(), ["x", "y"]);
+    }
+
+    #[tokio::test]
+    async fn broadcast_goes_on_without_a_target_that_dropped() {
+        let dropping = Arc::new(Fake { drop_after_send: true, ..Default::default() });
+        let steady = Arc::new(Fake { reply: Some("x\r\nuser@h:~$ "), ..Default::default() });
+        broadcast(vec![dropping.clone(), steady.clone()], vec!["a".into(), "b".into()], QUICK).await;
+        assert_eq!(*dropping.sent.lock().unwrap(), ["a"]);
+        assert_eq!(*steady.sent.lock().unwrap(), ["a", "b"]);
     }
 
     #[test]
