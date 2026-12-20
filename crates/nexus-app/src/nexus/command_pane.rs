@@ -15,6 +15,7 @@ use nexus_core::runbook::run::{self, RunOptions};
 use nexus_core::workspace::SessionId;
 
 use crate::assets::IconName;
+use crate::nexus::snippet_dialogs::SnippetPicker;
 use crate::nexus::tabs::{Pane, Tab};
 use crate::nexus::view::{NexusEvent, NexusView};
 use crate::shell::title_bar::dart_tooltip;
@@ -135,7 +136,7 @@ impl NexusView {
         self.selection.selected(&ids(self.tabs().left()), &ids(self.tabs().right()))
     }
 
-    fn command_text(&self, cx: &gpui::App) -> String {
+    pub(crate) fn command_text(&self, cx: &gpui::App) -> String {
         self.command_pane.as_ref().map(|p| p.input.read(cx).value().to_string()).unwrap_or_default()
     }
 
@@ -272,6 +273,21 @@ impl NexusView {
             items.push(action("No history yet".into(), false, None));
         }
         show_popup_menu(window, cx, position, items);
+    }
+
+    /// Ctrl+K and its button: the chosen snippet fills the box, unsent.
+    fn open_snippets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.workspace().paths().snippets_file();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            SnippetPicker::open(window, cx, path, move |script, window, cx| {
+                // After the dialog has handed the focus back.
+                let this = this.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = this.update(cx, |v, cx| v.set_command_text(script, window, cx));
+                });
+            });
+        });
     }
 
     fn set_picker(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -435,6 +451,8 @@ impl NexusView {
                 let open = this.command_pane.as_ref().is_some_and(|p| p.picker_open);
                 this.set_picker(!open, window, cx);
             }));
+        let snippets = tool("command-snippets", IconName::Terminal, "Snippets (Ctrl+K)".into())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_snippets(window, cx)));
         let history = tool("command-history", IconName::Schedule, "Command History".into())
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| this.show_command_history(e.position(), window, cx)));
         let run = div()
@@ -473,6 +491,13 @@ impl NexusView {
             .shadow_lg()
             // A click here does not move the focused pane or reach a terminal.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let m = e.keystroke.modifiers;
+                if e.keystroke.key == "k" && m.control && !m.shift && !m.alt {
+                    cx.stop_propagation();
+                    this.open_snippets(window, cx);
+                }
+            }))
             // Enter sends; with Shift (or Ctrl) it makes a line.
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
                 if !e.shift && !e.secondary {
@@ -499,6 +524,7 @@ impl NexusView {
                     .text_size(px(12.5))
                     .child(Textarea::new(&pane.input).appearance(false).bordered(false)),
             )
+            .child(snippets)
             .child(history)
             .child(run);
         Some(
