@@ -1,5 +1,4 @@
-//! `showRunbookTargetPicker`: where a notebook or one of its cells runs. There
-//! is no Broadcast: the app has no Command Pane.
+//! `showRunbookTargetPicker`: where a notebook or one of its cells runs.
 
 use std::rc::Rc;
 
@@ -7,7 +6,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
-use nexus_core::runbook::run::ACTIVE_TAB;
+use nexus_core::runbook::run::{ACTIVE_TAB, SYNCED_TARGET};
 
 use crate::assets::IconName;
 use crate::theme::Theme;
@@ -28,7 +27,7 @@ pub struct TargetOption {
 struct Row {
     value: Option<String>,
     title: String,
-    subtitle: &'static str,
+    subtitle: SharedString,
     icon: IconName,
     current: bool,
 }
@@ -45,6 +44,8 @@ pub struct TargetPicker {
 
 pub struct PickerSpec {
     pub title: &'static str,
+    /// The tabs the Command Pane sends to now.
+    pub synced: Vec<String>,
     /// The sessions, without "Active Tab".
     pub sessions: Vec<TargetOption>,
     pub current: String,
@@ -57,12 +58,19 @@ impl TargetPicker {
         let follows = spec.inherit.as_ref().is_some_and(|i| i.1);
         let mut rows = Vec::new();
         if let Some((notebook, _)) = &spec.inherit {
-            rows.push(Row { value: None, title: format!("Notebook target ({notebook})"), subtitle: "Follow the notebook", icon: IconName::MenuBookRounded, current: follows });
+            rows.push(Row { value: None, title: format!("Notebook target ({notebook})"), subtitle: "Follow the notebook".into(), icon: IconName::MenuBookRounded, current: follows });
         }
+        rows.push(Row {
+            value: Some(SYNCED_TARGET.to_string()),
+            title: "Broadcast".to_string(),
+            subtitle: if spec.synced.is_empty() { "Pick nodes in the Command Pane".into() } else { spec.synced.join(", ").into() },
+            icon: IconName::CampaignOutlined,
+            current: !follows && spec.current == SYNCED_TARGET,
+        });
         rows.push(Row {
             value: Some(ACTIVE_TAB.to_string()),
             title: ACTIVE_TAB.to_string(),
-            subtitle: "Whichever terminal tab has focus when you run",
+            subtitle: "Whichever terminal tab has focus when you run".into(),
             icon: IconName::Terminal,
             current: !follows && spec.current == ACTIVE_TAB,
         });
@@ -73,7 +81,7 @@ impl TargetPicker {
             current: !follows && spec.current == s.label,
             value: Some(s.label.clone()),
             title: s.label,
-            subtitle: if s.connected { "Connected" } else { "Not connected" },
+            subtitle: if s.connected { "Connected".into() } else { "Not connected".into() },
             icon: IconName::DnsOutlined,
         }));
         let cursor = rows.iter().position(|r| r.current).unwrap_or(0);
@@ -125,7 +133,7 @@ impl Render for TargetPicker {
                             .flex()
                             .flex_col()
                             .child(div().font_family(MONO).text_size(px(12.0)).truncate().child(SharedString::from(row.title.clone())))
-                            .child(div().text_size(px(11.0)).text_color(p.dim_text(0.6).hsla()).child(row.subtitle)),
+                            .child(div().text_size(px(11.0)).text_color(p.dim_text(0.6).hsla()).child(row.subtitle.clone())),
                     )
                     .when(row.current, |d| d.child(div().text_size(px(11.0)).text_color(p.primary.hsla()).child("current")))
                     .into_any_element()

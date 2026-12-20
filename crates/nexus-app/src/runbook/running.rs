@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use gpui::{Context, Window};
 use nexus_core::runbook::models::{PlaybookBlock, PlaybookBlockType, PlaybookDocument};
-use nexus_core::runbook::run::{lines_to_send, resolve_target};
+use nexus_core::runbook::run::{SYNCED_TARGET, lines_to_send, resolve_target};
 
 use crate::runbook::sidebar::{RunbookEvent, RunbookSidebar};
 
@@ -46,6 +46,17 @@ impl RunbookSidebar {
 
     pub(crate) fn cell_target(&self, doc: &PlaybookDocument, block: &PlaybookBlock) -> String {
         resolve_target(block.target_node_override.as_deref(), self.notebook_targets.get(&doc.file_path).map(String::as_str))
+    }
+
+    /// A target as a chip says it: `Broadcast (a, b)` for the Command Pane's.
+    pub(crate) fn shown_target(&self, target: String) -> String {
+        if target != SYNCED_TARGET {
+            return target;
+        }
+        if self.synced_names.is_empty() {
+            return "Broadcast".to_string();
+        }
+        format!("Broadcast ({})", self.synced_names.join(", "))
     }
 
     /// `_selectActiveOrFirstScriptCell`: the selected cell, else the next one

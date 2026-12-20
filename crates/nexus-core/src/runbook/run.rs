@@ -18,10 +18,14 @@ pub const ACTIVE_TAB: &str = "Active Tab";
 
 /// The cell's own target, else the notebook's, else the active tab. A stored
 /// "Synced with Command Pane" runs on the active tab: there is no Command Pane.
+/// The target that means "what the Command Pane sends to".
+pub const SYNCED_TARGET: &str = "Synced with Command Pane";
+
 pub fn resolve_target(cell: Option<&str>, notebook: Option<&str>) -> String {
     match cell.or(notebook) {
-        Some(t) if t != "Synced" && !t.starts_with("Synced with Command Pane") => t.to_string(),
-        _ => ACTIVE_TAB.to_string(),
+        Some(t) if t == "Synced" || t.starts_with(SYNCED_TARGET) => SYNCED_TARGET.to_string(),
+        Some(t) => t.to_string(),
+        None => ACTIVE_TAB.to_string(),
     }
 }
 
@@ -126,9 +130,7 @@ pub async fn run(targets: Vec<Arc<dyn RunTarget>>, lines: Vec<String>, options: 
             return;
         }
         let _ = events.send(RunEvent::Line { index: i + 1, total, command: line.clone() });
-        for target in &targets {
-            send_and_wait(target.as_ref(), &line, options).await;
-        }
+        send_to_all(&targets, &line, options).await;
         if let Some(label) = lost(&targets) {
             let _ = events.send(RunEvent::Disconnected(label));
             return;
@@ -142,14 +144,19 @@ pub async fn run(targets: Vec<Arc<dyn RunTarget>>, lines: Vec<String>, options: 
 /// connected is skipped; the others go on.
 pub async fn broadcast(targets: Vec<Arc<dyn RunTarget>>, lines: Vec<String>, options: RunOptions) {
     for line in lines_to_send(&lines) {
-        // Dropping the set, as when this is aborted, stops the waits.
-        let mut sends = JoinSet::new();
-        for target in &targets {
-            let (target, line) = (target.clone(), line.clone());
-            sends.spawn(async move { send_and_wait(target.as_ref(), &line, options).await });
-        }
-        while sends.join_next().await.is_some() {}
+        send_to_all(&targets, &line, options).await;
     }
+}
+
+/// `line` to every target at once; returns when all are back at a prompt.
+async fn send_to_all(targets: &[Arc<dyn RunTarget>], line: &str, options: RunOptions) {
+    // Dropping the set, as when a run is aborted, stops the waits.
+    let mut sends = JoinSet::new();
+    for target in targets {
+        let (target, line) = (target.clone(), line.to_string());
+        sends.spawn(async move { send_and_wait(target.as_ref(), &line, options).await });
+    }
+    while sends.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
@@ -278,7 +285,7 @@ mod tests {
         assert_eq!(resolve_target(Some("a"), Some("b")), "a");
         assert_eq!(resolve_target(None, Some("b")), "b");
         assert_eq!(resolve_target(None, None), ACTIVE_TAB);
-        assert_eq!(resolve_target(Some("Synced with Command Pane (x)"), Some("b")), ACTIVE_TAB);
-        assert_eq!(resolve_target(None, Some("Synced")), ACTIVE_TAB);
+        assert_eq!(resolve_target(Some("Synced with Command Pane (x)"), Some("b")), SYNCED_TARGET);
+        assert_eq!(resolve_target(None, Some("Synced")), SYNCED_TARGET);
     }
 }

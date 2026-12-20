@@ -149,7 +149,7 @@ impl RunbookSidebar {
                 .into_any_element();
         }
         let Some(doc) = &tab.doc else { return div().into_any_element() };
-        let target = doc.blocks.iter().any(|b| b.block_type == PlaybookBlockType::ScriptCell).then(|| self.notebook_target(doc));
+        let target = doc.blocks.iter().any(|b| b.block_type == PlaybookBlockType::ScriptCell).then(|| self.shown_target(self.notebook_target(doc)));
         let toolbar = self.document_toolbar(&tab.name, doc.is_modified, tab.saved, target, look, p, cx);
         let find_bar = self.find_bar(p, cx);
         let query = self.query(cx);
@@ -184,7 +184,7 @@ impl RunbookSidebar {
                         let code = script_cell(block, look, selected, preceded_by_text, &marks, editor, p);
                         let top = if preceded_by_text { 6.0 } else { 14.0 };
                         let overridden = block.target_node_override.is_some();
-                        self.script_controls(i, block, self.cell_target(doc, block), overridden, top, &doc.file_path, code, p, cx)
+                        self.script_controls(i, block, self.shown_target(self.cell_target(doc, block)), overridden, top, &doc.file_path, code, p, cx)
                     }
                 };
                 self.block_frame(i, &ids[i], body, p, cx)

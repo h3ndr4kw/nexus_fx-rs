@@ -131,6 +131,33 @@ impl NexusView {
         targets
     }
 
+    /// What a `Synced with Command Pane` cell runs on, pane shown or not:
+    /// the connected targets, else those still connecting (the run waits).
+    pub(crate) fn synced_sessions(&self) -> Vec<SessionId> {
+        let mut targets = self.command_targets();
+        if targets.is_empty() {
+            let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
+            targets = self.selection.targets(&left, &right, self.tabs().is_split());
+            targets.retain(|&id| matches!(self.workspace().status(id), Some(ConnectionStatus::Connecting)));
+        }
+        targets
+    }
+
+    /// Why a `Synced` run has nowhere to go.
+    pub(crate) fn no_synced_target_text(&self) -> String {
+        let target = match self.selection.target() {
+            BroadcastTarget::All => "all",
+            BroadcastTarget::Left => "left",
+            BroadcastTarget::Right => "right",
+            BroadcastTarget::Custom => "custom",
+        };
+        let tabs = self.tabs().left().len() + self.tabs().right().len();
+        format!(
+            "Broadcast has no target nodes (target: {target}, {} selected, {tabs} tabs). Pick nodes in the Command Pane.",
+            self.command_picked().len()
+        )
+    }
+
     /// Every tab picked, connected or not: the marks of the picker.
     fn command_picked(&self) -> Vec<SessionId> {
         self.selection.selected(&ids(self.tabs().left()), &ids(self.tabs().right()))

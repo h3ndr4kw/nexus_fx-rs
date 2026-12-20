@@ -1036,6 +1036,17 @@ impl Render for NexusView {
             let picker = self.node_picker(p, cx);
             return root.relative().flex().pb(px(room)).child(self.pane_body(pane, p, cx)).children(command).children(picker).child(overlay);
         }
+        if self.runbook_visible
+            && let Some(sidebar) = self.runbook.clone()
+        {
+            let names = self.synced_names();
+            if sidebar.read(cx).synced_names != names {
+                sidebar.update(cx, |s, cx| {
+                    s.synced_names = names;
+                    cx.notify();
+                });
+            }
+        }
         let docked = self.runbook_docked(window, p, cx);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
             return root.flex().flex_row().child(div().flex_1().min_w_0().h_full().child(empty_state(p))).children(docked);

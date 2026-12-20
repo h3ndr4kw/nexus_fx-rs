@@ -110,6 +110,8 @@ pub struct RunbookSidebar {
     pub(crate) last_enter: Option<std::time::Instant>,
     /// The target chosen for a notebook, by file (not written in it).
     pub(crate) notebook_targets: HashMap<String, String>,
+    /// The tabs the Command Pane sends to now, as the page last said.
+    pub(crate) synced_names: Vec<String>,
 }
 
 impl RunbookSidebar {
@@ -140,6 +142,7 @@ impl RunbookSidebar {
             sent_is_stale: false,
             last_enter: None,
             notebook_targets: HashMap::new(),
+            synced_names: Vec::new(),
         };
         this.zoom = this.stored_zoom();
         this.seen_zoom = this.zoom;

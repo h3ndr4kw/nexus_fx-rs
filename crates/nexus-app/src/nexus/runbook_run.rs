@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{Context, Entity, SharedString, Window};
 use nexus_core::connection::ConnectionStatus;
-use nexus_core::runbook::run::{self, ACTIVE_TAB, RunEvent, RunOptions, RunTarget};
+use nexus_core::runbook::run::{self, ACTIVE_TAB, RunEvent, RunOptions, RunTarget, SYNCED_TARGET};
 use nexus_core::workspace::{SessionId, Workspace};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -72,6 +72,14 @@ impl NexusView {
     /// that is not the one in front (Dart takes the left pane's first).
     fn resolve_sessions(&self, target: &str) -> Vec<Session> {
         let tabs = self.tabs();
+        if target == SYNCED_TARGET {
+            let ids = self.synced_sessions();
+            return ids
+                .into_iter()
+                .filter_map(|id| self.all_tabs().find(|t| t.session == id))
+                .map(|t| self.session_of(t))
+                .collect();
+        }
         let found: Vec<&Tab> = if target == ACTIVE_TAB {
             let pane = tabs.effective_pane();
             tabs.active(pane).and_then(|i| tabs.tabs(pane).get(i)).filter(|t| self.connected(t.session)).into_iter().collect()
@@ -81,15 +89,22 @@ impl NexusView {
                 .filter(|t| t.title == target || self.workspace().session_target(t.session).is_some_and(|s| s.host == target && !s.is_local))
                 .collect()
         };
-        found
-            .into_iter()
-            .map(|t| Session {
-                workspace: self.workspace().clone(),
-                id: t.session,
-                label: t.title.clone(),
-                is_local: self.workspace().session_target(t.session).is_some_and(|s| s.is_local),
-            })
-            .collect()
+        found.into_iter().map(|t| self.session_of(t)).collect()
+    }
+
+    fn session_of(&self, tab: &Tab) -> Session {
+        Session {
+            workspace: self.workspace().clone(),
+            id: tab.session,
+            label: tab.title.clone(),
+            is_local: self.workspace().session_target(tab.session).is_some_and(|s| s.is_local),
+        }
+    }
+
+    /// The titles of the tabs `Synced` would run on, for the sidebar's labels.
+    pub(crate) fn synced_names(&self) -> Vec<String> {
+        let ids = self.synced_sessions();
+        ids.into_iter().filter_map(|id| self.all_tabs().find(|t| t.session == id).map(|t| t.title.clone())).collect()
     }
 
     /// The session as something lines are sent to.
@@ -111,12 +126,15 @@ impl NexusView {
             return self.runbook_toast("A script is still being sent. Wait for it, or stop it first.", cx);
         }
         let sessions = self.resolve_sessions(&request.target);
+        if sessions.is_empty() && request.target == SYNCED_TARGET {
+            return self.runbook_toast(self.no_synced_target_text(), cx);
+        }
         if sessions.is_empty() {
             return self.runbook_toast(format!("No connected session for \"{}\". Open one and send again.", request.target), cx);
         }
         let display = match sessions.as_slice() {
             [one] => one.label.clone(),
-            many if request.target == ACTIVE_TAB => format!("{} hosts", many.len()),
+            many if request.target == ACTIVE_TAB || request.target == SYNCED_TARGET => format!("{} hosts", many.len()),
             many => format!("{} ({} hosts)", request.target, many.len()),
         };
         let (show, auto_close) = {
@@ -193,6 +211,7 @@ impl NexusView {
             }
         }
         let spec = PickerSpec {
+            synced: self.synced_names(),
             title: if request.cell.is_some() { "Run this cell on" } else { "Run notebook on" },
             sessions,
             current: request.current,

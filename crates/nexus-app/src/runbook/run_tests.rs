@@ -156,12 +156,56 @@ fn t_and_shift_t_pick_where_cells_run(cx: &mut TestAppContext) {
     assert_eq!(cell, notebook);
     keys(cx, "t");
     // The notebook's, Active Tab, the local tab.
-    keys(cx, "up up down enter");
+    keys(cx, "up up up down down enter");
     assert_eq!(target(&side, cx), (notebook.clone(), "Active Tab".to_string()));
     assert!(cx.debug_bounds("runbook_override_0").is_some());
     click("runbook_target_0", cx);
     keys(cx, "up up enter");
     assert_eq!(target(&side, cx).1, notebook, "back to the notebook's");
+}
+
+/// A second local shell, and the notebook set to the Command Pane's targets.
+fn broadcast_notebook(root: &Entity<Root>, cx: &mut VisualTestContext) -> SessionId {
+    let nexus = root.read_with(cx, |r, _| r.nexus().clone());
+    let second = nexus.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+    let ws = root.read_with(cx, |r, _| r.workspace().clone());
+    wait_until(cx, "the second shell", |_| matches!(ws.status(second), Some(ConnectionStatus::Connected { .. })));
+    keys(cx, "alt-l");
+    keys(cx, "shift-t");
+    assert!(top_modal::<TargetPicker>(root, cx).is_some(), "the picker is open");
+    // The Command Pane's row is above Active Tab.
+    keys(cx, "up enter");
+    second
+}
+
+#[gpui::test]
+fn a_broadcast_notebook_sends_to_every_tab_of_the_command_pane(cx: &mut TestAppContext) {
+    let (root, side, first, cx) = open(cx, 1, true);
+    let second = broadcast_notebook(&root, cx);
+    let ws = root.read_with(cx, |r, _| r.workspace().clone());
+    let mut outputs = [first.unwrap(), second].map(|id| (ws.subscribe_output(id).unwrap(), String::new()));
+    click("runbook_send_0", cx);
+    wait_until(cx, "the run", |cx| !running(&side, cx));
+    assert_eq!(sent_to(&side, cx).as_deref(), Some("2 hosts"));
+    wait_until(cx, "the echo in both", |_| {
+        for (output, said) in &mut outputs {
+            while let Ok(chunk) = output.try_recv() {
+                said.push_str(&chunk);
+            }
+        }
+        outputs.iter().all(|(_, said)| said.contains("runbook-0"))
+    });
+}
+
+#[gpui::test]
+fn a_broadcast_with_no_node_picked_sends_nothing(cx: &mut TestAppContext) {
+    let (root, side, _first, cx) = open(cx, 1, true);
+    broadcast_notebook(&root, cx);
+    let nexus = root.read_with(cx, |r, _| r.nexus().clone());
+    nexus.update(cx, |v, _| v.selection.clear());
+    click("runbook_send_0", cx);
+    assert!(!running(&side, cx));
+    assert_eq!(sent_to(&side, cx), None);
 }
 
 #[gpui::test]
