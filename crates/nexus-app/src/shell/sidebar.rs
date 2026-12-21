@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
@@ -78,6 +78,7 @@ pub fn render_sidebar(
     focused: Option<usize>,
     focus: &FocusHandle,
     p: &AppPalette,
+    groups: Option<AnyElement>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
     let compact = is_compact(width);
@@ -100,6 +101,11 @@ pub fn render_sidebar(
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
         .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, current, focused == Some(0), p, cx))
+        // The session groups under Terminal (2026-12-21 session groups
+        // design §5): they scroll inside the sidebar when long.
+        .when_some(groups, |d, groups| {
+            d.child(div().id("sidebar-groups").flex_shrink_1().min_h_0().overflow_y_scroll().child(groups))
+        })
         .child(nav_item(
             Page::FileExplorer,
             "File Explorer",

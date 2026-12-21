@@ -23,6 +23,7 @@ use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
+use crate::groups::model::TabRow;
 use crate::nexus::status_bar::{bar_state, broadcast_control, render_status_bar};
 use crate::nexus::tab_strip::{
     DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, list_pad_left, status_dot_color, tab_metrics, tab_width,
@@ -358,6 +359,12 @@ impl NexusView {
         &self.tabs
     }
 
+    /// Every open tab as the strip shows it: the left pane, then the right.
+    pub fn strip_tabs(&self) -> Vec<TabRow> {
+        let tabs = self.tabs.left().iter().chain(self.tabs.right());
+        tabs.map(|t| TabRow { session: t.session, profile_id: t.profile_id.clone(), title: t.title.clone() }).collect()
+    }
+
     fn on_workspace_event(&mut self, event: WorkspaceEvent, cx: &mut Context<Self>) {
         match event {
             WorkspaceEvent::StateChanged { id, .. } if self.tabs.position(id).is_some() => cx.notify(),
@@ -600,7 +607,9 @@ impl NexusView {
         }
     }
 
-    fn select(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes `session` the active tab of its pane, which gets the keyboard
+    /// (a tab press, the Terminal sidebar's group list).
+    pub fn activate(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((pane, index)) = self.tabs.position(session) {
             self.tabs.select(pane, index);
             self.focus_active(window, cx);
@@ -614,7 +623,7 @@ impl NexusView {
             self.duplicate(session, cx);
             self.focus_active(window, cx);
         } else {
-            self.select(session, window, cx);
+            self.activate(session, window, cx);
         }
     }
 

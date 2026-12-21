@@ -1,6 +1,7 @@
 //! The root view: title bar, sidebar, the body card with the pages, startup
 //! banners and toasts (`main_screen.dart` `build`).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -172,6 +173,9 @@ pub struct Root {
     _transfer_notifier: Entity<TransferNotifier>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
+    /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Lainnya`);
+    /// kept while the app runs, never saved.
+    group_collapsed: HashSet<String>,
 }
 
 impl Root {
@@ -225,6 +229,7 @@ impl Root {
             // `MainScreen.initialSidebarVisible` defaults to false.
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
+            group_collapsed: HashSet::new(),
             focus,
             sidebar_focus: cx.focus_handle(),
             sidebar_index: 0,
@@ -335,7 +340,6 @@ impl Root {
         &self.workspace
     }
 
-    #[cfg(test)]
     pub fn nexus(&self) -> &Entity<NexusView> {
         &self.nexus_page
     }
@@ -505,6 +509,24 @@ impl Root {
     /// The title bar's button and Ctrl+Shift+B.
     pub(crate) fn toggle_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn group_collapsed(&self, id: &str) -> bool {
+        self.group_collapsed.contains(id)
+    }
+
+    /// Folds or unfolds a sidebar group.
+    pub(crate) fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.group_collapsed.remove(id) {
+            self.group_collapsed.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.sidebar_width = width;
         cx.notify();
     }
 
@@ -1095,6 +1117,8 @@ impl Render for Root {
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
         if self.sidebar_visible && !full {
+            let groups = (page == Page::Nexus && !sidebar::is_compact(self.sidebar_width))
+                .then(|| crate::groups::sidebar::render_group_section(self, p, cx));
             row = row
                 .child(render_sidebar(
                     self.sidebar_width,
@@ -1102,6 +1126,7 @@ impl Render for Root {
                     self.sidebar_focus.is_focused(window).then_some(self.sidebar_index),
                     &self.sidebar_focus,
                     p,
+                    groups,
                     cx,
                 ))
                 .child(render_resize_handle(
