@@ -166,7 +166,13 @@ fn nav_item(
         // Activates on pointer-down, as Dart's `onTapDown`.
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| this.select_page(page, cx)),
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.select_page(page, cx);
+                // `Terminal` itself is the choice of every tab (groups design §5.1).
+                if page == Page::Nexus {
+                    this.nexus().clone().update(cx, |view, cx| view.set_filter(crate::groups::model::TabFilter::All, cx));
+                }
+            }),
         )
         .when(compact, |d| d.tooltip(dart_tooltip(label)).tooltip_show_delay(TOOLTIP_DELAY));
     if compact {

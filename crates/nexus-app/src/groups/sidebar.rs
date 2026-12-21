@@ -13,7 +13,7 @@ use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
-use crate::groups::model::{GroupRow, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops};
+use crate::groups::model::{GroupRow, TabFilter, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops};
 use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
 use crate::shell::root::Root;
@@ -124,29 +124,53 @@ fn group_block(
 ) -> AnyElement {
     let folded = root.group_collapsed(&group.id);
     let real = group.id != OTHERS_ID;
-    let (id, menu_id, name) = (group.id.clone(), group.id.clone(), group.name.clone());
+    let picked = *root.nexus().read(cx).filter() == filter_for(&group.id);
+    let (id, menu_id, name, fold_id) = (group.id.clone(), group.id.clone(), group.name.clone(), group.id.clone());
+    let fold_selector = format!("group-fold-{}", group.id);
+    let picked_fill = nav_item_look(true, false, false, p).fill;
     let header = row_base(format!("group-row-{}", group.id), 14.0, p)
+        .when_some(picked_fill.filter(|_| picked), |d, fill| d.bg(fill.hsla()))
+        .when(picked, |d| d.text_color(p.primary.hsla()))
+        // The chevron alone folds and unfolds.
         .child(
-            svg()
-                .path(if folded { IconName::ChevronRight.path() } else { IconName::ExpandMore.path() })
-                .size(px(14.0))
-                .flex_shrink_0()
-                .text_color(p.dim_text(0.8).hsla()),
+            div()
+                .id(gpui::ElementId::Name(fold_selector.clone().into()))
+                .debug_selector(move || fold_selector.clone())
+                .size(px(18.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .hover(|s| s.bg(p.text.with_alpha(0.08).hsla()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_group(&fold_id, cx);
+                    }),
+                )
+                .child(
+                    svg()
+                        .path(if folded { IconName::ChevronRight.path() } else { IconName::ExpandMore.path() })
+                        .size(px(14.0))
+                        .text_color(p.dim_text(0.8).hsla()),
+                ),
         )
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name.clone()))
         .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(group.tabs.len().to_string()))
-        // A press folds or unfolds; the second press of a double-click
-        // leaves it unfolded and opens the members not open yet.
+        // A press picks the group: the strip shows its tabs and it is the
+        // broadcast target (design §5.1). The second press of a double-click
+        // also unfolds it and opens the members not open yet.
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                pick(this, &id, cx);
                 if e.click_count >= 2 {
                     this.unfold_group(&id, cx);
                     if id != OTHERS_ID {
                         open_members(this, &id, window, cx);
                     }
-                } else {
-                    this.toggle_group(&id, cx);
                 }
             }),
         )
@@ -181,11 +205,14 @@ fn tab_row(
 ) -> impl IntoElement + use<> {
     let session = tab.session;
     let profile = tab.profile_id.clone();
+    let owner = group.to_string();
     let look = nav_item_look(active, false, false, p);
     row_base(format!("group-tab-{group}-{}", tab.session.0), 34.0, p)
         .when_some(look.fill.filter(|_| active), |d, fill| d.bg(fill.hsla()))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tab.title.clone()))
+        // Picks the group it is listed under, then shows the tab.
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+            pick(this, &owner, cx);
             this.nexus().clone().update(cx, |view, cx| view.activate(session, window, cx));
         }))
         .when_some(remove_from, |d, group| {
@@ -199,6 +226,18 @@ fn tab_row(
                 }),
             )
         })
+}
+
+/// The sidebar choice a group row stands for.
+fn filter_for(id: &str) -> TabFilter {
+    if id == OTHERS_ID { TabFilter::Others } else { TabFilter::Group(id.to_string()) }
+}
+
+/// Picks the group `id` (or `Lainnya`) in the sidebar.
+fn pick(root: &mut Root, id: &str, cx: &mut Context<Root>) {
+    let filter = filter_for(id);
+    root.nexus().clone().update(cx, |view, cx| view.set_filter(filter, cx));
+    cx.notify();
 }
 
 /// The second menu of `Add to group…` (tab menu, Session Manager): one
@@ -483,6 +522,7 @@ mod tests {
     use nexus_core::sessions::model::SessionProfile;
     use nexus_core::workspace::{SessionId, Workspace};
 
+    use crate::groups::model::TabFilter;
     use crate::nexus::view::NexusView;
     use crate::shell::root::Page;
     use crate::shell::root::test_support::{modal_count, root_window, root_window_with};
@@ -578,9 +618,9 @@ mod tests {
         let id = group(&ws, "app", &[&s1]);
         let tab = format!("group-tab-{id}-{}", t1.0);
         assert!(shown(tab.clone(), cx));
-        click(format!("group-row-{id}"), cx);
+        click(format!("group-fold-{id}"), cx);
         assert!(!shown(tab.clone(), cx));
-        click(format!("group-row-{id}"), cx);
+        click(format!("group-fold-{id}"), cx);
         assert!(shown(tab, cx));
         done(&view, cx);
     }
@@ -759,11 +799,48 @@ mod tests {
         let t1 = open(&view, &s1, cx);
         let id = group(&ws, "app", &[&s1, &s2]);
         assert!(shown(format!("group-row-{id}"), cx));
-        click(format!("group-row-{id}"), cx);
+        click(format!("group-fold-{id}"), cx);
         assert!(!shown(format!("group-tab-{id}-{}", t1.0), cx), "folded");
         double_click(format!("group-row-{id}"), cx);
         assert_eq!(tab_count(&view, cx), 2);
         assert!(shown(format!("group-tab-{id}-{}", t1.0), cx), "unfolded after the double-click");
+        done(&view, cx);
+    }
+
+    fn filter_of(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> TabFilter {
+        view.read_with(cx, |v, _| v.filter().clone())
+    }
+
+    #[gpui::test]
+    fn clicking_a_group_name_filters_and_the_chevron_only_folds(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
+        let (t1, t2) = (open(&view, &s1, cx), open(&view, &s2, cx));
+        let id = group(&ws, "app", &[&s1]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        click(format!("group-row-{id}"), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
+        assert!(view.read_with(cx, |v, _| v.tabs().is_hidden(t2)), "b1 leaves the strip");
+        assert!(shown(format!("group-tab-{id}-{}", t1.0), cx));
+        click(format!("group-fold-{id}"), cx);
+        assert!(!shown(format!("group-tab-{id}-{}", t1.0), cx), "folded");
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()), "folding does not pick");
+        click("Terminal".into(), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::All);
+        assert!(!view.read_with(cx, |v, _| v.tabs().is_hidden(t2)));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn clicking_a_tab_row_picks_its_group(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2, s3) = (session(&ws, "a1"), session(&ws, "a2"), session(&ws, "b1"));
+        let (_t1, t2, _t3) = (open(&view, &s1, cx), open(&view, &s2, cx), open(&view, &s3, cx));
+        let id = group(&ws, "app", &[&s1, &s2]);
+        assert!(shown(format!("group-tab-{id}-{}", t2.0), cx));
+        click(format!("group-tab-{id}-{}", t2.0), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs().active_tab().map(|t| t.session)), Some(t2));
         done(&view, cx);
     }
 
