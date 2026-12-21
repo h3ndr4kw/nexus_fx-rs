@@ -266,9 +266,8 @@ fn ticked_groups_give_their_open_tabs_once_in_strip_order() {
 fn store(legacy_text: Option<&str>) -> (TempDir, SessionManager) {
     let d = folder();
     let legacy = d.path().join("sessions.json");
-    match legacy_text {
-        Some(text) => fs::write(&legacy, text).unwrap(),
-        None => {}
+    if let Some(text) = legacy_text {
+        fs::write(&legacy, text).unwrap();
     }
     let m = SessionManager::open_storage(d.path().join("Sessions"), legacy);
     (d, m)
@@ -297,4 +296,16 @@ fn groups_do_not_change_while_sessions_cannot_be_read() {
         availability(&m),
         Err(GroupsError::Unavailable("Groups cannot be changed while the sessions cannot be read.".into()))
     );
+}
+
+#[test]
+fn no_ops_write_nothing() {
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    assert_eq!(g.apply(&[]), Ok(vec![]));
+    assert!(!d.path().join(GROUPS_FILE).exists(), "no file made for nothing");
+    let text = r#"{"format":"nxgroups","version":1,"groups":[]}"#;
+    write(d.path(), text);
+    g.apply(&[]).unwrap();
+    assert_eq!(fs::read_to_string(d.path().join(GROUPS_FILE)).unwrap(), text, "not rewritten");
 }

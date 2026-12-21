@@ -145,20 +145,41 @@ pub struct Groups {
     broken: Option<String>,
     /// OneDrive conflict copies beside the file.
     conflicts: Vec<String>,
+    /// Off while the sessions are still in the old single file: nothing is
+    /// read or written then.
+    off: bool,
 }
 
 impl Groups {
     /// Reads `folder/groups.nxgroups`. A missing or blank file is no groups.
     pub fn load(folder: &Path) -> Groups {
-        let mut g = Groups {
+        let mut g = Groups::load_nothing(folder);
+        g.reload();
+        g
+    }
+
+    /// No groups, and the file in `folder` left unread: groups are off
+    /// while the sessions are in the old single file (design §4.2).
+    pub fn off(folder: &Path) -> Groups {
+        let mut g = Groups::load_nothing(folder);
+        g.off = true;
+        g
+    }
+
+    fn load_nothing(folder: &Path) -> Groups {
+        Groups {
             folder: folder.to_path_buf(),
             groups: Vec::new(),
             extra: Map::new(),
             broken: None,
             conflicts: Vec::new(),
-        };
-        g.reload();
-        g
+            off: false,
+        }
+    }
+
+    /// False for `Groups::off`.
+    pub fn is_on(&self) -> bool {
+        !self.off
     }
 
     /// Reads the file again, picking up changes made outside the app.
@@ -166,6 +187,9 @@ impl Groups {
         self.groups.clear();
         self.extra.clear();
         self.broken = None;
+        if self.off {
+            return;
+        }
         self.conflicts = conflict_copies(&self.folder);
         match fs::read(self.folder.join(GROUPS_FILE)) {
             Ok(bytes) => match parse(&bytes) {
@@ -210,6 +234,11 @@ impl Groups {
     /// writes it. All or nothing: the first op that fails is returned and
     /// nothing is written. Returns the ids of the groups created.
     pub fn apply(&mut self, ops: &[GroupOp]) -> Result<Vec<String>, GroupsError> {
+        // An unchanged dialog writes nothing: every write is a chance of a
+        // OneDrive conflict copy.
+        if ops.is_empty() {
+            return Ok(Vec::new());
+        }
         let known: Vec<(String, String)> = self.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
         let gone = |id: &str| {
             let name = known.iter().find(|(k, _)| k == id).map_or(id, |(_, name)| name.as_str());

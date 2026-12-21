@@ -145,6 +145,12 @@ pub fn clamp_scrollback(lines: u32) -> u32 {
 
 const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The groups of `sessions`' folder; off (unread) while the sessions are in
+/// the old single file.
+fn groups_for(sessions: &SessionManager) -> Groups {
+    if sessions.uses_folder() { Groups::load(sessions.storage_folder()) } else { Groups::off(sessions.storage_folder()) }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -729,7 +735,7 @@ impl Workspace {
         };
         let settings = Arc::new(Mutex::new(SettingsStore::load(paths.settings_file())));
         let sessions = Arc::new(Mutex::new(open_sessions(&paths, lock(&settings).get(), &import)));
-        let groups = Arc::new(Mutex::new(Groups::load(lock(&sessions).storage_folder())));
+        let groups = Arc::new(Mutex::new(groups_for(&lock(&sessions))));
         let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
         let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
         let links = Arc::new(LinkCache::default());
@@ -781,10 +787,13 @@ impl Workspace {
     /// The session groups of the sessions folder in use; read again from the
     /// new folder when the sessions storage moved since the last call.
     pub fn groups(&self) -> Arc<Mutex<Groups>> {
-        let folder = lock(&self.inner.sessions).storage_folder().to_path_buf();
+        let (folder, on) = {
+            let sessions = lock(&self.inner.sessions);
+            (sessions.storage_folder().to_path_buf(), sessions.uses_folder())
+        };
         let mut groups = lock(&self.inner.groups);
-        if groups.folder() != folder {
-            *groups = Groups::load(&folder);
+        if groups.folder() != folder || groups.is_on() != on {
+            *groups = if on { Groups::load(&folder) } else { Groups::off(&folder) };
         }
         drop(groups);
         self.inner.groups.clone()

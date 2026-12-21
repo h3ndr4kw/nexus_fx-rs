@@ -1526,3 +1526,25 @@ async fn groups_are_off_while_sessions_are_in_the_old_file() {
     }
     assert!(!any_groups_file(env.dir.path()));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_synced_groups_file_is_not_read_while_sessions_are_in_the_old_file() {
+    let env = Env::new();
+    let mut old = SessionManager::load(env.paths.legacy_sessions_file());
+    old.create_session(SessionProfile::new("s1".into(), "web".into(), now())).unwrap();
+    drop(old);
+    // Another PC already keeps its sessions as files and synced its groups.
+    let folder = env.paths.default_sessions_dir();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("groups.nxgroups"),
+        r#"{"format":"nxgroups","version":1,"groups":[{"id":"g","name":"web","sessions":["s1"]}]}"#,
+    )
+    .unwrap();
+    let ws = env.start();
+    assert!(!ws.sessions().lock().unwrap().uses_folder());
+    let groups = ws.groups();
+    let groups = groups.lock().unwrap();
+    assert!(groups.groups().is_empty(), "groups are off in the old file's mode");
+    assert_eq!(groups.broken(), None);
+}
