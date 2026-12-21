@@ -125,6 +125,13 @@ pub fn notice(m: &SessionManager, groups: &Groups) -> Option<String> {
     None
 }
 
+/// Whether groups cannot be changed now: the sessions cannot be read, are
+/// still in the old single file, or `groups.nxgroups` is unreadable. A
+/// conflict copy only warns.
+pub fn changes_blocked(m: &SessionManager, groups: &Groups) -> bool {
+    availability(m).is_err() || groups.broken().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +252,16 @@ mod tests {
         fs::write(m.storage_folder().join("groups.nxgroups"), "{not json").unwrap();
         let groups = Groups::load(m.storage_folder());
         assert!(notice(&m, &groups).unwrap().starts_with("groups.nxgroups cannot be read: "));
+    }
+
+    #[test]
+    fn a_conflict_copy_warns_without_blocking_changes() {
+        let e = tempfile::tempdir().unwrap();
+        let m = store(e.path());
+        fs::create_dir_all(m.storage_folder()).unwrap();
+        fs::write(m.storage_folder().join("groups-PC.nxgroups"), "{}").unwrap();
+        assert!(!changes_blocked(&m, &Groups::load(m.storage_folder())));
+        fs::write(m.storage_folder().join("groups.nxgroups"), "{not json").unwrap();
+        assert!(changes_blocked(&m, &Groups::load(m.storage_folder())));
     }
 }

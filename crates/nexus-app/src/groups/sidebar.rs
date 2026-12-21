@@ -1,16 +1,25 @@
 //! The session groups under `Terminal` in the sidebar (design §5).
 
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, svg,
+    AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
+use nexus_core::groups::GroupOp;
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
-use crate::groups::model::{GroupRow, TabRow, notice, sidebar_model};
+use crate::groups::model::{GroupRow, TabRow, changes_blocked, members_to_open, notice, sidebar_model};
+use crate::sessions::dialog::open_many_prompt;
 use crate::shell::root::Root;
 use crate::shell::sidebar::nav_item_look;
+use crate::shell::toast::ToastKind;
 use crate::theme::palette::AppPalette;
+use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
+use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// The id `Lainnya` is folded under.
 pub const OTHERS_ID: &str = "__others";
@@ -23,10 +32,10 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
     let ws = root.workspace().clone();
     let groups = ws.groups();
     let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
-    let (line, off) = {
+    let (line, off, blocked) = {
         let sessions = ws.sessions();
         let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        (notice(&sessions, &groups), !groups.is_on())
+        (notice(&sessions, &groups), !groups.is_on(), changes_blocked(&sessions, &groups))
     };
     let nexus = root.nexus().read(cx);
     let strip = nexus.strip_tabs();
@@ -50,11 +59,11 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         return section.into_any_element();
     }
     for group in &model.groups {
-        section = section.child(group_block(root, group, &group.name, active, p, cx));
+        section = section.child(group_block(root, group, active, blocked, p, cx));
     }
     if !model.others.is_empty() {
         let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), tabs: model.others.clone() };
-        section = section.child(group_block(root, &others, OTHERS_LABEL, active, p, cx));
+        section = section.child(group_block(root, &others, active, blocked, p, cx));
     }
     section
         .child(
@@ -65,15 +74,27 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                     let ws = this.workspace().clone();
                     GroupDialog::open(&ws, GroupDialogMode::New { preset: Vec::new() }, window, cx);
-                })),
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| new_group_menu(this, e.position, blocked, window, cx)),
+                ),
         )
         .into_any_element()
 }
 
 /// A group's header row and, unless folded, its tab rows.
-fn group_block(root: &Root, group: &GroupRow, label: &str, active: Option<nexus_core::workspace::SessionId>, p: &AppPalette, cx: &mut Context<Root>) -> AnyElement {
+fn group_block(
+    root: &Root,
+    group: &GroupRow,
+    active: Option<nexus_core::workspace::SessionId>,
+    blocked: bool,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> AnyElement {
     let folded = root.group_collapsed(&group.id);
-    let id = group.id.clone();
+    let real = group.id != OTHERS_ID;
+    let (id, menu_id, name) = (group.id.clone(), group.id.clone(), group.name.clone());
     let header = row_base(format!("group-row-{}", group.id), 14.0, p)
         .child(
             svg()
@@ -82,20 +103,50 @@ fn group_block(root: &Root, group: &GroupRow, label: &str, active: Option<nexus_
                 .flex_shrink_0()
                 .text_color(p.dim_text(0.8).hsla()),
         )
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.to_string()))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name.clone()))
         .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(group.tabs.len().to_string()))
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.toggle_group(&id, cx)));
+        // A press folds or unfolds; the second press of a double-click
+        // unfolds again and opens the members not open yet.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.toggle_group(&id, cx);
+                if e.click_count >= 2 && id != OTHERS_ID {
+                    open_members(this, &id, window, cx);
+                }
+            }),
+        )
+        .when(real, |d| {
+            d.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    group_menu(this, &menu_id, &name, e.position, blocked, window, cx);
+                }),
+            )
+        });
     let mut block = div().flex().flex_col().child(header);
     if !folded {
         for tab in &group.tabs {
-            block = block.child(tab_row(&group.id, tab, active == Some(tab.session), p, cx));
+            let remove = real.then(|| group.id.clone());
+            block = block.child(tab_row(&group.id, tab, active == Some(tab.session), remove, blocked, p, cx));
         }
     }
     block.into_any_element()
 }
 
-fn tab_row(group: &str, tab: &TabRow, active: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+/// A tab under a group; `remove_from` is the group a right-click takes
+/// its session out of (`None` under `Lainnya`).
+fn tab_row(
+    group: &str,
+    tab: &TabRow,
+    active: bool,
+    remove_from: Option<String>,
+    blocked: bool,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> impl IntoElement + use<> {
     let session = tab.session;
+    let profile = tab.profile_id.clone();
     let look = nav_item_look(active, false, false, p);
     row_base(format!("group-tab-{group}-{}", tab.session.0), 34.0, p)
         .when_some(look.fill.filter(|_| active), |d, fill| d.bg(fill.hsla()))
@@ -103,6 +154,160 @@ fn tab_row(group: &str, tab: &TabRow, active: bool, p: &AppPalette, cx: &mut Con
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
             this.nexus().clone().update(cx, |view, cx| view.activate(session, window, cx));
         }))
+        .when_some(remove_from, |d, group| {
+            d.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, e: &MouseDownEvent, window, cx| {
+                    let ops = vec![GroupOp::RemoveMembers { id: group.clone(), sessions: vec![profile.clone()] }];
+                    let click = on_root(cx, move |r, _, cx| change(r, &ops, cx));
+                    let items = vec![action("Remove from group", IconName::Remove, !blocked, false, click)];
+                    show_menu(e.position, items, window, cx);
+                }),
+            )
+        })
+}
+
+type Click = Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn action(label: &str, icon: IconName, enabled: bool, danger: bool, on_click: Click) -> MenuItem {
+    MenuItem::Action { label: SharedString::from(label.to_string()), icon: Some(icon.file_path()), shortcut: None, enabled, danger, on_click }
+}
+
+/// A menu click that runs `f` on the root.
+fn on_root(cx: &mut Context<Root>, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> Click {
+    let root: WeakEntity<Root> = cx.entity().downgrade();
+    Rc::new(move |window, cx| {
+        let _ = root.update(cx, |r, cx| f(r, window, cx));
+    })
+}
+
+fn show_menu(position: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, cx: &mut Context<Root>) {
+    window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
+}
+
+/// Applies `ops`; a failure (a group deleted elsewhere, an unreadable file)
+/// is an error toast. The sidebar then draws the groups as they are now.
+fn change(root: &mut Root, ops: &[GroupOp], cx: &mut Context<Root>) {
+    if let Err(e) = root.workspace().apply_group_ops(ops) {
+        root.show_toast(e.to_string().into(), ToastKind::Error, Duration::from_secs(4), cx);
+    }
+    cx.notify();
+}
+
+/// The members of `group_id` not open yet, as tabs in the left pane; more
+/// than ten ask first.
+fn open_members(root: &mut Root, group_id: &str, window: &mut Window, cx: &mut Context<Root>) {
+    let ids = {
+        let ws = root.workspace().clone();
+        let groups = ws.groups();
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(group) = groups.get(group_id) else { return };
+        let strip = root.nexus().read(cx).strip_tabs();
+        let sessions = ws.sessions();
+        let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        members_to_open(group, &sessions, &strip)
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let Some((title, message)) = open_many_prompt(ids.len()) else {
+        return open_all(root, &ids, cx);
+    };
+    let this = cx.entity().downgrade();
+    let spec = ConfirmSpec::new(title, message).confirm_label("Open").icon(IconName::PlayArrow);
+    window.defer(cx, move |window, cx| {
+        app_confirm(window, cx, spec, move |open, _, cx| {
+            if open {
+                let _ = this.update(cx, |r, cx| open_all(r, &ids, cx));
+            }
+        });
+    });
+}
+
+fn open_all(root: &mut Root, ids: &[String], cx: &mut Context<Root>) {
+    let nexus = root.nexus().clone();
+    nexus.update(cx, |view, cx| {
+        for id in ids {
+            view.open_profile(id, cx);
+        }
+    });
+    cx.notify();
+}
+
+/// Whether `id` has members that are not open yet.
+fn can_open(root: &Root, id: &str, cx: &App) -> bool {
+    let ws = root.workspace().clone();
+    let groups = ws.groups();
+    let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+    let strip = root.nexus().read(cx).strip_tabs();
+    let sessions = ws.sessions();
+    let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    groups.get(id).is_some_and(|g| !members_to_open(g, &sessions, &strip).is_empty())
+}
+
+/// Opens the group dialog once the menu has closed.
+fn dialog(mode: GroupDialogMode) -> impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static {
+    move |r, window, cx| {
+        let ws = r.workspace().clone();
+        let mode = mode.clone();
+        window.defer(cx, move |window, cx| GroupDialog::open(&ws, mode, window, cx));
+    }
+}
+
+/// Right-click on a group: `Open all`, `Rename…`, `Edit sessions…`, `Delete…`.
+fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
+    let openable = can_open(root, id, cx);
+    let (open_id, delete_id, delete_name) = (id.to_string(), id.to_string(), name.to_string());
+    let edit = |focus_name: bool| dialog(GroupDialogMode::Edit { id: id.to_string(), focus_name });
+    let items = vec![
+        action("Open all", IconName::PlayArrow, openable, false, on_root(cx, move |r, window, cx| open_members(r, &open_id, window, cx))),
+        action("Rename…", IconName::EditOutlined, !blocked, false, on_root(cx, edit(true))),
+        action("Edit sessions…", IconName::Edit, !blocked, false, on_root(cx, edit(false))),
+        MenuItem::Divider,
+        action(
+            "Delete…",
+            IconName::DeleteOutline,
+            !blocked,
+            true,
+            on_root(cx, move |_, window, cx| ask_delete(&delete_id, &delete_name, window, cx)),
+        ),
+    ];
+    show_menu(at, items, window, cx);
+}
+
+fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>) {
+    let spec = ConfirmSpec::new("Delete Group", format!("Delete group \"{name}\"? Its sessions are not deleted."))
+        .confirm_label("Delete")
+        .icon(IconName::DeleteOutline)
+        .danger();
+    let this = cx.entity().downgrade();
+    let ops = vec![GroupOp::Delete { id: id.to_string() }];
+    window.defer(cx, move |window, cx| {
+        app_confirm(window, cx, spec, move |delete, _, cx| {
+            if delete {
+                let _ = this.update(cx, |r, cx| change(r, &ops, cx));
+            }
+        });
+    });
+}
+
+/// Right-click on `+ New Group`: `New group…`, `Save open tabs as group…`.
+fn new_group_menu(root: &mut Root, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
+    let mut seen = HashSet::new();
+    let open: Vec<String> =
+        root.nexus().read(cx).strip_tabs().into_iter().map(|t| t.profile_id).filter(|id| seen.insert(id.clone())).collect();
+    let has_tabs = !open.is_empty();
+    let items = vec![
+        action("New group…", IconName::Add, !blocked, false, on_root(cx, dialog(GroupDialogMode::New { preset: Vec::new() }))),
+        action(
+            "Save open tabs as group…",
+            IconName::Save,
+            !blocked && has_tabs,
+            false,
+            on_root(cx, dialog(GroupDialogMode::New { preset: open })),
+        ),
+    ];
+    show_menu(at, items, window, cx);
 }
 
 /// A sidebar line `indent` px in; `selector` is its id and debug selector.
@@ -141,7 +346,7 @@ mod tests {
 
     use crate::nexus::view::NexusView;
     use crate::shell::root::Page;
-    use crate::shell::root::test_support::{root_window, root_window_with};
+    use crate::shell::root::test_support::{modal_count, root_window, root_window_with};
 
     use super::*;
 
@@ -252,6 +457,112 @@ mod tests {
             r.set_sidebar_width(50.0, cx);
         });
         assert!(!shown("group-new".into(), cx));
+    }
+
+    fn right_click(selector: String, cx: &mut VisualTestContext) {
+        shown(selector.clone(), cx);
+        let at = cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn double_click(selector: String, cx: &mut VisualTestContext) {
+        shown(selector.clone(), cx);
+        let at = cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 2 });
+        cx.run_until_parked();
+    }
+
+    fn tab_count(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |v, _| v.strip_tabs().len())
+    }
+
+    fn members(ws: &Workspace, id: &str) -> Vec<String> {
+        ws.groups().lock().unwrap().get(id).map(|g| g.sessions.clone()).unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn double_click_opens_unopened_members_in_the_left_pane(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2, s3) = (session(&ws, "a1"), session(&ws, "a2"), session(&ws, "a3"));
+        open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1, &s2, &s3]);
+        double_click(format!("group-row-{id}"), cx);
+        assert_eq!(tab_count(&view, cx), 3);
+        assert_eq!(view.read_with(cx, |v, _| v.tabs().left().len()), 3);
+        assert!(shown(format!("group-tab-{id}-{}", view.read_with(cx, |v, _| v.tabs().left()[2].session.0)), cx), "the group stays unfolded");
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn opening_more_than_ten_asks_first(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let ids: Vec<String> = (0..11).map(|i| session(&ws, &format!("n{i:02}"))).collect();
+        let id = group(&ws, "big", &ids.iter().collect::<Vec<_>>());
+        let modals = modal_count(&root, cx);
+        double_click(format!("group-row-{id}"), cx);
+        assert_eq!(modal_count(&root, cx), modals + 1);
+        assert_eq!(tab_count(&view, cx), 0);
+        let ok = cx.debug_bounds("confirm-ok").expect("the question").center();
+        cx.simulate_click(ok, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(tab_count(&view, cx), 11);
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn remove_from_group_keeps_the_tab(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let t1 = open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1, &s2]);
+        right_click(format!("group-tab-{id}-{}", t1.0), cx);
+        click("popup-menu-row-0".into(), cx);
+        assert_eq!(members(&ws, &id), [s2]);
+        assert_eq!(tab_count(&view, cx), 1);
+        assert!(shown(format!("group-tab-{OTHERS_ID}-{}", t1.0), cx));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn delete_asks_and_keeps_sessions(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let s1 = session(&ws, "a1");
+        let id = group(&ws, "app", &[&s1]);
+        let before = ws.sessions().lock().unwrap().sessions().len();
+        right_click(format!("group-row-{id}"), cx);
+        click("popup-menu-row-4".into(), cx);
+        click("confirm-ok".into(), cx);
+        assert!(ws.groups().lock().unwrap().get(&id).is_none());
+        assert_eq!(ws.sessions().lock().unwrap().sessions().len(), before);
+        assert!(!shown(format!("group-row-{id}"), cx));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_group_deleted_elsewhere_is_reported_and_dropped(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let s1 = session(&ws, "a1");
+        let t1 = open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
+        std::fs::write(&file, r#"{"format":"nxgroups","version":1,"groups":[]}"#).unwrap();
+        right_click(format!("group-tab-{id}-{}", t1.0), cx);
+        click("popup-menu-row-0".into(), cx);
+        let toast = root.read_with(cx, |r, _| r.toast_text()).map(|t| t.to_string()).unwrap_or_default();
+        assert!(toast.contains("was deleted elsewhere."), "{toast}");
+        assert!(!shown(format!("group-row-{id}"), cx));
+        done(&view, cx);
     }
 
     #[gpui::test]
