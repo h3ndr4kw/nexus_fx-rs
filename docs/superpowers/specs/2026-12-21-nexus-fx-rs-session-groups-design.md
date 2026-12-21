@@ -16,11 +16,14 @@ bawah `Terminal`, dan bisa dicentang (satu atau beberapa) sebagai target broadca
 Tujuan:
 - Membuat, mengubah, menghapus grup; satu sesi boleh di beberapa grup; grup lintas folder.
 - Sidebar halaman Terminal menampilkan grup dan tab terbuka anggotanya.
+- Memilih grup di sidebar menyaring tab strip ke tab anggotanya; memilih `Terminal` menampilkan
+  semua tab (§5.1). **Diputuskan pemilik (2026-12-21, mengganti keputusan "tab strip tetap semua
+  tab").**
+- Target broadcast mengikuti pilihan di sidebar (§7). **Diputuskan pemilik.**
 - Broadcast (dan Runbook dengan target Broadcast) ke gabungan beberapa grup yang dicentang.
 - Grup ikut tersinkron bersama sesi lewat folder sesi (OneDrive).
 
 Bukan tujuan (versi ini):
-- Menyaring tab strip menurut grup. **Diputuskan pemilik: tab strip tetap menampilkan semua tab.**
 - Layout tab per grup, warna grup di tab, grup bertingkat, urutan grup manual.
 - Membuka sesi anggota yang belum terbuka saat broadcast.
 
@@ -121,7 +124,7 @@ milik pemilik: OneDrive `Documents\NexusFX\Sessions`).
   aktif**. Halaman File Explorer tidak menampilkannya.
 
 ```
-Terminal
+Terminal                 +
   ▾ kng1-app        3
       kng1-app01
       kng1-app02
@@ -130,7 +133,6 @@ Terminal
   ▾ Lainnya         2
       LOCAL
       web-01
-  + New Group
 File Explorer
 ```
 
@@ -140,10 +142,32 @@ File Explorer
   tab strip (kiri lalu kanan). Tab yang masuk dua grup tampil di keduanya.
 - `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
-- Klik nama grup: buka/tutup daftarnya. **Klik ganda** grup: buka semua sesi anggota yang belum
+- `+` di ujung kanan baris `Terminal`: dialog `New Group`; klik kanan: `New group…` dan
+  `Save open tabs as group…`. `Create` membuka sesi terpilih yang belum punya tab (lebih dari
+  sepuluh ditanya dulu). *(Diminta pemilik saat mencoba tahap B.)*
+- Klik segitiga: buka/tutup daftarnya. Klik nama grup: memilih grup itu (§5.1). **Klik ganda** grup: buka semua sesi anggota yang belum
   terbuka sebagai tab di panel kiri; lebih dari sepuluh ditanya dulu (`open_many_prompt`, seperti
   Quick Connect). Grup tanpa tab terbuka juga bisa dibuka lewat menu `Open all`.
 - Daftar panjang menggulung di dalam sidebar.
+
+### 5.1 Grup terpilih dan tab strip
+
+- Yang terpilih satu dari: `Terminal` (awal), satu grup, atau `Lainnya`. Barisnya tersorot seperti
+  item sidebar terpilih. Pilihan diingat selama aplikasi berjalan (tidak disimpan).
+- Tab strip (panel kiri dan kanan saat split) hanya menampilkan tab yang lolos pilihan: `Terminal`
+  semua tab, grup tab anggotanya, `Lainnya` tab tanpa grup. Urutan, judul, dan tombolnya tidak
+  berubah; tab yang tersembunyi tetap tersambung dan tetap tampil di bawah grupnya di sidebar.
+- Memilih: klik baris `Terminal`, klik nama grup atau `Lainnya`, atau klik tab di bawah grup di
+  sidebar *(keputusan Claude: memilih grup tempat baris itu, lalu pindah ke tabnya)*.
+- Bila tab aktif sebuah panel tersembunyi, tab pertama yang tampil di panel itu menjadi aktif.
+- Grup terpilih tanpa tab terbuka: tab strip kosong dengan tulisan
+  `No open tabs in <grup>. Double-click the group to open its sessions.`
+- *(Keputusan Claude.)* Membuka tab yang tidak lolos pilihan (Session Manager, Quick Connect, menu)
+  mengembalikan pilihan ke `Terminal`, supaya tab baru tidak pernah tersembunyi. Membuka anggota
+  grup terpilih (klik ganda, `Open all`, `Create`) tidak mengubah pilihan.
+- Grup terpilih dihapus (di sini atau di PC lain) atau file grup tidak terbaca: pilihan kembali ke
+  `Terminal`.
+- Pintasan pindah tab (Ctrl+Tab, Ctrl+1..9) hanya melewati tab yang tampil.
 - Mode sidebar ringkas (`compact`): grup tidak ditampilkan.
 
 ## 6. Membuat dan mengubah grup
@@ -190,6 +214,13 @@ Satu dialog untuk `New Group` dan `Edit Group`:
 
 ## 7. Broadcast ke grup
 
+- **Target mengikuti pilihan sidebar (diputuskan pemilik):** memilih grup membuat target `Groups`
+  dengan grup itu; memilih `Terminal` membuat target `All`; *(keputusan Claude)* memilih `Lainnya`
+  membuat target pilihan sendiri berisi tab `Lainnya` saat itu. Mengubah target di pemilih node
+  sesudahnya tidak mengubah pilihan sidebar; memilih lagi di sidebar menimpa target. Dengan begitu
+  yang tampil di layar sama dengan yang dikirimi, kecuali pemakai sengaja mengubahnya.
+- `Broadcast all` = `All nodes` di pemilih node: semua tab, termasuk yang tersembunyi filter.
+
 - Pemilih node Command Pane mendapat bagian **Groups** di atas daftar node: satu baris bercentang
   per grup, dengan jumlah tab terbukanya. **Diputuskan pemilik: bisa mencentang beberapa grup.**
 - `broadcast::Selection` mendapat target `Groups` dengan himpunan **ID grup**. Targetnya = tab
@@ -224,7 +255,7 @@ Tiap tahap bisa dipakai dan di-merge sendiri.
 |---|---|
 | A | `groups.rs` + file `groups.nxgroups` + aturan (tanpa UI), tes di core |
 | B | Sidebar grup, dialog grup, menu tab, menu Session Manager |
-| C | Broadcast ke grup (pemilih node, `Selection`, label, pesan), Runbook ikut |
+| C | Grup terpilih + filter tab strip (§5.1); broadcast ke grup (pemilih node, `Selection`, label, pesan), target ikut pilihan sidebar, Runbook (Nexus Notebook) ikut |
 
 ## 9. Uji
 
@@ -237,7 +268,10 @@ Tiap tahap bisa dipakai dan di-merge sendiri.
   `groups.nxgroups`.
 - App (gpui): sidebar menampilkan grup/`Lainnya` dan klik pindah tab; klik ganda membuka anggota
   (dan bertanya di atas sepuluh); dialog: pencarian tidak melepas centang, nama kembar ditolak;
-  menu `Add to group`; pemilih node mencentang dua grup lalu mengirim ke gabungannya.
+  menu `Add to group`; pemilih node mencentang dua grup lalu mengirim ke gabungannya; memilih
+  grup menyaring tab strip kedua panel dan mengubah target broadcast, `Terminal` mengembalikan
+  semua tab dan `All`; tab aktif yang tersembunyi berpindah; membuka tab luar grup kembali ke
+  `Terminal`.
 - Semua tes memakai folder sementara (`AppPaths::with_roots`), **tidak pernah** folder data atau
   folder sesi asli.
 
