@@ -2,6 +2,7 @@
 
 mod assets;
 mod explorer;
+mod groups;
 mod host_key;
 mod nexus;
 mod palette;
