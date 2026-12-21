@@ -2,6 +2,7 @@
 //! sessions folder, so they travel with the sessions (OneDrive). Not in
 //! Dart; see docs/superpowers/specs/2026-12-21-nexus-fx-rs-session-groups-design.md.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,85 @@ pub struct Group {
     pub sessions: Vec<String>,
     /// Keys of the group this app does not know, kept on rewrite.
     extra: Map<String, Value>,
+}
+
+impl Group {
+    pub fn new(id: String, name: String, sessions: Vec<String>) -> Group {
+        Group { id, name, sessions, extra: Map::new() }
+    }
+}
+
+/// One change to the groups. Applied to the file as it is when saving, so
+/// changes made on another PC to other groups or members are kept.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupOp {
+    Create { name: String, sessions: Vec<String> },
+    Rename { id: String, name: String },
+    AddMembers { id: String, sessions: Vec<String> },
+    RemoveMembers { id: String, sessions: Vec<String> },
+    /// Sessions deleted in the Session Manager leave every group.
+    RemoveEverywhere { sessions: Vec<String> },
+    Delete { id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupsError {
+    NameEmpty,
+    NameTaken,
+    /// The group, by the name this app last knew, is no longer in the file.
+    Gone(String),
+    /// Groups cannot be changed now; the text says why.
+    Unavailable(String),
+    Io(String),
+}
+
+impl std::fmt::Display for GroupsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GroupsError::NameEmpty => f.write_str("Enter a name for the group."),
+            GroupsError::NameTaken => f.write_str("A group with this name already exists."),
+            GroupsError::Gone(name) => write!(f, "The group \"{name}\" was deleted elsewhere."),
+            GroupsError::Unavailable(why) => f.write_str(why),
+            GroupsError::Io(why) => write!(f, "{GROUPS_FILE} cannot be saved: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for GroupsError {}
+
+/// Why `name` cannot be the name of a group (other than `except_id`): blank,
+/// or already used without regard to case and outer spaces.
+pub fn name_problem(groups: &[&Group], name: &str, except_id: Option<&str>) -> Option<GroupsError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some(GroupsError::NameEmpty);
+    }
+    let lower = name.to_lowercase();
+    groups
+        .iter()
+        .any(|g| Some(g.id.as_str()) != except_id && g.name.trim().to_lowercase() == lower)
+        .then_some(GroupsError::NameTaken)
+}
+
+/// What the Edit dialog changed: a new name, the sessions ticked that were
+/// not members, and the members it showed unticked. Members it did not show
+/// (sessions this PC does not know) are left alone.
+pub fn edit_ops(before: &Group, name: &str, picked: &BTreeSet<String>, shown: &HashSet<String>) -> Vec<GroupOp> {
+    let mut ops = Vec::new();
+    let name = name.trim();
+    if name != before.name {
+        ops.push(GroupOp::Rename { id: before.id.clone(), name: name.to_string() });
+    }
+    let added: Vec<String> = picked.iter().filter(|s| !before.sessions.contains(s)).cloned().collect();
+    if !added.is_empty() {
+        ops.push(GroupOp::AddMembers { id: before.id.clone(), sessions: added });
+    }
+    let removed: Vec<String> =
+        before.sessions.iter().filter(|s| shown.contains(*s) && !picked.contains(*s)).cloned().collect();
+    if !removed.is_empty() {
+        ops.push(GroupOp::RemoveMembers { id: before.id.clone(), sessions: removed });
+    }
+    ops
 }
 
 /// The groups of one sessions folder.
@@ -95,6 +175,100 @@ impl Groups {
     /// the file itself), sorted.
     pub fn conflicts(&self) -> &[String] {
         &self.conflicts
+    }
+
+    /// Reads the file again, applies `ops` in order to what it holds and
+    /// writes it. All or nothing: the first op that fails is returned and
+    /// nothing is written. Returns the ids of the groups created.
+    pub fn apply(&mut self, ops: &[GroupOp]) -> Result<Vec<String>, GroupsError> {
+        let known: Vec<(String, String)> = self.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
+        let gone = |id: &str| {
+            let name = known.iter().find(|(k, _)| k == id).map_or(id, |(_, name)| name.as_str());
+            GroupsError::Gone(name.to_string())
+        };
+        self.reload();
+        if let Some(why) = &self.broken {
+            return Err(GroupsError::Unavailable(why.clone()));
+        }
+        let mut groups = self.groups.clone();
+        let mut created = Vec::new();
+        for op in ops {
+            match op {
+                GroupOp::Create { name, sessions } => {
+                    if let Some(problem) = name_problem(&groups.iter().collect::<Vec<_>>(), name, None) {
+                        return Err(problem);
+                    }
+                    let id = free_id(&groups);
+                    let mut members = Vec::new();
+                    add(&mut members, sessions);
+                    groups.push(Group::new(id.clone(), name.trim().to_string(), members));
+                    created.push(id);
+                }
+                GroupOp::Rename { id, name } => {
+                    if let Some(problem) = name_problem(&groups.iter().collect::<Vec<_>>(), name, Some(id)) {
+                        return Err(problem);
+                    }
+                    groups.iter_mut().find(|g| &g.id == id).ok_or_else(|| gone(id))?.name = name.trim().to_string();
+                }
+                GroupOp::AddMembers { id, sessions } => {
+                    add(&mut groups.iter_mut().find(|g| &g.id == id).ok_or_else(|| gone(id))?.sessions, sessions);
+                }
+                GroupOp::RemoveMembers { id, sessions } => {
+                    groups.iter_mut().find(|g| &g.id == id).ok_or_else(|| gone(id))?.sessions.retain(|s| !sessions.contains(s));
+                }
+                GroupOp::RemoveEverywhere { sessions } => {
+                    for g in &mut groups {
+                        g.sessions.retain(|s| !sessions.contains(s));
+                    }
+                }
+                GroupOp::Delete { id } => groups.retain(|g| &g.id != id),
+            }
+        }
+        let text = serde_json::to_string_pretty(&self.to_json(&groups)).expect("a JSON value always serializes");
+        crate::fsio::write_atomic(&self.folder.join(GROUPS_FILE), text.as_bytes())
+            .map_err(|e| GroupsError::Io(e.to_string()))?;
+        self.groups = groups;
+        Ok(created)
+    }
+
+    fn to_json(&self, groups: &[Group]) -> Value {
+        let mut root = Map::new();
+        root.insert("format".into(), FORMAT.into());
+        root.insert("version".into(), VERSION.into());
+        let list = groups
+            .iter()
+            .map(|g| {
+                let mut m = Map::new();
+                m.insert("id".into(), g.id.clone().into());
+                m.insert("name".into(), g.name.clone().into());
+                m.insert("sessions".into(), g.sessions.clone().into());
+                m.extend(g.extra.clone());
+                Value::Object(m)
+            })
+            .collect();
+        root.insert("groups".into(), Value::Array(list));
+        root.extend(self.extra.clone());
+        Value::Object(root)
+    }
+}
+
+fn add(members: &mut Vec<String>, sessions: &[String]) {
+    for s in sessions {
+        if !members.contains(s) {
+            members.push(s.clone());
+        }
+    }
+}
+
+/// `grp_<local micros>`, moved on until no group of `groups` has it.
+fn free_id(groups: &[Group]) -> String {
+    let mut micros = chrono::Local::now().timestamp_micros();
+    loop {
+        let id = format!("grp_{micros}");
+        if !groups.iter().any(|g| g.id == id) {
+            return id;
+        }
+        micros += 1;
     }
 }
 

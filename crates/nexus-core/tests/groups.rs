@@ -4,8 +4,23 @@
 use std::fs;
 use std::path::Path;
 
-use nexus_core::groups::{GROUPS_FILE, Groups};
+use std::collections::{BTreeSet, HashSet};
+
+use nexus_core::groups::{GROUPS_FILE, Group, GroupOp, Groups, GroupsError, edit_ops};
+use serde_json::Value;
 use tempfile::TempDir;
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn create(name: &str, sessions: &[&str]) -> GroupOp {
+    GroupOp::Create { name: name.into(), sessions: strings(sessions) }
+}
+
+fn on_disk(dir: &Path) -> Value {
+    serde_json::from_slice(&fs::read(dir.join(GROUPS_FILE)).unwrap()).unwrap()
+}
 
 fn folder() -> TempDir {
     tempfile::tempdir().unwrap()
@@ -105,4 +120,124 @@ fn reload_sees_changes_made_outside() {
     );
     g.reload();
     assert_eq!(names(&g), ["A-db", "b-app", "c-web"]);
+}
+
+// Changing groups (§4.3): operations applied to the latest file.
+
+#[test]
+fn create_writes_the_file() {
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    let ids = g.apply(&[create(" kng1-app ", &["s1", "s2"])]).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert!(ids[0].starts_with("grp_"), "{}", ids[0]);
+    let v = on_disk(d.path());
+    assert_eq!(v["format"], "nxgroups");
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["groups"][0]["name"], "kng1-app");
+    assert_eq!(v["groups"][0]["sessions"], serde_json::json!(["s1", "s2"]));
+    let text = fs::read_to_string(d.path().join(GROUPS_FILE)).unwrap();
+    assert!(text.contains("\n  \"format\""), "two-space indent: {text}");
+    assert_eq!(g.get(&ids[0]).unwrap().name, "kng1-app");
+}
+
+#[test]
+fn names_collide_without_case_or_spaces() {
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    let id = g.apply(&[create("kng1-app", &[])]).unwrap().remove(0);
+    let before = fs::read(d.path().join(GROUPS_FILE)).unwrap();
+    assert_eq!(g.apply(&[create("KNG1-APP ", &[])]), Err(GroupsError::NameTaken));
+    assert_eq!(g.apply(&[create("  ", &[])]), Err(GroupsError::NameEmpty));
+    assert_eq!(fs::read(d.path().join(GROUPS_FILE)).unwrap(), before, "nothing written");
+    assert!(g.apply(&[GroupOp::Rename { id: id.clone(), name: "KNG1-App".into() }]).is_ok());
+    assert_eq!(g.get(&id).unwrap().name, "KNG1-App");
+    assert_eq!(GroupsError::NameTaken.to_string(), "A group with this name already exists.");
+}
+
+#[test]
+fn changes_apply_to_the_latest_file() {
+    let d = folder();
+    let mut a = Groups::load(d.path());
+    let mut b = Groups::load(d.path());
+    let id = a.apply(&[create("g", &["s1"])]).unwrap().remove(0);
+    b.apply(&[GroupOp::AddMembers { id: id.clone(), sessions: strings(&["s2"]) }]).unwrap();
+    a.apply(&[GroupOp::AddMembers { id: id.clone(), sessions: strings(&["s3", "s1"]) }]).unwrap();
+    assert_eq!(on_disk(d.path())["groups"][0]["sessions"], serde_json::json!(["s1", "s2", "s3"]));
+}
+
+#[test]
+fn a_group_deleted_elsewhere_stays_deleted() {
+    let d = folder();
+    let mut a = Groups::load(d.path());
+    let id = a.apply(&[create("web", &[])]).unwrap().remove(0);
+    let mut b = Groups::load(d.path());
+    a.apply(&[GroupOp::Delete { id: id.clone() }]).unwrap();
+    let err = b.apply(&[GroupOp::Rename { id: id.clone(), name: "web2".into() }]);
+    assert_eq!(err, Err(GroupsError::Gone("web".into())));
+    assert_eq!(err.unwrap_err().to_string(), "The group \"web\" was deleted elsewhere.");
+    assert_eq!(on_disk(d.path())["groups"], serde_json::json!([]));
+    assert!(b.apply(&[GroupOp::Delete { id }]).is_ok(), "deleting a missing group is fine");
+}
+
+#[test]
+fn unknown_sessions_and_keys_survive() {
+    let d = folder();
+    write(
+        d.path(),
+        r#"{"format":"nxgroups","version":1,"note":1,
+            "groups":[{"id":"x","name":"x","sessions":["gone-1","s1"],"color":"red"}]}"#,
+    );
+    let mut g = Groups::load(d.path());
+    g.apply(&[GroupOp::AddMembers { id: "x".into(), sessions: strings(&["s2"]) }]).unwrap();
+    let v = on_disk(d.path());
+    assert_eq!(v["note"], 1);
+    assert_eq!(v["groups"][0]["color"], "red");
+    assert_eq!(v["groups"][0]["sessions"], serde_json::json!(["gone-1", "s1", "s2"]));
+}
+
+#[test]
+fn remove_everywhere_drops_sessions_from_all_groups() {
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    let ids = g.apply(&[create("a", &["s1", "s2"]), create("b", &["s3", "s1"])]).unwrap();
+    g.apply(&[GroupOp::RemoveEverywhere { sessions: strings(&["s1"]) }]).unwrap();
+    assert_eq!(g.get(&ids[0]).unwrap().sessions, ["s2"]);
+    assert_eq!(g.get(&ids[1]).unwrap().sessions, ["s3"]);
+}
+
+#[test]
+fn nothing_is_written_when_an_op_fails() {
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    let err = g.apply(&[create("a", &[]), GroupOp::Rename { id: "nope".into(), name: "b".into() }]);
+    assert_eq!(err, Err(GroupsError::Gone("nope".into())));
+    assert!(!d.path().join(GROUPS_FILE).exists());
+    assert!(g.groups().is_empty());
+}
+
+#[test]
+fn a_broken_file_is_never_overwritten() {
+    let d = folder();
+    write(d.path(), "{not json");
+    let mut g = Groups::load(d.path());
+    assert!(matches!(g.apply(&[create("a", &[])]), Err(GroupsError::Unavailable(_))));
+    assert_eq!(fs::read_to_string(d.path().join(GROUPS_FILE)).unwrap(), "{not json");
+}
+
+#[test]
+fn edit_ops_only_touch_what_the_dialog_showed() {
+    let before = Group::new("g".into(), "web".into(), strings(&["s1", "s2", "gone"]));
+    let shown: HashSet<String> = strings(&["s1", "s2", "s3"]).into_iter().collect();
+    let picked: BTreeSet<String> = strings(&["s2", "s3"]).into_iter().collect();
+    assert_eq!(
+        edit_ops(&before, "web", &picked, &shown),
+        [
+            GroupOp::AddMembers { id: "g".into(), sessions: strings(&["s3"]) },
+            GroupOp::RemoveMembers { id: "g".into(), sessions: strings(&["s1"]) },
+        ]
+    );
+    assert_eq!(edit_ops(&before, " web-2 ", &picked, &shown)[0], GroupOp::Rename { id: "g".into(), name: "web-2".into() });
+    let same: BTreeSet<String> = strings(&["s1", "s2"]).into_iter().collect();
+    assert_eq!(edit_ops(&before, "web", &same, &shown), []);
 }
