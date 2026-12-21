@@ -116,7 +116,8 @@ Not there yet, though the Dart app's screen has them:
   and Settings right of the full screen button; the left sidebar lists `Terminal` and `File Explorer` only.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
-  open tabs, then `Lainnya` for tabs in no group; the `+` in the `Terminal` row makes one (its sessions open), the
+  open tabs and, dimmed, the members not open yet (a click opens one; the count is open/total), then `Lainnya`
+  for tabs in no group; the `+` in the `Terminal` row makes one (its sessions open), the
   chevron folds a group, a double-click opens a group's sessions, and a right-click renames, edits or deletes it.
   Picking a group (or `Lainnya`) shows only its tabs in the strip and makes it the broadcast target; `Terminal` shows
   every tab and targets all. The Command Pane's node picker can tick several groups, and Nexus Notebook cells synced

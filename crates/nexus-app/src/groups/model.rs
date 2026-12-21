@@ -145,6 +145,20 @@ pub fn members_to_open(group: &Group, m: &SessionManager, strip: &[TabRow]) -> V
         .collect()
 }
 
+/// A group's members this PC knows that have no tab yet, with their names,
+/// in session-list order: the dimmed rows under the group (design §5).
+pub fn member_names(group: &Group, m: &SessionManager, strip: &[TabRow]) -> Vec<(String, String)> {
+    let closed = members_to_open(group, m, strip);
+    closed.into_iter().filter_map(|id| m.session(&id).map(|s| (id.clone(), s.name.clone()))).collect()
+}
+
+/// `(open, total)` for the group header: members with at least one tab, of
+/// the members this PC knows.
+pub fn member_counts(group: &Group, m: &SessionManager, strip: &[TabRow]) -> (usize, usize) {
+    let total = group.sessions.iter().filter(|id| m.session(id).is_some()).count();
+    (total - members_to_open(group, m, strip).len(), total)
+}
+
 pub fn notice(m: &SessionManager, groups: &Groups) -> Option<String> {
     if let Err(e) = availability(m) {
         return Some(e.to_string());
@@ -265,6 +279,18 @@ mod tests {
         let s1 = ssh(&mut m, "s1", "alpha", None);
         let group = g("a", &[&s1, "gone", &s2]);
         assert_eq!(members_to_open(&group, &m, &[t(1, &s1)]), [s2]);
+    }
+
+    #[test]
+    fn counts_are_open_members_over_known_members() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = store(d.path());
+        let (s1, s2) = (ssh(&mut m, "s1", "alpha", None), ssh(&mut m, "s2", "beta", None));
+        let s3 = ssh(&mut m, "s3", "gamma", None);
+        let group = g("a", &[&s1, "gone", &s2, &s3]);
+        assert_eq!(member_counts(&group, &m, &[]), (0, 3), "a group nobody opened is not empty");
+        assert_eq!(member_counts(&group, &m, &[t(1, &s1), t(2, &s1), t(3, &s3)]), (2, 3), "two tabs of one session count once");
+        assert_eq!(member_names(&group, &m, &[t(1, &s1)]), [(s2.clone(), "beta".to_string()), (s3, "gamma".to_string())]);
     }
 
     #[test]

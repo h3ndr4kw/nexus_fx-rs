@@ -1,6 +1,6 @@
 //! The session groups under `Terminal` in the sidebar (design §5).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,14 +13,15 @@ use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
-use crate::groups::model::{GroupRow, TabFilter, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops};
+use crate::groups::model::{GroupRow, TabFilter, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops, member_counts, member_names};
 use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
+use crate::nexus::tab_strip::status_dot_color;
 use crate::shell::root::Root;
 use crate::shell::sidebar::nav_item_look;
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
-use crate::theme::palette::AppPalette;
+use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
@@ -42,15 +43,21 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
     let ws = root.workspace().clone();
     let groups = ws.groups();
     let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
-    let (line, off, blocked) = {
-        let sessions = ws.sessions();
-        let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        (notice(&sessions, &groups), !groups.is_on(), changes_blocked(&sessions, &groups))
-    };
     let nexus = root.nexus().read(cx);
     let strip = nexus.strip_tabs();
     let active = nexus.tabs().front_tab().map(|t| t.session);
     let model = sidebar_model(&groups.groups(), &strip);
+    // Per group: the members with no tab yet and `(open, total)`.
+    let (line, off, blocked, members) = {
+        let sessions = ws.sessions();
+        let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let members: HashMap<String, Members> = groups
+            .groups()
+            .into_iter()
+            .map(|g| (g.id.clone(), (member_names(g, &sessions, &strip), member_counts(g, &sessions, &strip))))
+            .collect();
+        (notice(&sessions, &groups), !groups.is_on(), changes_blocked(&sessions, &groups), members)
+    };
     drop(groups);
 
     let mut section = div().flex().flex_col().pb(px(4.0));
@@ -69,11 +76,11 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         return GroupSection { add: None, body: section.into_any_element() };
     }
     for group in &model.groups {
-        section = section.child(group_block(root, group, active, blocked, p, cx));
+        section = section.child(group_block(root, group, members.get(&group.id), active, blocked, p, cx));
     }
     if !model.others.is_empty() {
         let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), tabs: model.others.clone() };
-        section = section.child(group_block(root, &others, active, blocked, p, cx));
+        section = section.child(group_block(root, &others, None, active, blocked, p, cx));
     }
     GroupSection { add: Some(add_button(blocked, p, cx)), body: section.into_any_element() }
 }
@@ -114,9 +121,14 @@ fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyEleme
 }
 
 /// A group's header row and, unless folded, its tab rows.
+/// The members of a group with no tab yet (id, name) and `(open, total)`.
+type Members = (Vec<(String, String)>, (usize, usize));
+
+#[allow(clippy::too_many_arguments)]
 fn group_block(
     root: &Root,
     group: &GroupRow,
+    members: Option<&Members>,
     active: Option<nexus_core::workspace::SessionId>,
     blocked: bool,
     p: &AppPalette,
@@ -158,7 +170,12 @@ fn group_block(
                 ),
         )
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name.clone()))
-        .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(group.tabs.len().to_string()))
+        .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(match members {
+            // Open members of the members this PC knows: never "empty" for a
+            // group nobody opened yet.
+            Some((_, (open, total))) => format!("{open}/{total}"),
+            None => group.tabs.len().to_string(),
+        }))
         // A press picks the group: the strip shows its tabs and it is the
         // broadcast target (design §5.1). The second press of a double-click
         // also unfolds it and opens the members not open yet.
@@ -186,17 +203,37 @@ fn group_block(
     if !folded {
         for tab in &group.tabs {
             let remove = real.then(|| group.id.clone());
-            block = block.child(tab_row(&group.id, tab, active == Some(tab.session), remove, blocked, p, cx));
+            let dot = status_dot_color(root.workspace().status(tab.session).as_ref(), p);
+            block = block.child(tab_row(&group.id, tab, dot, active == Some(tab.session), remove, blocked, p, cx));
+        }
+        for (profile, name) in members.map(|m| m.0.as_slice()).unwrap_or_default() {
+            block = block.child(member_row(&group.id, profile, name, p, cx));
         }
     }
     block.into_any_element()
 }
 
+/// A member with no tab yet, dimmed; a click picks the group and opens it.
+fn member_row(group: &str, profile: &str, name: &str, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let (owner, profile_id) = (group.to_string(), profile.to_string());
+    row_base(format!("group-member-{group}-{profile}"), 34.0, p)
+        .text_color(p.dim_text(0.5).hsla())
+        .child(div().size(px(6.0)).flex_none().rounded_full().border_1().border_color(p.dim_text(0.4).hsla()))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.to_string()))
+        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            pick(this, &owner, cx);
+            this.nexus().clone().update(cx, |view, cx| view.open_profile(&profile_id, cx));
+            cx.notify();
+        }))
+}
+
 /// A tab under a group; `remove_from` is the group a right-click takes
 /// its session out of (`None` under `Lainnya`).
+#[allow(clippy::too_many_arguments)]
 fn tab_row(
     group: &str,
     tab: &TabRow,
+    dot: Rgba8,
     active: bool,
     remove_from: Option<String>,
     blocked: bool,
@@ -209,6 +246,7 @@ fn tab_row(
     let look = nav_item_look(active, false, false, p);
     row_base(format!("group-tab-{group}-{}", tab.session.0), 34.0, p)
         .when_some(look.fill.filter(|_| active), |d, fill| d.bg(fill.hsla()))
+        .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot.hsla()))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tab.title.clone()))
         // Picks the group it is listed under, then shows the tab.
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
@@ -841,6 +879,23 @@ mod tests {
         click(format!("group-tab-{id}-{}", t2.0), cx);
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id));
         assert_eq!(view.read_with(cx, |v, _| v.tabs().active_tab().map(|t| t.session)), Some(t2));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_group_lists_members_not_open_and_a_click_opens_one(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let t1 = open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1, &s2]);
+        assert!(shown(format!("group-tab-{id}-{}", t1.0), cx));
+        assert!(shown(format!("group-member-{id}-{s2}"), cx), "a2 is listed though not open");
+        assert!(!shown(format!("group-member-{id}-{s1}"), cx), "a1 shows as its tab");
+        click(format!("group-member-{id}-{s2}"), cx);
+        assert_eq!(tab_count(&view, cx), 2);
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
+        assert_eq!(view.read_with(cx, |v, _| v.tabs().front_tab().map(|t| t.profile_id.clone())), Some(s2.clone()));
+        assert!(!shown(format!("group-member-{id}-{s2}"), cx), "now a tab row");
         done(&view, cx);
     }
 

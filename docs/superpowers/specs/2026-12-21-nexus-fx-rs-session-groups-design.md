@@ -136,10 +136,14 @@ Terminal                 +
 File Explorer
 ```
 
-- Tiap grup: segitiga buka/tutup, nama, jumlah tab terbuka anggotanya. Status buka/tutup diingat
+- Tiap grup: segitiga buka/tutup, nama, dan `terbuka/total`: anggota yang punya tab dari anggota
+  yang dikenal PC ini (dua tab satu sesi dihitung sekali). **Diminta pemilik (2026-12-21): grup yang
+  belum dibuka tidak boleh terlihat kosong.** Sebelumnya: jumlah tab terbuka anggotanya. Status buka/tutup diingat
   selama aplikasi berjalan (tidak disimpan).
 - Di bawah grup: tab terbuka dari sesi anggota, dengan judul tab seperti di tab strip, urut seperti
   tab strip (kiri lalu kanan). Tab yang masuk dua grup tampil di keduanya.
+- Lalu anggota yang belum punya tab, redup, urut daftar sesi. Klik: memilih grup itu dan membuka
+  sesinya sebagai tab. Tab terbuka diberi titik status sambungan.
 - `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
 - `+` di ujung kanan baris `Terminal`: dialog `New Group`; klik kanan: `New group…` dan
