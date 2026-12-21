@@ -1,6 +1,8 @@
 //! Pure tab and pane bookkeeping (no gpui), ported from
 //! `terminal_tab_controller.dart` and `nexus_screen_tabs.dart` (commit 313ba7f).
 
+use std::collections::HashSet;
+
 use nexus_core::workspace::SessionId;
 
 /// One of the two tab strips.
@@ -37,6 +39,8 @@ pub struct Tabs {
     active: [Option<usize>; 2],
     focused: Pane,
     split: bool,
+    /// Tabs the sidebar's choice hides from the strip (design §5.1).
+    hidden: HashSet<SessionId>,
 }
 
 /// 1 for `base` itself, N for `<base> #N`, None for any other label.
@@ -205,6 +209,38 @@ impl Tabs {
         self.focused = pane;
     }
 
+    /// Hides `hidden` from the strip. A pane whose active tab is hidden
+    /// shows its first shown tab instead.
+    pub fn set_hidden(&mut self, hidden: HashSet<SessionId>) {
+        self.hidden = hidden;
+        for pane in [Pane::Left, Pane::Right] {
+            let i = pane.ix();
+            let active_hidden = self.active[i].and_then(|a| self.tabs(pane).get(a)).is_some_and(|t| self.hidden.contains(&t.session));
+            if active_hidden && let Some(first) = self.shown_indices(pane).first() {
+                self.active[i] = Some(*first);
+            }
+        }
+    }
+
+    pub fn is_hidden(&self, session: SessionId) -> bool {
+        self.hidden.contains(&session)
+    }
+
+    /// The indices of the tabs of `pane` the strip shows.
+    pub fn shown_indices(&self, pane: Pane) -> Vec<usize> {
+        self.tabs(pane).iter().enumerate().filter(|(_, t)| !self.hidden.contains(&t.session)).map(|(i, _)| i).collect()
+    }
+
+    /// The active tab of `pane` when the strip shows it.
+    pub fn shown_tab(&self, pane: Pane) -> Option<&Tab> {
+        let tabs = self.tabs(pane);
+        if tabs.is_empty() {
+            return None;
+        }
+        let tab = &tabs[self.active[pane.ix()].unwrap_or(0).min(tabs.len() - 1)];
+        (!self.hidden.contains(&tab.session)).then_some(tab)
+    }
+
     pub fn next(&mut self) {
         self.step(1);
     }
@@ -213,22 +249,26 @@ impl Tabs {
         self.step(-1);
     }
 
+    /// Walks the shown tabs only.
     fn step(&mut self, delta: isize) {
         let pane = self.effective_pane();
-        let len = self.tabs(pane).len() as isize;
+        let shown = self.shown_indices(pane);
+        let len = shown.len() as isize;
         if len == 0 {
             return;
         }
-        let cur = self.active[pane.ix()].unwrap_or(0) as isize;
-        self.active[pane.ix()] = Some((cur + delta).rem_euclid(len) as usize);
+        let cur = self.active[pane.ix()].unwrap_or(0);
+        let at = shown.iter().position(|&i| i == cur).unwrap_or(0) as isize;
+        self.active[pane.ix()] = Some(shown[(at + delta).rem_euclid(len) as usize]);
     }
 
     /// Alt+1..9 (`_selectTabAtIndex(n - 1)`): the nth tab of the effective
     /// pane; nothing when there is no such tab. 9 is the ninth, not the last.
     pub fn select_number(&mut self, n: usize) {
         let pane = self.effective_pane();
-        if (1..=9).contains(&n) && n <= self.tabs(pane).len() {
-            self.active[pane.ix()] = Some(n - 1);
+        let shown = self.shown_indices(pane);
+        if (1..=9).contains(&n) && n <= shown.len() {
+            self.active[pane.ix()] = Some(shown[n - 1]);
         }
     }
 
@@ -337,6 +377,43 @@ mod tests {
             tabs.open(t(i as u64 + 1, n));
         }
         tabs
+    }
+
+    fn hide(n: &[u64]) -> std::collections::HashSet<SessionId> {
+        n.iter().map(|&i| SessionId(i)).collect()
+    }
+
+    #[test]
+    fn hiding_the_active_tab_moves_to_the_first_shown() {
+        let mut tabs = Tabs::default();
+        for (i, n) in ["a", "b", "c"].iter().enumerate() {
+            tabs.open(t(i as u64 + 1, n));
+        }
+        tabs.select(Pane::Left, 0);
+        tabs.set_hidden(hide(&[1]));
+        assert_eq!(tabs.active(Pane::Left), Some(1));
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(2)));
+        assert!(tabs.is_hidden(SessionId(1)));
+        tabs.set_hidden(hide(&[1, 2, 3]));
+        assert!(tabs.shown_tab(Pane::Left).is_none());
+    }
+
+    #[test]
+    fn next_and_numbers_skip_hidden_tabs() {
+        let mut tabs = four();
+        tabs.select(Pane::Left, 0);
+        tabs.set_hidden(hide(&[2, 3]));
+        tabs.next();
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(4)));
+        tabs.next();
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(1)));
+        tabs.prev();
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(4)));
+        tabs.select_number(1);
+        tabs.select_number(2);
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(4)));
+        tabs.select_number(3);
+        assert_eq!(tabs.shown_tab(Pane::Left).map(|t| t.session), Some(SessionId(4)), "no third shown tab");
     }
 
     #[test]
