@@ -180,7 +180,9 @@ Several sessions open at once from the Sessions dialog, also while typing in
 its search box (not in Dart): `Shift+↑/↓` picks a range, `Ctrl+↑/↓` moves
 without losing the picks, `Ctrl+Space` picks or drops the session under the
 cursor, `Enter` opens the picks and `Ctrl+Enter` every session found. More
-than ten ask first.
+than ten ask first. Quick connect (`Ctrl+Space`) and the `+` of a pane take
+the same keys, and `Ctrl+click` picks a row there; typing drops the picks.
+Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 
 | What | How |
 |---|---|

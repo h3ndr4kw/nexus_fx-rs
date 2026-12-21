@@ -619,7 +619,7 @@ impl NexusView {
     }
 
     /// "+" (`_showNewSessionPalette`): the sessions-only palette; the chosen
-    /// session opens in this pane.
+    /// sessions open in this pane.
     fn new_session_palette(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let entries = {
             let sessions = self.workspace.sessions();
@@ -628,9 +628,11 @@ impl NexusView {
         };
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            CommandPalette::open(window, cx, entries, move |entry, _, cx| {
-                if let PaletteEntry::Session { id, .. } = entry {
-                    let _ = this.update(cx, |view, cx| view.open_profile_in(&id, pane, cx));
+            CommandPalette::open(window, cx, entries, move |chosen, _, cx| {
+                for entry in chosen {
+                    if let PaletteEntry::Session { id, .. } = entry {
+                        let _ = this.update(cx, |view, cx| view.open_profile_in(&id, pane, cx));
+                    }
                 }
             });
         });

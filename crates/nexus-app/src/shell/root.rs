@@ -674,9 +674,14 @@ impl Root {
             palette_entries(&sessions, sessions_only)
         };
         window.defer(cx, move |window, cx| {
-            CommandPalette::open(window, cx, entries, |entry, window, cx| {
+            // Several picked sessions open one after the other, in list order.
+            CommandPalette::open(window, cx, entries, |chosen, window, cx| {
                 if let Some(Some(root)) = window.root::<Root>() {
-                    root.update(cx, |root, cx| root.run_palette_entry(entry, window, cx));
+                    root.update(cx, |root, cx| {
+                        for entry in chosen {
+                            root.run_palette_entry(entry, window, cx);
+                        }
+                    });
                 }
             });
         });
