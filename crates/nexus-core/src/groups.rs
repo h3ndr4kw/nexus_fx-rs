@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::sessions::manager::SessionManager;
+use crate::workspace::SessionId;
+
 /// The file, at the root of the sessions folder. Dart reads only `*.nxsh`.
 pub const GROUPS_FILE: &str = "groups.nxgroups";
 
@@ -103,6 +106,32 @@ pub fn edit_ops(before: &Group, name: &str, picked: &BTreeSet<String>, shown: &H
         ops.push(GroupOp::RemoveMembers { id: before.id.clone(), sessions: removed });
     }
     ops
+}
+
+/// The open tabs of the ticked groups, once each, in the order of `tabs`
+/// (`(tab, profile id)`, left strip then right). Ticks of groups that no
+/// longer exist match nothing.
+pub fn tabs_of(groups: &[&Group], ticked: &BTreeSet<String>, tabs: &[(SessionId, &str)]) -> Vec<SessionId> {
+    let members: HashSet<&str> = groups
+        .iter()
+        .filter(|g| ticked.contains(&g.id))
+        .flat_map(|g| g.sessions.iter().map(String::as_str))
+        .collect();
+    let mut seen = HashSet::new();
+    tabs.iter().filter(|(tab, profile)| members.contains(profile) && seen.insert(*tab)).map(|(tab, _)| *tab).collect()
+}
+
+/// Whether groups can be changed with the sessions as they are: not while
+/// the sessions cannot be read (a partial list would decide wrongly), and
+/// not while they are still in the old single file.
+pub fn availability(m: &SessionManager) -> Result<(), GroupsError> {
+    if m.load_error().is_some() {
+        return Err(GroupsError::Unavailable("Groups cannot be changed while the sessions cannot be read.".into()));
+    }
+    if !m.uses_folder() {
+        return Err(GroupsError::Unavailable("Groups are available once sessions are kept as files.".into()));
+    }
+    Ok(())
 }
 
 /// The groups of one sessions folder.

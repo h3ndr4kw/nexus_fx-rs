@@ -241,3 +241,60 @@ fn edit_ops_only_touch_what_the_dialog_showed() {
     let same: BTreeSet<String> = strings(&["s1", "s2"]).into_iter().collect();
     assert_eq!(edit_ops(&before, "web", &same, &shown), []);
 }
+
+// Ticked groups as open tabs (§7), and when groups can change (§4.2, §4.4).
+
+use nexus_core::groups::{availability, tabs_of};
+use nexus_core::sessions::manager::SessionManager;
+use nexus_core::sessions::model::SessionProfile;
+use nexus_core::workspace::SessionId;
+
+#[test]
+fn ticked_groups_give_their_open_tabs_once_in_strip_order() {
+    let a = Group::new("a".into(), "a".into(), strings(&["p1", "p2"]));
+    let b = Group::new("b".into(), "b".into(), strings(&["p2", "p3"]));
+    let groups = [&a, &b];
+    let tabs = [(SessionId(1), "p3"), (SessionId(2), "p2"), (SessionId(3), "p1"), (SessionId(4), "p2"), (SessionId(5), "p9")];
+    let ticked = |ids: &[&str]| -> BTreeSet<String> { strings(ids).into_iter().collect() };
+    let ids = |n: &[u64]| -> Vec<SessionId> { n.iter().map(|&i| SessionId(i)).collect() };
+    assert_eq!(tabs_of(&groups, &ticked(&["a", "b"]), &tabs), ids(&[1, 2, 3, 4]));
+    assert_eq!(tabs_of(&groups, &ticked(&["a"]), &tabs), ids(&[2, 3, 4]));
+    assert_eq!(tabs_of(&groups, &ticked(&["deleted"]), &tabs), ids(&[]));
+    assert_eq!(tabs_of(&groups, &ticked(&["a", "b"]), &[]), ids(&[]));
+}
+
+fn store(legacy_text: Option<&str>) -> (TempDir, SessionManager) {
+    let d = folder();
+    let legacy = d.path().join("sessions.json");
+    match legacy_text {
+        Some(text) => fs::write(&legacy, text).unwrap(),
+        None => {}
+    }
+    let m = SessionManager::open_storage(d.path().join("Sessions"), legacy);
+    (d, m)
+}
+
+#[test]
+fn groups_wait_for_the_move_to_files() {
+    let d = folder();
+    let legacy = d.path().join("sessions.json");
+    let mut old = SessionManager::load(legacy.clone());
+    old.create_session(SessionProfile::new("s1".into(), "web".into(), chrono::Local::now().naive_local())).unwrap();
+    let m = SessionManager::open_storage(d.path().join("Sessions"), legacy);
+    assert_eq!(
+        availability(&m),
+        Err(GroupsError::Unavailable("Groups are available once sessions are kept as files.".into()))
+    );
+    let (_d, m) = store(None);
+    assert_eq!(availability(&m), Ok(()));
+}
+
+#[test]
+fn groups_do_not_change_while_sessions_cannot_be_read() {
+    let (_d, m) = store(Some("{\"version\":1,\"sessions\":[{\"id\":\"s1\",\"na"));
+    assert!(m.load_error().is_some());
+    assert_eq!(
+        availability(&m),
+        Err(GroupsError::Unavailable("Groups cannot be changed while the sessions cannot be read.".into()))
+    );
+}
