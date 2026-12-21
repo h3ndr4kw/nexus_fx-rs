@@ -274,6 +274,33 @@ pub fn show_popup_menu(window: &mut Window, cx: &mut App, position: Point<Pixels
     open_clear_modal(window, cx, host, focus);
 }
 
+/// The labels of the menu on top, dividers as `---` (tests).
+#[cfg(test)]
+pub(crate) fn top_menu_labels(root: &gpui::Entity<crate::shell::root::Root>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    let Some(host) = crate::shell::root::test_support::top_modal::<MenuHost>(root, cx) else { return Vec::new() };
+    host.read_with(cx, |h, _| {
+        h.items
+            .iter()
+            .map(|i| match i {
+                MenuItem::Action { label, .. } => label.to_string(),
+                MenuItem::Divider => "---".to_string(),
+            })
+            .collect()
+    })
+}
+
+/// The icon of the menu entry `label` on top (tests).
+#[cfg(test)]
+pub(crate) fn top_menu_icon(root: &gpui::Entity<crate::shell::root::Root>, label: &str, cx: &mut gpui::VisualTestContext) -> Option<&'static str> {
+    let host = crate::shell::root::test_support::top_modal::<MenuHost>(root, cx)?;
+    host.read_with(cx, |h, _| {
+        h.items.iter().find_map(|i| match i {
+            MenuItem::Action { label: l, icon, .. } if l.as_ref() == label => *icon,
+            _ => None,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

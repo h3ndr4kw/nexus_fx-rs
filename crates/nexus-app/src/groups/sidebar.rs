@@ -9,10 +9,12 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
 use nexus_core::groups::GroupOp;
+use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
-use crate::groups::model::{GroupRow, TabRow, changes_blocked, members_to_open, notice, sidebar_model};
+use crate::groups::model::{GroupRow, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops};
+use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
 use crate::shell::root::Root;
 use crate::shell::sidebar::nav_item_look;
@@ -165,6 +167,72 @@ fn tab_row(
                 }),
             )
         })
+}
+
+/// The second menu of `Add to group…` (tab menu, Session Manager): one
+/// entry per group, ticked when it holds every one of `sessions` (a click
+/// takes them out) and otherwise adding the ones it lacks; then
+/// `New group…` with `sessions` ticked.
+pub fn add_to_group_items(workspace: &Workspace, sessions: Vec<String>) -> Vec<MenuItem> {
+    let groups = workspace.groups();
+    let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+    let blocked = changes_blocked(&workspace.sessions().lock().unwrap_or_else(|e| e.into_inner()), &groups);
+    let mut items: Vec<MenuItem> = groups
+        .groups()
+        .into_iter()
+        .map(|g| {
+            let ops = toggle_ops(g, &sessions);
+            let ws = workspace.clone();
+            MenuItem::Action {
+                label: SharedString::from(g.name.clone()),
+                icon: (membership(g, &sessions) == Membership::All).then(|| IconName::Check.file_path()),
+                shortcut: None,
+                enabled: !blocked,
+                danger: false,
+                on_click: Rc::new(move |window, cx| {
+                    if let Err(e) = ws.apply_group_ops(&ops) {
+                        report(&e, window, cx);
+                    }
+                    window.refresh();
+                }),
+            }
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::Divider);
+    }
+    let ws = workspace.clone();
+    let mode = GroupDialogMode::New { preset: sessions };
+    items.push(action(
+        "New group…",
+        IconName::Add,
+        !blocked,
+        false,
+        Rc::new(move |window, cx| {
+            let (ws, mode) = (ws.clone(), mode.clone());
+            window.defer(cx, move |window, cx| GroupDialog::open(&ws, mode, window, cx));
+        }),
+    ));
+    items
+}
+
+/// `Add to group…`, which opens the group menu at `position`, or `None`
+/// while the sessions are still in the old single file (design §4.2).
+pub fn add_to_group_entry(workspace: &Workspace, sessions: Vec<String>, position: Point<Pixels>) -> Option<MenuItem> {
+    if !workspace.sessions().lock().unwrap_or_else(|e| e.into_inner()).uses_folder() {
+        return None;
+    }
+    let ws = workspace.clone();
+    Some(action(
+        "Add to group…",
+        IconName::FolderSpecialOutlined,
+        true,
+        false,
+        Rc::new(move |window, cx| {
+            let items = add_to_group_items(&ws, sessions.clone());
+            window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
+        }),
+    ))
 }
 
 type Click = Rc<dyn Fn(&mut Window, &mut App)>;

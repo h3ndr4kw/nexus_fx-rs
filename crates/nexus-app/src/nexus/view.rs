@@ -24,6 +24,7 @@ use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
 use crate::groups::model::TabRow;
+use crate::groups::sidebar::add_to_group_entry;
 use crate::nexus::status_bar::{bar_state, broadcast_control, render_status_bar};
 use crate::nexus::tab_strip::{
     DOT_GAP, DOT_SIZE, NEW_TAB_WIDTH, STRIP_HEIGHT, list_pad_left, status_dot_color, tab_metrics, tab_width,
@@ -687,6 +688,11 @@ impl NexusView {
             MenuItem::Divider,
             action("Close All Tabs", IconName::ClearAll, true, run(|v, _, window, cx| v.confirm_close_all(window, cx))),
         ];
+        let profile = self.tabs.tabs(pane).iter().find(|t| t.session == session).map(|t| t.profile_id.clone());
+        if let Some(entry) = profile.and_then(|id| add_to_group_entry(&self.workspace, vec![id], e.position)) {
+            // After `Close Other Tabs`, before the divider.
+            items.insert(4, entry);
+        }
         if let Some(path) = self.workspace.log_path(session) {
             let path = path.display().to_string();
             items.push(MenuItem::Divider);
@@ -2016,5 +2022,64 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.runbook_visible()));
         click(cx, "title-runbook");
         assert!(!view.read_with(cx, |v, _| v.runbook_visible()));
+    }
+    fn right_click_first_tab(cx: &mut VisualTestContext) {
+        let list = cx.debug_bounds("nexus-tab-list").expect("the tab strip");
+        let at = gpui::point(list.origin.x + px(30.0), list.origin.y + list.size.height / 2.0);
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn pick(root: &Entity<Root>, label: &str, cx: &mut VisualTestContext) {
+        let labels = crate::widgets::menu::top_menu_labels(root, cx);
+        let i = labels.iter().position(|l| l == label).unwrap_or_else(|| panic!("{label} in {labels:?}"));
+        let at = cx.debug_bounds(Box::leak(format!("popup-menu-row-{i}").into_boxed_str())).expect("the menu row").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_tab_menu_adds_the_session_to_a_group(cx: &mut TestAppContext) {
+        use nexus_core::groups::GroupOp;
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).expect("a local shell opens");
+        cx.run_until_parked();
+        let id = ws.apply_group_ops(&[GroupOp::Create { name: "app".into(), sessions: vec![] }]).unwrap()[0].clone();
+        let members = |ws: &Workspace| ws.groups().lock().unwrap().get(&id).map(|g| g.sessions.clone()).unwrap_or_default();
+        right_click_first_tab(cx);
+        pick(&root, "Add to group…", cx);
+        assert_eq!(crate::widgets::menu::top_menu_labels(&root, cx), ["app", "---", "New group…"]);
+        assert_eq!(crate::widgets::menu::top_menu_icon(&root, "app", cx), None);
+        pick(&root, "app", cx);
+        assert_eq!(members(&ws), [LOCAL]);
+        right_click_first_tab(cx);
+        pick(&root, "Add to group…", cx);
+        assert_eq!(crate::widgets::menu::top_menu_icon(&root, "app", cx), Some(IconName::Check.file_path()));
+        pick(&root, "app", cx);
+        assert!(members(&ws).is_empty());
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn the_tab_menu_has_no_group_entry_in_the_old_file_mode(cx: &mut TestAppContext) {
+        use nexus_core::sessions::manager::SessionManager;
+        use nexus_core::sessions::model::SessionProfile;
+        let (root, cx) = crate::shell::root::test_support::root_window_with(cx, |paths| {
+            let mut old = SessionManager::load(paths.legacy_sessions_file());
+            old.create_session(SessionProfile::new("s1".into(), "web".into(), chrono::Local::now().naive_local())).unwrap();
+        });
+        cx.executor().allow_parking();
+        let view = nexus(&root, cx);
+        assert!(!root.read_with(cx, |r, _| r.workspace().sessions().lock().unwrap().uses_folder()));
+        view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).expect("a local shell opens");
+        cx.run_until_parked();
+        right_click_first_tab(cx);
+        let labels = crate::widgets::menu::top_menu_labels(&root, cx);
+        assert!(labels.contains(&"Close Tab".to_string()), "{labels:?}");
+        assert!(!labels.contains(&"Add to group…".to_string()), "{labels:?}");
+        view.update(cx, |v, cx| v.close_all(cx));
     }
 }
