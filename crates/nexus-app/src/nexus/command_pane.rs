@@ -139,6 +139,66 @@ impl NexusView {
         (left, right, grouped)
     }
 
+    /// What the nodes button says for a group target: `group <name>` or
+    /// `<n> groups`; `None` for any other target (it shows the count).
+    pub(crate) fn nodes_label(&self) -> Option<String> {
+        if self.selection.target() != BroadcastTarget::Groups {
+            return None;
+        }
+        let ticked = self.selection.groups();
+        if ticked.len() != 1 {
+            return Some(format!("{} groups", ticked.len()));
+        }
+        let id = ticked.iter().next()?;
+        let groups = self.workspace().groups();
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        let name = groups.get(id).map_or_else(|| id.clone(), |g| g.name.clone());
+        Some(format!("group {name}"))
+    }
+
+    /// The `Groups` part of the node picker: a row per group (by name) with
+    /// its open tabs; a click ticks or unticks it and the picker stays open.
+    fn group_rows(&self, p: &AppPalette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let groups = self.workspace().groups();
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        if !groups.is_on() {
+            return Vec::new();
+        }
+        let strip = self.strip_tabs();
+        let all = groups.groups();
+        let ticking = self.selection.target() == BroadcastTarget::Groups;
+        all.iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let only: std::collections::BTreeSet<String> = [g.id.clone()].into();
+                let count = group_tabs(&only, &all, &strip).len();
+                let on = ticking && self.selection.groups().contains(&g.id);
+                let id = g.id.clone();
+                div()
+                    .id(("command-group", i))
+                    .debug_selector(move || format!("command-group-{i}"))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(p.primary.with_alpha(0.1).hsla()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.selection.toggle_group(&id);
+                        cx.notify();
+                    }))
+                    .child(svg().path(IconName::FolderSpecialOutlined.path()).size(px(14.0)).flex_shrink_0().text_color(p.dim_text(0.8).hsla()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child(SharedString::from(g.name.clone())))
+                    .child(div().text_size(px(10.5)).text_color(p.dim_text(0.6).hsla()).child(count.to_string()))
+                    .when(on, |d| d.child(svg().path(IconName::CheckCircle.path()).size(px(14.0)).flex_shrink_0().text_color(p.primary.hsla())))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn is_connected(&self, id: SessionId) -> bool {
         matches!(self.workspace().status(id), Some(ConnectionStatus::Connected { .. }))
     }
@@ -360,6 +420,7 @@ impl NexusView {
         let query = pane.search.read(cx).value().to_lowercase();
         let picked = self.command_picked();
         let total = self.tabs().left().len() + self.tabs().right().len();
+        let group_rows = self.group_rows(p, cx);
         let rows: Vec<AnyElement> = [Pane::Left, Pane::Right]
             .into_iter()
             .flat_map(|side| self.tabs().tabs(side))
@@ -460,6 +521,11 @@ impl NexusView {
                             this.set_picker(false, window, cx);
                         }))),
                 )
+                .when(!group_rows.is_empty(), |d| {
+                    d.child(div().px(px(8.0)).pt(px(4.0)).text_size(px(10.5)).text_color(p.dim_text(0.6).hsla()).child("Groups"))
+                        .child(div().id("command-group-list").max_h(px(140.0)).overflow_y_scroll().flex().flex_col().children(group_rows))
+                        .child(div().px(px(8.0)).pt(px(4.0)).text_size(px(10.5)).text_color(p.dim_text(0.6).hsla()).child("Nodes"))
+                })
                 .child(div().id("command-node-list").max_h(px(260.0)).overflow_y_scroll().flex().flex_col().children(rows))
                 .into_any_element(),
         )
@@ -500,7 +566,12 @@ impl NexusView {
                 .child(svg().path(icon.path()).size(px(14.0)).text_color(p.dim_text(0.8).hsla()))
         };
         let nodes = tool("command-nodes", IconName::DnsOutlined, format!("Select target nodes ({picked} active)"))
-            .when(picked > 0, |d| d.child(div().font_family(MONO).text_size(px(11.0)).text_color(p.primary.hsla()).child(picked.to_string())))
+            .when_some(self.nodes_label(), |d, label| {
+                d.child(div().text_size(px(11.0)).text_color(p.primary.hsla()).whitespace_nowrap().child(label))
+            })
+            .when(picked > 0 && self.selection.target() != BroadcastTarget::Groups, |d| {
+                d.child(div().font_family(MONO).text_size(px(11.0)).text_color(p.primary.hsla()).child(picked.to_string()))
+            })
             .relative()
             .child({
                 let painted = pane.nodes_button.clone();
@@ -677,6 +748,72 @@ mod tests {
         view.update(cx, |v, _| v.selection.pick_group(&g));
         let first = view.read_with(cx, |v, _| v.tabs().left()[0].session);
         assert_eq!(view.read_with(cx, |v, _| v.command_targets()), [first]);
+        close(&root, &view, cx);
+    }
+
+    /// Local shells `ids`, connected, one tab each.
+    fn shells<'a>(ids: &[&str], cx: &'a mut TestAppContext) -> (Entity<Root>, Entity<NexusView>, nexus_core::workspace::Workspace, &'a mut VisualTestContext) {
+        let (root, cx) = root_window(cx);
+        cx.executor().allow_parking();
+        let view = root.read_with(cx, |r, _| r.nexus().clone());
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        for id in ids {
+            let mut p = nexus_core::sessions::model::SessionProfile::new(id.to_string(), id.to_string(), chrono::Local::now().naive_local());
+            p.protocol = nexus_core::sessions::model::SessionProtocol::Local;
+            ws.sessions().lock().unwrap().create_session(p).unwrap();
+            view.update(cx, |v, cx| v.open_profile(id, cx)).expect("the shell opens");
+            cx.run_until_parked();
+        }
+        wait(cx, "the shells", |cx| view.read_with(cx, |v, _| v.command_targets().len() == ids.len()));
+        (root, view, ws, cx)
+    }
+
+    fn new_group(ws: &nexus_core::workspace::Workspace, name: &str, members: &[&str]) -> String {
+        let sessions = members.iter().map(|s| s.to_string()).collect();
+        ws.apply_group_ops(&[nexus_core::groups::GroupOp::Create { name: name.into(), sessions }]).unwrap()[0].clone()
+    }
+
+    fn press(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is on screen")).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn ticking_two_groups_sends_to_their_union_once(cx: &mut TestAppContext) {
+        let (root, view, ws, cx) = shells(&["la", "lb", "lc"], cx);
+        new_group(&ws, "G1", &["la", "lb"]);
+        new_group(&ws, "G2", &["lb", "lc"]);
+        open(cx);
+        press("command-nodes", cx);
+        press("command-group-0", cx);
+        assert!(cx.debug_bounds("command-all").is_some(), "the picker stays open");
+        press("command-group-1", cx);
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Groups);
+        let all: Vec<SessionId> = view.read_with(cx, |v, _| v.tabs().left().iter().map(|t| t.session).collect());
+        assert_eq!(view.read_with(cx, |v, _| v.command_targets()), all, "each tab once, strip order");
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn the_nodes_button_names_the_groups(cx: &mut TestAppContext) {
+        let (root, view, ws, cx) = shells(&["la"], cx);
+        let (g1, g2) = (new_group(&ws, "G1", &["la"]), new_group(&ws, "G2", &[]));
+        assert_eq!(view.read_with(cx, |v, _| v.nodes_label()), None);
+        view.update(cx, |v, _| v.selection.toggle_group(&g1));
+        assert_eq!(view.read_with(cx, |v, _| v.nodes_label()).as_deref(), Some("group G1"));
+        view.update(cx, |v, _| v.selection.toggle_group(&g2));
+        assert_eq!(view.read_with(cx, |v, _| v.nodes_label()).as_deref(), Some("2 groups"));
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn a_synced_cell_follows_the_group_target(cx: &mut TestAppContext) {
+        let (root, view, ws, cx) = shells(&["la", "lb"], cx);
+        let g = new_group(&ws, "G", &["lb"]);
+        view.update(cx, |v, _| v.selection.pick_group(&g));
+        let second = view.read_with(cx, |v, _| v.tabs().left()[1].session);
+        assert_eq!(view.read_with(cx, |v, _| v.synced_sessions()), [second]);
         close(&root, &view, cx);
     }
 

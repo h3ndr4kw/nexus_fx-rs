@@ -116,10 +116,12 @@ Not there yet, though the Dart app's screen has them:
   and Settings right of the full screen button; the left sidebar lists `Terminal` and `File Explorer` only.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
-  open tabs (a click switches to the tab), then `Lainnya` for tabs in no group; `+ New Group` makes one, a
-  double-click opens a group's sessions, and a right-click renames, edits or deletes it. `Add to group…` is in the
-  menu of a tab and of a session in the Session Manager (for every selected session). Groups are off while the
-  sessions are still in the old `sessions.json`. Sending a command to groups comes later.
+  open tabs, then `Lainnya` for tabs in no group; the `+` in the `Terminal` row makes one (its sessions open), the
+  chevron folds a group, a double-click opens a group's sessions, and a right-click renames, edits or deletes it.
+  Picking a group (or `Lainnya`) shows only its tabs in the strip and makes it the broadcast target; `Terminal` shows
+  every tab and targets all. The Command Pane's node picker can tick several groups, and Nexus Notebook cells synced
+  with the Command Pane follow. `Add to group…` is in the menu of a tab and of a session in the Session Manager (for
+  every selected session). Groups are off while the sessions are still in the old `sessions.json`.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.
