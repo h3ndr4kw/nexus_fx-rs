@@ -34,6 +34,7 @@ dart_enum!(AppTheme {
     TokyoNightStorm => "tokyoNightStorm", "",
     Nord => "nord", "",
     OneDarkPro => "oneDarkPro", "",
+    ZedOneDark => "zedOneDark", "",
     Dracula => "dracula", "",
     MonokaiPro => "monokaiPro", "",
     GruvboxDark => "gruvboxDark", "",
@@ -344,7 +345,8 @@ impl Default for Settings {
             show_nodes_tab: false,
             nexus_pulse_style: s("neonSonarWave"),
             nexus_pulse_color: s("emerald"),
-            nexus_tab_style: TabStyle::Pill,
+            // Dart starts with Pill; the owner chose Attached (2026-12-21).
+            nexus_tab_style: TabStyle::Attached,
             nexus_tab_width: DEFAULT_TAB_WIDTH,
             floating_command_width: 50.0,
             right_sidebar_width: 440.0,

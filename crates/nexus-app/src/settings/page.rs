@@ -1534,7 +1534,7 @@ mod tests {
         // The window of the tests is on Dracula; the rest are the defaults.
         assert_eq!(
             shown_labels(&page, cx),
-            [label("Dracula"), label("Follow App Theme"), label("JetBrains Mono"), label("Pill"), label("Fixed 200 px")]
+            [label("Dracula"), label("Follow App Theme"), label("JetBrains Mono"), label("Attached"), label("Fixed 200 px")]
         );
         assert_eq!(tab_widths(), [0, 140, 160, 180, 200, 240, 280]);
     }
@@ -1753,15 +1753,15 @@ mod tests {
         // Changed while the page is away, by something that is not the page.
         let store = root.read_with(cx, |r, _| r.workspace().settings());
         SettingsStore::update_blocking(&store, |s| {
-            s.nexus_tab_style = TabStyle::Attached;
+            s.nexus_tab_style = TabStyle::Classic;
             s.show_session_dialog_at_startup = false;
         })
         .unwrap();
-        assert_eq!(shown_labels(&page, cx)[3], label("Pill"));
+        assert_eq!(shown_labels(&page, cx)[3], label("Attached"));
 
         root.update(cx, |r, cx| r.toggle_settings(cx));
         cx.run_until_parked();
-        assert_eq!(shown_labels(&page, cx)[3], label("Attached"));
+        assert_eq!(shown_labels(&page, cx)[3], label("Classic"));
         assert!(!page.read_with(cx, |p, _| p.stored.show_session_dialog_at_startup));
 
         // The same through Alt+3 and Alt+4 (`ShowPage`, `ToggleSettings`).
@@ -1806,7 +1806,7 @@ mod tests {
         });
         let path = settings_file(&root, cx);
         let before = shown_labels(&page, cx);
-        assert_eq!(before[3], label("Pill"));
+        assert_eq!(before[3], label("Attached"));
 
         // Through the list itself, which shows its pick before it is saved.
         click("settings_nexus_tab_style", cx);

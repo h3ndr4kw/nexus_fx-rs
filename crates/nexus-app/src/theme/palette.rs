@@ -373,7 +373,7 @@ impl AppPalette {
 
 /// Base colours: background, surface, primary, accent, text, title,
 /// input border, error, success, warning (`_palettes` in `app_theme.dart`).
-const BASE_COLOURS: [(AppTheme, [u32; 10]); 17] = [
+const BASE_COLOURS: [(AppTheme, [u32; 10]); 18] = [
     (AppTheme::Antigravity, [0x0D0E12, 0x16181F, 0x60A5FA, 0x34D399, 0x9AA0A6, 0xE2E4E9, 0x232630, 0xF87171, 0x34D399, 0xFBBF24]),
     (AppTheme::CatppuccinMocha, [0x1E1E2E, 0x2A2B3D, 0x89B4FA, 0xF9E2AF, 0xCDD6F4, 0xCBA6F7, 0x45475A, 0xF38BA8, 0xA6E3A1, 0xFAB387]),
     (AppTheme::CatppuccinMacchiato, [0x24273A, 0x303446, 0x8AADF4, 0xEED49F, 0xCAD3F5, 0xC6A0F6, 0x494D64, 0xED8796, 0xA6DA95, 0xF5A97F]),
@@ -391,6 +391,11 @@ const BASE_COLOURS: [(AppTheme, [u32; 10]); 17] = [
     (AppTheme::Light2026, [0xFFFFFF, 0xFAFAFD, 0x0069CC, 0x358231, 0x404040, 0x202020, 0xE2E2E5, 0xAD0707, 0x358231, 0x667309]),
     (AppTheme::DarkModern, [0x1F1F1F, 0x181818, 0x4DAAFC, 0x73C991, 0xCCCCCC, 0xE0E0E0, 0x2B2B2B, 0xF85149, 0x73C991, 0xCCA700]),
     (AppTheme::LightModern, [0xFFFFFF, 0xF8F8F8, 0x005FB8, 0x587C0C, 0x3B3B3B, 0x1F1F1F, 0xE5E5E5, 0xC72E0F, 0x587C0C, 0x8A6A00]),
+    // Not in Dart: Zed's default dark theme "One Dark" (editor background,
+    // panel, accent, type (cyan; keyword purple is under WCAG AA), muted text, text, border,
+    // error (#D07277 lightened to WCAG AA on the panel), created,
+    // warning from zed's assets/themes/one/one.json).
+    (AppTheme::ZedOneDark, [0x282C33, 0x2F343E, 0x74ADE8, 0x6EB4BF, 0xA9AFBC, 0xDCE0E5, 0x464B57, 0xD8898D, 0xA1C181, 0xDEC184]),
 ];
 
 fn base_colours(theme: AppTheme) -> [u32; 10] {
@@ -538,8 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn zed_one_dark_uses_zeds_colours() {
+        let p = palette(AppTheme::ZedOneDark);
+        let got = [p.background, p.surface, p.primary, p.accent, p.text, p.title, p.input_border, p.error, p.success, p.warning];
+        let want = [0x282C33, 0x2F343E, 0x74ADE8, 0x6EB4BF, 0xA9AFBC, 0xDCE0E5, 0x464B57, 0xD8898D, 0xA1C181, 0xDEC184];
+        assert_eq!(got, want.map(Rgba8::hex));
+        assert!(!p.is_light);
+    }
+
+    #[test]
     fn every_theme_matches_dart_base_colours() {
-        assert_eq!(AppTheme::ALL.len(), 17);
+        // Every Dart theme, and Zed One Dark (Rust only).
+        assert_eq!(AppTheme::ALL.len(), DART_BASE.len() + 1);
         for (theme, expect) in DART_BASE {
             let p = palette(theme);
             let got = [

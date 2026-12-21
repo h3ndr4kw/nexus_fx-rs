@@ -548,7 +548,13 @@ impl Root {
     }
 
     /// The sidebar items in order (`_sidebarTabs`).
-    const SIDEBAR_PAGES: [Page; 2] = [Page::Nexus, Page::FileExplorer];
+    const SIDEBAR_PAGES: [Page; 1] = [Page::Nexus];
+
+    /// The sidebar is drawn: shown, and not on the File Explorer page (which
+    /// has none; the choice comes back with the other pages).
+    fn sidebar_drawn(&self) -> bool {
+        self.sidebar_visible && self.nav.page != Page::FileExplorer
+    }
 
     /// Runs a global shortcut (`_handleKeyEvent`).
     fn run_global(&mut self, action: GlobalAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1083,7 +1089,7 @@ impl Render for Root {
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
-                sidebar_visible: self.sidebar_visible,
+                sidebar_visible: self.sidebar_drawn(),
                 maximized: window.is_maximized(),
                 fullscreen: window.is_fullscreen(),
                 runbook: (self.nav.page == Page::Nexus).then(|| self.nexus_page.read(cx).runbook_visible()),
@@ -1102,7 +1108,7 @@ impl Render for Root {
             .id("body")
             .flex_1()
             .min_w_0()
-            .when(!full, |d| d.ml(px(if self.sidebar_visible { 0.0 } else { 3.0 })).mr(px(3.0)).my(px(3.0)).rounded(px(8.0)).border_1())
+            .when(!full, |d| d.ml(px(if self.sidebar_drawn() { 0.0 } else { 3.0 })).mr(px(3.0)).my(px(3.0)).rounded(px(8.0)).border_1())
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1121,7 +1127,7 @@ impl Render for Root {
             );
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
-        if self.sidebar_visible && !full {
+        if self.sidebar_drawn() && !full {
             let groups = (page == Page::Nexus && !sidebar::is_compact(self.sidebar_width))
                 .then(|| crate::groups::sidebar::render_group_section(self, p, cx));
             row = row
@@ -1440,6 +1446,22 @@ mod shortcut_tests {
     }
 
     #[gpui::test]
+    fn the_sidebar_has_no_file_explorer_and_hides_on_its_page(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Terminal").is_some());
+        assert!(cx.debug_bounds("File Explorer").is_none(), "the title bar opens it");
+        click("title-explorer", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar").is_none(), "no sidebar on the File Explorer");
+        click("title-terminal", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar").is_some(), "back with the Terminal");
+        assert!(root.read_with(cx, |r, _| r.sidebar_visible));
+    }
+
+    #[gpui::test]
     fn arrow_keys_never_land_on_settings(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("alt-s");
@@ -1554,18 +1576,14 @@ mod shortcut_tests {
         cx.simulate_keystrokes("alt-s");
         assert!(root.read_with(cx, |r, _| r.sidebar_visible));
         assert!(cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)));
+        // Terminal is the only item: the keys stay on it.
         cx.simulate_keystrokes("j");
-        assert_eq!(page(&root, cx), Page::FileExplorer);
-        cx.simulate_keystrokes("down");
-        assert_eq!(page(&root, cx), Page::Nexus, "wraps around");
+        assert_eq!(page(&root, cx), Page::Nexus);
         cx.simulate_keystrokes("k");
-        assert_eq!(page(&root, cx), Page::FileExplorer);
+        assert_eq!(page(&root, cx), Page::Nexus);
         assert!(cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "focus stays while moving");
         cx.simulate_keystrokes("enter");
         assert!(!cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "Enter hands focus back");
-        // The sidebar keys no longer apply.
-        cx.simulate_keystrokes("j");
-        assert_eq!(page(&root, cx), Page::FileExplorer);
         cx.simulate_keystrokes("alt-s escape");
         assert!(!cx.update(|window, cx| root.read(cx).sidebar_focus.is_focused(window)), "Escape leaves the sidebar");
     }

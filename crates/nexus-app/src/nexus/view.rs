@@ -1382,10 +1382,12 @@ mod tests {
         }
         cx.run_until_parked();
         let strip = cx.debug_bounds("nexus-tab-list").expect("the strip");
-        let expected = tab_width(1500, f32::from(strip.size.width), 3, 4.0).unwrap();
+        let pad = crate::nexus::tab_strip::list_pad_left(nexus_core::settings::Settings::default().nexus_tab_style);
+        let expected = tab_width(1500, f32::from(strip.size.width), 3, pad).unwrap();
         assert!(expected < 1500.0 && expected > 110.0, "{expected}");
         let (first, last) = (tab_bounds(0, cx), tab_bounds(2, cx));
-        assert!((f32::from(first.size.width) - expected).abs() < 0.01, "{:?} vs {expected}", first.size.width);
+        // Layout snaps to half pixels.
+        assert!((f32::from(first.size.width) - expected).abs() <= 0.5, "{:?} vs {expected}", first.size.width);
         let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
         assert!(f32::from(plus.left() - last.right()).abs() < 0.01);
         assert!(plus.right() <= strip.right(), "+ stays inside the strip");

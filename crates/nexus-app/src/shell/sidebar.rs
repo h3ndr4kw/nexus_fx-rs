@@ -1,4 +1,4 @@
-//! Left sidebar: the Terminal and File Explorer items (Settings is in the
+//! Left sidebar: the Terminal item and its groups (File Explorer and Settings are in the
 //! title bar), resizable by its sash (`main_screen.dart`).
 
 use std::time::Duration;
@@ -110,17 +110,8 @@ pub fn render_sidebar(
         .when_some(groups, |d, groups| {
             d.child(div().id("sidebar-groups").flex_shrink_1().min_h_0().overflow_y_scroll().child(groups))
         })
-        .child(nav_item(
-            Page::FileExplorer,
-            "File Explorer",
-            IconName::FolderOpen,
-            compact,
-            current,
-            focused == Some(1),
-            p,
-            None,
-            cx,
-        ))
+        // The File Explorer is opened from the title bar; on its page there
+        // is no sidebar (owner, 2026-12-21).
 }
 
 /// One sidebar item, which selects `page`; `trailing` sits at its right end.

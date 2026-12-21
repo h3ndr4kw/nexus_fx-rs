@@ -508,7 +508,9 @@ mod tests {
 
     #[test]
     fn defaults_render_exactly_as_dart_writes_them() {
-        assert_eq!(render_settings(&Settings::default()), DEFAULT);
+        // Dart starts with Pill tabs; this port with Attached (owner's choice).
+        let dart = Settings { nexus_tab_style: TabStyle::Pill, ..Default::default() };
+        assert_eq!(render_settings(&dart), DEFAULT);
     }
 
     #[test]
@@ -725,8 +727,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.nexus_terminal_font_size, 14.0);
-        assert_eq!(s.nexus_tab_style, TabStyle::Pill);
+        assert_eq!(s.nexus_tab_style, TabStyle::Attached);
         assert_eq!(s.left_sidebar_width, 170.0);
+    }
+
+    #[test]
+    fn tabs_are_attached_unless_the_file_says_otherwise() {
+        assert_eq!(Settings::default().nexus_tab_style, TabStyle::Attached);
+        assert_eq!(parse_settings("").unwrap().nexus_tab_style, TabStyle::Attached);
+        assert_eq!(parse_settings("nexus_tab_style: \"pill\"\n").unwrap().nexus_tab_style, TabStyle::Pill);
+    }
+
+    #[test]
+    fn the_zed_theme_round_trips_by_its_yaml_name() {
+        let out = render_settings(&Settings { app_theme: AppTheme::ZedOneDark, ..Default::default() });
+        assert!(out.contains("app_theme: \"zed_one_dark\"\n"), "{out}");
+        assert_eq!(parse_settings(&out).unwrap().app_theme, AppTheme::ZedOneDark);
     }
 
     #[test]

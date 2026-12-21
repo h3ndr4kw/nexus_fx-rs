@@ -113,7 +113,9 @@ Not there yet, though the Dart app's screen has them:
   (match case, regular expression; no look-around or back-references); `Enter`/`F3` go to older output, with `Shift`
   to newer, `Esc` closes.
 - **Layout (the owner's, not Dart's):** the title bar has Terminal and File Explorer buttons beside the app's name,
-  and Settings right of the full screen button; the left sidebar lists `Terminal` and `File Explorer` only.
+  and Settings right of the full screen button; the left sidebar lists only `Terminal` (with its groups), and the
+  File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there is one theme
+  Dart lacks, `Zed One Dark` (Zed's default dark theme).
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
   open tabs and, dimmed, the members not open yet (a click opens one; the count is open/total), then `Lainnya`
@@ -176,7 +178,7 @@ focuses it, `Alt+H` goes back to the terminal, `Alt+Shift+Left/Right` (or `H`/`L
 
 ## File Explorer
 
-The File Explorer page (File Explorer in the sidebar, Alt+3, Ctrl+Shift+E)
+The File Explorer page (its title bar button, Alt+3, Ctrl+Shift+E)
 browses folders in one or two panes, in tabs. A pane shows this computer or an
 SSH node: a saved SSH session or a host typed in the node picker. It browses,
 it deletes, renames and makes files and folders, and it copies and moves them
