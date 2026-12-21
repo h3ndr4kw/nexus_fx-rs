@@ -1,5 +1,7 @@
 //! What the group UI shows, worked out without gpui.
 
+use std::collections::{BTreeSet, HashSet};
+
 use nexus_core::groups::{Group, GroupOp, Groups, availability};
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::SessionProtocol;
@@ -43,6 +45,37 @@ pub fn sidebar_model(groups: &[&Group], strip: &[TabRow]) -> SidebarModel {
         .cloned()
         .collect();
     SidebarModel { groups, others }
+}
+
+/// Which tabs the strip shows: the sidebar choice (design §5.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TabFilter {
+    /// `Terminal`: every tab.
+    #[default]
+    All,
+    /// The tabs of one group, by id.
+    Group(String),
+    /// `Lainnya`: the tabs in no group.
+    Others,
+}
+
+/// The tabs of any of the groups `ids`, in strip order, each tab once.
+pub fn group_tabs(ids: &BTreeSet<String>, groups: &[&Group], strip: &[TabRow]) -> Vec<SessionId> {
+    let picked: Vec<&&Group> = groups.iter().filter(|g| ids.contains(&g.id)).collect();
+    strip.iter().filter(|t| picked.iter().any(|g| g.sessions.contains(&t.profile_id))).map(|t| t.session).collect()
+}
+
+/// The tabs `filter` hides. A group that does not exist hides nothing.
+pub fn hidden_tabs(filter: &TabFilter, groups: &[&Group], strip: &[TabRow]) -> HashSet<SessionId> {
+    let in_any = |t: &TabRow| groups.iter().any(|g| g.sessions.contains(&t.profile_id));
+    match filter {
+        TabFilter::All => HashSet::new(),
+        TabFilter::Group(id) => match groups.iter().find(|g| &g.id == id) {
+            None => HashSet::new(),
+            Some(g) => strip.iter().filter(|t| !g.sessions.contains(&t.profile_id)).map(|t| t.session).collect(),
+        },
+        TabFilter::Others => strip.iter().filter(|t| in_any(t)).map(|t| t.session).collect(),
+    }
 }
 
 /// A session in the group dialog's checklist.
@@ -149,6 +182,37 @@ mod tests {
 
     fn sessions_of(rows: &[TabRow]) -> Vec<u64> {
         rows.iter().map(|r| r.session.0).collect()
+    }
+
+    fn ids_of(v: &[SessionId]) -> Vec<u64> {
+        v.iter().map(|s| s.0).collect()
+    }
+
+    #[test]
+    fn group_tabs_has_no_duplicates_and_keeps_strip_order() {
+        let strip = [t(1, "a"), t(2, "b"), t(3, "a"), t(4, "c")];
+        let (g1, g2) = (g("g1", &["a", "b"]), g("g2", &["b", "c"]));
+        let groups = [&g1, &g2];
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(ids_of(&group_tabs(&set(&["g1", "g2"]), &groups, &strip)), [1, 2, 3, 4]);
+        assert_eq!(ids_of(&group_tabs(&set(&["g2"]), &groups, &strip)), [2, 4]);
+        assert!(group_tabs(&set(&["zz"]), &groups, &strip).is_empty());
+    }
+
+    #[test]
+    fn hidden_tabs_follows_the_filter() {
+        let strip = [t(1, "a"), t(2, "b"), t(3, "a"), t(4, "c")];
+        let g1 = g("g1", &["a", "b"]);
+        let groups = [&g1];
+        let sorted = |h: std::collections::HashSet<SessionId>| {
+            let mut v: Vec<u64> = h.into_iter().map(|s| s.0).collect();
+            v.sort();
+            v
+        };
+        assert!(hidden_tabs(&TabFilter::All, &groups, &strip).is_empty());
+        assert_eq!(sorted(hidden_tabs(&TabFilter::Group("g1".into()), &groups, &strip)), [4]);
+        assert_eq!(sorted(hidden_tabs(&TabFilter::Others, &groups, &strip)), [1, 2, 3]);
+        assert!(hidden_tabs(&TabFilter::Group("gone".into()), &groups, &strip).is_empty());
     }
 
     fn store(dir: &Path) -> SessionManager {
