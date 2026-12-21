@@ -3,6 +3,7 @@
 
 pub mod model;
 pub mod picks;
+pub mod dialog;
 
 use std::time::Duration;
 
