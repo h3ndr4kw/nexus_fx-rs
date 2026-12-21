@@ -1488,3 +1488,41 @@ async fn a_node_explorer_shell_is_sent_cd_at_every_login() {
     ws.close_session(id);
     assert!(ws.explorer_shells().is_empty());
 }
+
+// Session groups (docs/superpowers/specs/2026-12-21-nexus-fx-rs-session-groups-design.md §4).
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_live_in_the_sessions_folder() {
+    use nexus_core::groups::GroupOp;
+    let env = Env::new();
+    let ws = env.start();
+    let ops = [GroupOp::Create { name: "kng1".into(), sessions: vec!["sess_local_default".into()] }];
+    assert!(ws.apply_group_ops(&ops).is_ok());
+    let folder = ws.sessions().lock().unwrap().storage_folder().to_path_buf();
+    assert!(folder.join("groups.nxgroups").is_file());
+    let groups = ws.groups();
+    let groups = groups.lock().unwrap();
+    assert_eq!(groups.folder(), folder.as_path());
+    let names: Vec<&str> = groups.groups().iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["kng1"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_are_off_while_sessions_are_in_the_old_file() {
+    use nexus_core::groups::{GroupOp, GroupsError};
+    let env = Env::new();
+    let mut old = SessionManager::load(env.paths.legacy_sessions_file());
+    old.create_session(SessionProfile::new("s1".into(), "web".into(), now())).unwrap();
+    drop(old);
+    let ws = env.start();
+    assert!(!ws.sessions().lock().unwrap().uses_folder());
+    let err = ws.apply_group_ops(&[GroupOp::Create { name: "a".into(), sessions: vec![] }]);
+    assert_eq!(err, Err(GroupsError::Unavailable("Groups are available once sessions are kept as files.".into())));
+    fn any_groups_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() { any_groups_file(&p) } else { p.extension().is_some_and(|x| x == "nxgroups") }
+        })
+    }
+    assert!(!any_groups_file(env.dir.path()));
+}

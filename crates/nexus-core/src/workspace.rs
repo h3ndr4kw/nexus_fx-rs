@@ -18,6 +18,7 @@ use crate::files::transfer::{ConflictChoice, LINGER, TransferEvent, TransferRequ
 use crate::files::text::{self, Loaded, SaveError};
 use crate::files::ops::{already_exists, local_create_dir, local_create_file, local_delete, local_rename, no_longer_exists};
 use crate::files::{FileEntry, FilesError, NodeTarget, RemoteLink, remote_child, remote_parent, validate_new_name};
+use crate::groups::{GroupOp, Groups, GroupsError, availability};
 use crate::known_hosts::{HostKeyVerifier, KnownHosts, Prompter};
 use crate::paths::{AppPaths, FirstRunImport};
 use crate::session_log::{LogFailure, SessionLogger, marker_stamp, session_log_path};
@@ -240,6 +241,8 @@ struct Inner {
     paths: AppPaths,
     settings: Arc<Mutex<SettingsStore>>,
     sessions: Arc<Mutex<SessionManager>>,
+    /// The groups of the sessions folder in use (`groups()` follows it).
+    groups: Arc<Mutex<Groups>>,
     known_hosts: Arc<Mutex<KnownHosts>>,
     import: Mutex<FirstRunImport>,
     /// Held while the session storage is opened again and swapped in
@@ -726,6 +729,7 @@ impl Workspace {
         };
         let settings = Arc::new(Mutex::new(SettingsStore::load(paths.settings_file())));
         let sessions = Arc::new(Mutex::new(open_sessions(&paths, lock(&settings).get(), &import)));
+        let groups = Arc::new(Mutex::new(Groups::load(lock(&sessions).storage_folder())));
         let known_hosts = Arc::new(Mutex::new(KnownHosts::load(paths.known_hosts_file())));
         let verifier = Arc::new(HostKeyVerifier::new(known_hosts.clone(), config.prompter));
         let links = Arc::new(LinkCache::default());
@@ -740,6 +744,7 @@ impl Workspace {
                 paths,
                 settings,
                 sessions,
+                groups,
                 known_hosts,
                 import: Mutex::new(import),
                 storage_gate: Mutex::new(()),
@@ -771,6 +776,27 @@ impl Workspace {
 
     pub fn sessions(&self) -> Arc<Mutex<SessionManager>> {
         self.inner.sessions.clone()
+    }
+
+    /// The session groups of the sessions folder in use; read again from the
+    /// new folder when the sessions storage moved since the last call.
+    pub fn groups(&self) -> Arc<Mutex<Groups>> {
+        let folder = lock(&self.inner.sessions).storage_folder().to_path_buf();
+        let mut groups = lock(&self.inner.groups);
+        if groups.folder() != folder {
+            *groups = Groups::load(&folder);
+        }
+        drop(groups);
+        self.inner.groups.clone()
+    }
+
+    /// Applies `ops` to the groups when the sessions allow it
+    /// (`groups::availability`); returns the ids of the groups created.
+    pub fn apply_group_ops(&self, ops: &[GroupOp]) -> Result<Vec<String>, GroupsError> {
+        availability(&lock(&self.inner.sessions))?;
+        let groups = self.groups();
+        let mut groups = lock(&groups);
+        groups.apply(ops)
     }
 
     pub fn known_hosts(&self) -> Arc<Mutex<KnownHosts>> {

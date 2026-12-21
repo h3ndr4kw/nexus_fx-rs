@@ -911,3 +911,23 @@ fn deleting_while_the_folder_is_gone_resets_nobody() {
     assert_eq!(by_id(&m, "t").jump_session_id.as_deref(), Some("jh"));
     assert!(m.load_error().is_some());
 }
+
+/// Session groups keep `groups.nxgroups` beside the session files; the store
+/// must leave it alone (2026-12-21 session groups design §4.2).
+#[test]
+fn the_session_store_leaves_groups_alone() {
+    let e = env();
+    let mut m = e.open();
+    let s = m.create_session(session("a", "alpha", None, "", None)).unwrap();
+    let groups = e.folder.join("groups.nxgroups");
+    let bytes = br#"{"format":"nxgroups","version":1,"groups":[]}"#;
+    fs::write(&groups, bytes).unwrap();
+    m.create_session(session("b", "beta", None, "", None)).unwrap();
+    let mut renamed = s.clone();
+    renamed.name = "alpha-2".into();
+    m.update_session(renamed).unwrap();
+    m.delete_session("b").unwrap();
+    m.reload();
+    assert_eq!(fs::read(&groups).unwrap(), bytes);
+    assert_eq!(m.storage_warning(), None);
+}
