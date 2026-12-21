@@ -178,6 +178,8 @@ impl Tabs {
 
     /// Closes every tab of `pane` except `keep`; the kept one becomes active.
     /// Returns the closed tabs in strip order.
+    // Unfiltered `_closeOtherTabs`; the app closes only shown tabs (`close_shown_others`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn close_others(&mut self, pane: Pane, keep: usize) -> Vec<Tab> {
         if keep >= self.tabs(pane).len() {
             return Vec::new();
