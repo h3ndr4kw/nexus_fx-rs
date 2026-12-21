@@ -19,7 +19,10 @@ use nexus_core::sessions::manager::{ItemRef, SessionManager};
 use nexus_core::sessions::model::{SessionProfile, SessionProtocol};
 use nexus_core::settings::SettingsStore;
 use nexus_core::terminal::input::Mods;
+use nexus_core::groups::GroupOp;
 use nexus_core::workspace::Workspace;
+
+use crate::groups::sidebar::add_to_group_entry;
 
 use crate::assets::IconName;
 use crate::properties::dialog::PropertiesDialog;
@@ -253,6 +256,9 @@ pub(super) fn report_error(what: &str, e: &SessionsError, secs: u64, window: &mu
 
 /// The dialog's content: everything below the draggable title bar.
 pub struct SessionsDialog {
+    /// For the session groups: `Add to group…` and deletes taking sessions
+    /// out of every group.
+    workspace: Workspace,
     sessions: Arc<Mutex<SessionManager>>,
     settings: Arc<Mutex<SettingsStore>>,
     list: SessionList,
@@ -324,6 +330,8 @@ impl SessionsDialog {
         let show_at_startup = lock_settings(&settings).get().show_session_dialog_at_startup;
         // `initState`: session files may have changed since the app read them.
         lock(&sessions).reload();
+        // So may the groups (2026-12-21 session groups design §4.3).
+        workspace.groups().lock().unwrap_or_else(|e| e.into_inner()).reload();
         let list = SessionList::new(&lock(&sessions));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions... (/ or Ctrl+F)"));
         let subscription = cx.subscribe_in(&search, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
@@ -336,6 +344,7 @@ impl SessionsDialog {
             }
         });
         SessionsDialog {
+            workspace: workspace.clone(),
             sessions,
             settings,
             list,
@@ -498,9 +507,14 @@ impl SessionsDialog {
 
     fn finish_delete(&mut self, item: &ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.sessions.clone();
+        let gone: Vec<String> = match item {
+            ItemRef::Session(id) => vec![id.clone()],
+            ItemRef::Folder(id) => lock(&sessions).sessions_in_folder(id, true).iter().map(|s| s.id.clone()).collect(),
+        };
         let result = apply_delete(item, &mut lock(&sessions));
-        if let Err(e) = result {
-            report_error("Cannot delete", &e, 4, window, cx);
+        match result {
+            Err(e) => report_error("Cannot delete", &e, 4, window, cx),
+            Ok(()) => self.forget_in_groups(gone),
         }
         self.list.refresh(&lock(&sessions));
         cx.notify();
@@ -526,11 +540,21 @@ impl SessionsDialog {
     fn finish_delete_many(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.sessions.clone();
         let result = lock(&sessions).delete_sessions(ids);
-        if let Err(e) = result {
-            report_error("Cannot delete", &e, 4, window, cx);
+        match result {
+            Err(e) => report_error("Cannot delete", &e, 4, window, cx),
+            Ok(()) => self.forget_in_groups(ids.to_vec()),
         }
         self.list.refresh(&lock(&sessions));
         cx.notify();
+    }
+
+    /// Deleted sessions leave every group (design §4.4). Groups that cannot
+    /// be changed now (an unreadable file) keep them: the delete is done, and
+    /// ids of sessions that are gone are ignored wherever groups are used.
+    fn forget_in_groups(&self, sessions: Vec<String>) {
+        if !sessions.is_empty() {
+            let _ = self.workspace.apply_group_ops(&[GroupOp::RemoveEverywhere { sessions }]);
+        }
     }
 
     /// Connect (Enter, double-click, menu): hand the session to the app and
@@ -857,7 +881,19 @@ impl SessionsDialog {
 
     fn show_menu(&mut self, target: MenuTarget, row: Option<Row>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let has_clipboard = lock(&self.sessions).has_clipboard();
-        let items = self.menu_items(wired_only(menu_for(target, has_clipboard)), row, false, cx);
+        let mut items = self.menu_items(wired_only(menu_for(target, has_clipboard)), row.clone(), false, cx);
+        // `Add to group…` for the session or the whole selection, before the
+        // first divider (not a Dart entry: 2026-12-21 session groups design).
+        if let Some(Row::Session(id)) = &row {
+            let mut picked = self.list.selected_sessions(&lock(&self.sessions));
+            if picked.is_empty() {
+                picked.push(id.clone());
+            }
+            if let Some(entry) = add_to_group_entry(&self.workspace, picked, position) {
+                let at = items.iter().position(|i| matches!(i, MenuItem::Divider)).unwrap_or(items.len());
+                items.insert(at, entry);
+            }
+        }
         show_popup_menu(window, cx, position, items);
     }
 
@@ -1822,6 +1858,93 @@ mod view_tests {
         press(Box::leak(format!("popup-menu-row-{at}").into_boxed_str()), cx);
     }
 
+    fn menu_pick(root: &Entity<Root>, label: &str, cx: &mut gpui::VisualTestContext) {
+        let labels = crate::widgets::menu::top_menu_labels(root, cx);
+        let i = labels.iter().position(|l| l == label).unwrap_or_else(|| panic!("{label} in {labels:?}"));
+        let at = cx.debug_bounds(Box::leak(format!("popup-menu-row-{i}").into_boxed_str())).expect("the menu row").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn members(root: &Entity<Root>, id: &str, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let groups = ws.groups();
+        let groups = groups.lock().unwrap();
+        groups.get(id).map(|g| g.sessions.clone()).unwrap_or_default()
+    }
+
+    fn new_group(root: &Entity<Root>, sessions: &[&str], cx: &mut gpui::VisualTestContext) -> String {
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let sessions = sessions.iter().map(|s| s.to_string()).collect();
+        ws.apply_group_ops(&[nexus_core::groups::GroupOp::Create { name: "app".into(), sessions }]).unwrap()[0].clone()
+    }
+
+    #[gpui::test]
+    fn add_to_group_takes_every_selected_session(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["a", "b"], cx);
+        let id = new_group(&root, &[], cx);
+        let dialog = open_dialog(&root, cx);
+        pick(&dialog, &["a", "b"], cx);
+        dialog.update_in(cx, |d, window, cx| {
+            d.show_menu(MenuTarget::Session, Some(Row::Session("id_a".into())), gpui::point(gpui::px(240.0), gpui::px(200.0)), window, cx)
+        });
+        cx.run_until_parked();
+        menu_pick(&root, "Add to group…", cx);
+        menu_pick(&root, "app", cx);
+        let mut got = members(&root, &id, cx);
+        got.sort();
+        assert_eq!(got, ["id_a", "id_b"]);
+    }
+
+    #[gpui::test]
+    fn deleting_a_folder_removes_its_sessions_from_groups(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let prod = lock(&sessions).create_folder(None, "prod", "").unwrap().id;
+        for (name, parent) in [("s1", Some(prod.clone())), ("s2", Some(prod.clone())), ("s3", None)] {
+            let mut p = SessionProfile::new(format!("id_{name}"), name.into(), chrono::Local::now().naive_local());
+            p.parent_id = parent;
+            lock(&sessions).create_session(p).unwrap();
+        }
+        let id = new_group(&root, &["id_s1", "id_s2", "id_s3"], cx);
+        let dialog = open_dialog(&root, cx);
+        dialog.update_in(cx, |d, window, cx| d.finish_delete(&ItemRef::Folder(prod.clone()), window, cx));
+        assert_eq!(members(&root, &id, cx), ["id_s3"]);
+        // A multi-selection delete too.
+        dialog.update_in(cx, |d, window, cx| d.finish_delete_many(&["id_s3".to_string()], window, cx));
+        assert!(members(&root, &id, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_broken_groups_file_does_not_block_deletes(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["a"], cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
+        std::fs::write(&file, "{not json").unwrap();
+        let dialog = open_dialog(&root, cx);
+        dialog.update_in(cx, |d, window, cx| d.finish_delete(&ItemRef::Session("id_a".into()), window, cx));
+        assert!(lock(&ws.sessions()).session("id_a").is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not json");
+    }
+
+    #[gpui::test]
+    fn opening_the_sessions_dialog_reads_groups_again(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let folder = ws.groups().lock().unwrap().folder().to_path_buf();
+        assert!(ws.groups().lock().unwrap().groups().is_empty());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(nexus_core::groups::GROUPS_FILE),
+            r#"{"format":"nxgroups","version":1,"groups":[{"id":"g","name":"web","sessions":[]}]}"#,
+        )
+        .unwrap();
+        open_dialog(&root, cx);
+        assert_eq!(ws.groups().lock().unwrap().groups().len(), 1);
+    }
+
     // `_openSessionInFileExplorer`
     #[gpui::test]
     fn open_in_file_explorer_opens_a_tab_on_that_node(cx: &mut TestAppContext) {
@@ -2020,10 +2143,8 @@ mod view_tests {
         });
         cx.run_until_parked();
         assert_eq!(modal_count(&root, cx), 2, "the menu is open");
-        let entries = wired_only(menu_for(MenuTarget::Session, false));
-        let properties = entries.iter().position(|k| *k == MenuEntryKind::Properties).expect("Properties is in the menu");
-        let selector: &'static str = Box::leak(format!("popup-menu-row-{properties}").into_boxed_str());
-        press(selector, cx);
+        // By label: the menu also holds `Add to group…` (session groups).
+        menu_pick(&root, "Properties", cx);
         assert_eq!(modal_count(&root, cx), 2, "Properties took the menu's place");
 
         press("properties-cancel", cx);
