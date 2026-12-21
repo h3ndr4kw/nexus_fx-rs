@@ -4,6 +4,7 @@
 pub mod broadcast;
 pub mod connection;
 pub mod fsio;
+pub mod groups;
 pub mod known_hosts;
 pub mod paths;
 pub mod redact;
