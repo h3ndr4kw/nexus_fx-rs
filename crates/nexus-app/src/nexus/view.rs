@@ -1852,7 +1852,8 @@ mod tests {
         let answer = picked.clone();
         cx.simulate_new_path_selection(move |_| Some(answer));
         let file = dir.join("out.log");
-        wait_until(cx, "the file", |_| file.exists());
+        // `fs::write` makes the file before it fills it: wait for the text.
+        wait_until(cx, "the file", |_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("kept-line-for-the-file")));
         assert!(std::fs::read_to_string(&file).unwrap().contains("kept-line-for-the-file"));
         let mut text = String::new();
         wait_until(cx, "the notice", |_| {
