@@ -220,6 +220,12 @@ impl Tabs {
                 self.active[i] = Some(*first);
             }
         }
+        // Keys go to a pane that shows a tab.
+        let pane = self.effective_pane();
+        let other = if pane == Pane::Left { Pane::Right } else { Pane::Left };
+        if self.shown_tab(pane).is_none() && self.shown_tab(other).is_some() {
+            self.focused = other;
+        }
     }
 
     pub fn is_hidden(&self, session: SessionId) -> bool {
@@ -239,6 +245,27 @@ impl Tabs {
         }
         let tab = &tabs[self.active[pane.ix()].unwrap_or(0).min(tabs.len() - 1)];
         (!self.hidden.contains(&tab.session)).then_some(tab)
+    }
+
+    /// The tab in front: the focused pane's shown tab, else the other
+    /// pane's; never a hidden tab.
+    pub fn front_tab(&self) -> Option<&Tab> {
+        let pane = self.effective_pane();
+        let other = if pane == Pane::Left { Pane::Right } else { Pane::Left };
+        self.shown_tab(pane).or_else(|| self.shown_tab(other))
+    }
+
+    /// `Close Other Tabs` with a filter on: the other tabs the strip shows;
+    /// hidden tabs stay open.
+    pub fn close_shown_others(&mut self, pane: Pane, keep: usize) -> Vec<Tab> {
+        let Some(kept) = self.tabs(pane).get(keep).map(|t| t.session) else { return Vec::new() };
+        let (gone, stay): (Vec<Tab>, Vec<Tab>) =
+            std::mem::take(self.list_mut(pane)).into_iter().partition(|t| t.session != kept && !self.hidden.contains(&t.session));
+        *self.list_mut(pane) = stay;
+        let at = self.tabs(pane).iter().position(|t| t.session == kept);
+        self.active[pane.ix()] = at;
+        self.focused = pane;
+        gone
     }
 
     pub fn next(&mut self) {
@@ -396,6 +423,28 @@ mod tests {
         assert!(tabs.is_hidden(SessionId(1)));
         tabs.set_hidden(hide(&[1, 2, 3]));
         assert!(tabs.shown_tab(Pane::Left).is_none());
+    }
+
+    #[test]
+    fn a_pane_with_nothing_shown_hands_focus_to_the_other() {
+        let mut tabs = four();
+        tabs.set_split(true);
+        tabs.open_at(Pane::Right, 0, t(9, "r"));
+        tabs.focus_pane(Pane::Right);
+        tabs.set_hidden(hide(&[9]));
+        assert_eq!(tabs.focused(), Pane::Left);
+        assert_eq!(tabs.front_tab().map(|t| t.session), Some(SessionId(4)));
+        tabs.set_hidden(hide(&[1, 2, 3, 4, 9]));
+        assert!(tabs.front_tab().is_none(), "nothing in front");
+    }
+
+    #[test]
+    fn closing_the_other_shown_tabs_keeps_hidden_ones() {
+        let mut tabs = four();
+        tabs.set_hidden(hide(&[2]));
+        let closed = tabs.close_shown_others(Pane::Left, 0);
+        assert_eq!(ids(&closed), [3, 4]);
+        assert_eq!(ids(tabs.left()), [1, 2]);
     }
 
     #[test]

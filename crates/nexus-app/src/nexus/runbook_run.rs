@@ -81,8 +81,7 @@ impl NexusView {
                 .collect();
         }
         let found: Vec<&Tab> = if target == ACTIVE_TAB {
-            let pane = tabs.effective_pane();
-            tabs.active(pane).and_then(|i| tabs.tabs(pane).get(i)).filter(|t| self.connected(t.session)).into_iter().collect()
+            tabs.front_tab().filter(|t| self.connected(t.session)).into_iter().collect()
         } else {
             self.all_tabs()
                 .filter(|t| self.connected(t.session))

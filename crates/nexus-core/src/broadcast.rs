@@ -38,6 +38,9 @@ pub struct Selection {
     target: BroadcastTarget,
     custom: HashSet<SessionId>,
     groups: BTreeSet<String>,
+    /// The custom set came from the sidebar (`Lainnya`): emptied, it is
+    /// `None`, not `All`.
+    pinned: bool,
 }
 
 impl Selection {
@@ -76,6 +79,7 @@ impl Selection {
         self.target = BroadcastTarget::All;
         self.custom.clear();
         self.groups.clear();
+        self.pinned = false;
     }
 
     /// `None`.
@@ -83,12 +87,15 @@ impl Selection {
         self.target = BroadcastTarget::Custom;
         self.custom.clear();
         self.groups.clear();
+        self.pinned = false;
     }
 
-    /// Exactly these tabs; none is `None`.
+    /// Exactly these tabs, picked in the sidebar; none is `None`, and it
+    /// stays `None` when they close.
     pub fn pick_only(&mut self, ids: HashSet<SessionId>) {
         self.clear();
         self.custom = ids;
+        self.pinned = true;
     }
 
     /// That group alone.
@@ -145,6 +152,7 @@ impl Selection {
         };
         self.custom = if self.target == BroadcastTarget::Custom { picked } else { HashSet::new() };
         self.groups.clear();
+        self.pinned = false;
     }
 
     /// Tabs closed: a choice with nothing left is everything again. A group
@@ -158,7 +166,9 @@ impl Selection {
             BroadcastTarget::Custom => self.custom.is_empty(),
             _ => self.selected(t).is_empty(),
         };
-        if emptied && !(t.left.is_empty() && t.right.is_empty()) {
+        if emptied && self.pinned {
+            self.clear();
+        } else if emptied && !(t.left.is_empty() && t.right.is_empty()) {
             self.select_all();
         }
     }
@@ -331,6 +341,20 @@ mod tests {
         s.toggle(SessionId(3), &sets(&l, &[], &g));
         assert_eq!((s.target(), s.selected(&sets(&l, &[], &[]))), (BroadcastTarget::Custom, ids(&[2])));
         assert!(s.groups().is_empty());
+    }
+
+    #[test]
+    fn a_sidebar_pick_that_empties_is_none_not_all() {
+        let l = ids(&[1, 2]);
+        let mut s = Selection::default();
+        s.pick_only(ids(&[2]).into_iter().collect());
+        s.prune(&sets(&ids(&[1]), &[], &[]));
+        assert_eq!(s.target(), BroadcastTarget::Custom);
+        assert!(s.selected(&sets(&ids(&[1]), &[], &[])).is_empty(), "None, not All");
+        s.toggle(l[0], &sets(&l, &[], &[]));
+        s.toggle(l[0], &sets(&l, &[], &[]));
+        s.prune(&sets(&l, &[], &[]));
+        assert_eq!(s.target(), BroadcastTarget::All, "a picker choice keeps the Dart rule");
     }
 
     #[test]

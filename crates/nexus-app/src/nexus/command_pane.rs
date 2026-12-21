@@ -120,7 +120,10 @@ impl NexusView {
         let (left, right, grouped) = self.tab_sets();
         self.selection.prune(&TabSets { left: &left, right: &right, grouped: &grouped });
         if left.is_empty() && right.is_empty() {
-            self.selection.select_all();
+            // A group target stays (it never becomes `All` by itself).
+            if self.selection.target() != BroadcastTarget::Groups {
+                self.selection.select_all();
+            }
             self.hide_command_pane(cx);
         }
     }
@@ -405,6 +408,8 @@ impl NexusView {
         pane.picker_open = open;
         let (input, search) = (pane.input.clone(), pane.search.clone());
         if open {
+            // Groups changed on another PC show (and count) now (design §4.3).
+            self.workspace().groups().lock().unwrap_or_else(|e| e.into_inner()).reload();
             search.update(cx, |s, cx| {
                 s.set_value("", window, cx);
                 s.focus(window, cx);
@@ -804,6 +809,22 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.nodes_label()).as_deref(), Some("group G1"));
         view.update(cx, |v, _| v.selection.toggle_group(&g2));
         assert_eq!(view.read_with(cx, |v, _| v.nodes_label()).as_deref(), Some("2 groups"));
+        close(&root, &view, cx);
+    }
+
+    #[gpui::test]
+    fn opening_the_picker_reads_the_groups_again(cx: &mut TestAppContext) {
+        let (root, view, ws, cx) = shells(&["la", "lb"], cx);
+        let g = new_group(&ws, "G", &["la", "lb"]);
+        view.update(cx, |v, _| v.selection.pick_group(&g));
+        // Another PC takes `lb` out of G.
+        let folder = ws.groups().lock().unwrap().folder().to_path_buf();
+        let mut other = nexus_core::groups::Groups::load(&folder);
+        other.apply(&[nexus_core::groups::GroupOp::RemoveMembers { id: g, sessions: vec!["lb".into()] }]).unwrap();
+        open(cx);
+        press("command-nodes", cx);
+        let first = view.read_with(cx, |v, _| v.tabs().left()[0].session);
+        assert_eq!(view.read_with(cx, |v, _| v.command_targets()), [first]);
         close(&root, &view, cx);
     }
 

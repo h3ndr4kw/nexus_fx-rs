@@ -49,7 +49,7 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
     };
     let nexus = root.nexus().read(cx);
     let strip = nexus.strip_tabs();
-    let active = nexus.tabs().active_tab().map(|t| t.session);
+    let active = nexus.tabs().front_tab().map(|t| t.session);
     let model = sidebar_model(&groups.groups(), &strip);
     drop(groups);
 

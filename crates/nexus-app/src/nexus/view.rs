@@ -363,6 +363,12 @@ impl NexusView {
         &self.tabs
     }
 
+    /// The session in front (Ctrl+W, a Runbook's `Active Tab`): never one
+    /// the filter hides.
+    pub(crate) fn front_session(&self) -> Option<SessionId> {
+        self.tabs.front_tab().map(|t| t.session)
+    }
+
     pub fn filter(&self) -> &TabFilter {
         &self.filter
     }
@@ -395,10 +401,14 @@ impl NexusView {
         let groups = self.workspace.groups();
         let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
         let readable = groups.is_on() && groups.broken().is_none();
+        let strip = self.strip_tabs();
         let gone = match &self.filter {
             TabFilter::All => false,
             TabFilter::Group(id) => !readable || groups.get(id).is_none(),
-            TabFilter::Others => !readable,
+            // `Lainnya` left the sidebar: no tab is in no group any more.
+            TabFilter::Others => {
+                !readable || hidden_tabs(&TabFilter::Others, &groups.groups(), &strip).len() == strip.len()
+            }
         };
         if gone {
             self.filter = TabFilter::All;
@@ -406,7 +416,7 @@ impl NexusView {
         if readable {
             self.selection.retain_groups(|id| groups.get(id).is_some());
         }
-        let hidden = hidden_tabs(&self.filter, &groups.groups(), &self.strip_tabs());
+        let hidden = hidden_tabs(&self.filter, &groups.groups(), &strip);
         drop(groups);
         self.tabs.set_hidden(hidden);
     }
@@ -472,6 +482,10 @@ impl NexusView {
                 if self.tabs.is_hidden(session) {
                     self.filter = TabFilter::All;
                     self.refresh_filter();
+                    // The new tab is in front, as without a filter.
+                    if let Some((pane, index)) = self.tabs.position(session) {
+                        self.tabs.select(pane, index);
+                    }
                 }
                 self.focus_pending = true;
                 cx.notify();
@@ -512,14 +526,9 @@ impl NexusView {
     }
 
     /// `_closeActiveTab` (Ctrl+W).
+    /// Only the tab in front: a tab the filter hides is never closed by it.
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
-        let pane = self.tabs.effective_pane();
-        let target = match self.tabs.active(pane) {
-            Some(i) => self.tabs.tabs(pane).get(i),
-            // Dart falls back to the right pane's active tab.
-            None => self.tabs.active(Pane::Right).and_then(|i| self.tabs.right().get(i)),
-        };
-        if let Some(session) = target.map(|t| t.session) {
+        if let Some(session) = self.front_session() {
             self.close_tab(session, cx);
         }
     }
@@ -527,7 +536,7 @@ impl NexusView {
     /// `_closeOtherTabs`.
     pub fn close_others(&mut self, session: SessionId, cx: &mut Context<Self>) {
         if let Some((pane, index)) = self.tabs.position(session) {
-            for tab in self.tabs.close_others(pane, index) {
+            for tab in self.tabs.close_shown_others(pane, index) {
                 self.terminals.remove(&tab.session);
                 self.workspace.close_session(tab.session);
             }
@@ -2234,6 +2243,8 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.filter().clone()), TabFilter::All);
         assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Groups, "the target stays");
         assert!(cx.debug_bounds("nexus-tab-3").is_some());
+        let front = view.read_with(cx, |v, _| v.tabs().front_tab().map(|t| t.profile_id.clone()));
+        assert_eq!(front.as_deref(), Some("b2"), "the new tab is in front and gets the keys");
         view.update(cx, |v, cx| v.close_all(cx));
     }
 
@@ -2268,6 +2279,52 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Custom);
         assert!(picked(&view, cx).is_empty(), "None, not All");
         view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_filter_leaves_ctrl_w_and_the_active_tab_alone(cx: &mut TestAppContext) {
+        let (_root, view, ws, _a, cx) = grouped(cx);
+        let c = make_group(&ws, "C", &[]);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(c), cx));
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.front_session()), None, "no tab in front");
+        view.update(cx, |v, cx| v.close_active(cx));
+        assert_eq!(view.read_with(cx, |v, _| v.strip_tabs().len()), 3, "Ctrl+W closes nothing hidden");
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn close_other_tabs_keeps_hidden_ones(cx: &mut TestAppContext) {
+        let (_root, view, _ws, a, cx) = grouped(cx);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a), cx));
+        draw(cx);
+        let first = view.read_with(cx, |v, _| v.tabs().left()[0].session);
+        view.update(cx, |v, cx| v.close_others(first, cx));
+        let left: Vec<String> = view.read_with(cx, |v, _| v.strip_tabs().into_iter().map(|t| t.profile_id).collect());
+        assert_eq!(left, ["a1", "b1"]);
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn emptying_lainnya_shows_every_tab_and_sends_nowhere(cx: &mut TestAppContext) {
+        let (_root, view, _ws, _a, cx) = grouped(cx);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Others, cx));
+        draw(cx);
+        let b1 = view.read_with(cx, |v, _| v.tabs().left()[1].session);
+        view.update(cx, |v, cx| v.close_tab(b1, cx));
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.filter().clone()), TabFilter::All);
+        assert!(picked(&view, cx).is_empty(), "None, not every tab");
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn closing_every_tab_keeps_a_group_target(cx: &mut TestAppContext) {
+        let (_root, view, _ws, a, cx) = grouped(cx);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a), cx));
+        view.update(cx, |v, cx| v.close_all(cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Groups);
     }
 
     #[gpui::test]
