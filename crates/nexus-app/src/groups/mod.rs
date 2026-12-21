@@ -2,6 +2,7 @@
 //! and the menu entries (2026-12-21 session groups design, stage B).
 
 pub mod model;
+pub mod picks;
 
 use std::time::Duration;
 
