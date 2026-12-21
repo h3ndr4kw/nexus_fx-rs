@@ -71,6 +71,9 @@ pub struct SessionList {
     /// `_rangeAnchorId`: where a Shift range starts, the last session picked
     /// without Shift.
     anchor: Option<String>,
+    /// Picks made with Ctrl+Arrow and Ctrl+Space: `multi` is the selection
+    /// on its own and the cursor may sit outside it (a cursor-only row).
+    kept: bool,
     search_focused: bool,
 }
 
@@ -130,6 +133,9 @@ impl SessionList {
     /// the multi-selection when there is one, else the cursor session. Never
     /// a session the list does not show.
     pub fn selected_sessions(&self, m: &SessionManager) -> Vec<String> {
+        if self.kept {
+            return self.shown_sessions(m).into_iter().filter(|id| self.multi.contains(id)).collect();
+        }
         let Some(cursor) = self.cursor_session() else { return Vec::new() };
         let shown = self.shown_sessions(m);
         if self.multi.contains(cursor) {
@@ -141,23 +147,33 @@ impl SessionList {
         shown.into_iter().filter(|id| id == cursor).collect()
     }
 
-    /// `inMultiSelection`: several sessions are selected.
+    /// `inMultiSelection`: several sessions are selected. Keyboard picks
+    /// count as one too, since the cursor need not be one of them: actions
+    /// on one item (Properties, Copy, dragging) stay off.
     pub fn is_multi(&self) -> bool {
-        self.multi.len() > 1 && self.cursor_session().is_some_and(|id| self.multi.contains(id))
+        self.kept || self.multi.len() > 1 && self.cursor_session().is_some_and(|id| self.multi.contains(id))
     }
 
     /// Whether `row` is drawn selected: every session of a multi-selection,
     /// else the cursor row.
     pub fn highlights(&self, row: &Row) -> bool {
         match row {
+            _ if self.kept => matches!(row, Row::Session(id) if self.multi.contains(id)),
             Row::Session(id) if self.is_multi() => self.multi.contains(id),
             _ => self.selected.as_ref() == Some(row),
         }
     }
 
+    /// The cursor row while it is not one of the keyboard picks: drawn with
+    /// an outline only.
+    pub fn is_cursor_only(&self, row: &Row) -> bool {
+        self.kept && self.selected.as_ref() == Some(row) && !self.highlights(row)
+    }
+
     /// One selected row and nothing else (`_selectItemAtIndex`).
     fn select_single(&mut self, row: Option<Row>) {
         self.multi.clear();
+        self.kept = false;
         self.anchor = match &row {
             Some(Row::Session(id)) => Some(id.clone()),
             _ => None,
@@ -181,6 +197,9 @@ impl SessionList {
     pub fn context_click(&mut self, row: &Row, m: &SessionManager) {
         let keeps = matches!(row, Row::Session(id) if self.selected_sessions(m).contains(id));
         if keeps {
+            // Keyboard picks become an ordinary selection around the cursor.
+            self.multi = self.selected_sessions(m).into_iter().collect();
+            self.kept = false;
             self.selected = Some(row.clone());
         } else {
             self.select_row(row, m);
@@ -200,6 +219,7 @@ impl SessionList {
         let cursor = if current.iter().any(|picked| picked == id) { Some(id.to_string()) } else { current.first().cloned() };
         self.selected = cursor.map(Row::Session);
         self.multi = current.into_iter().collect();
+        self.kept = false;
     }
 
     /// `_extendSessionSelectionTo`: every session between the anchor and `id`.
@@ -211,6 +231,44 @@ impl SessionList {
         self.anchor = Some(ids[from].clone());
         self.multi = ids[from.min(to)..=from.max(to)].iter().cloned().collect();
         self.selected = Some(Row::Session(id.to_string()));
+        self.kept = false;
+    }
+
+    /// Start keyboard picking: the selection so far becomes the picks.
+    fn keep_picks(&mut self, m: &SessionManager) {
+        if !self.kept {
+            self.multi = self.selected_sessions(m).into_iter().collect();
+            self.kept = true;
+        }
+    }
+
+    /// Ctrl+Up/Down: the cursor moves, the picks stay.
+    fn move_keeping(&mut self, delta: i64, m: &SessionManager) -> ListCommand {
+        let rows = self.rows(m);
+        if rows.is_empty() {
+            return ListCommand::None;
+        }
+        self.keep_picks(m);
+        let next = match self.selected(m) {
+            None if delta > 0 => 0,
+            None => rows.len() - 1,
+            Some(c) => (c as i64 + delta).clamp(0, rows.len() as i64 - 1) as usize,
+        };
+        self.selected = Some(rows[next].clone());
+        ListCommand::Select(next)
+    }
+
+    /// Ctrl+Space: the cursor session in or out of the picks; the cursor
+    /// stays. Nothing on a folder or `..`.
+    fn toggle_cursor(&mut self, m: &SessionManager) -> ListCommand {
+        let Some(id) = self.cursor_session().map(str::to_string) else { return ListCommand::None };
+        let Some(i) = self.selected(m) else { return ListCommand::None };
+        self.keep_picks(m);
+        if !self.multi.remove(&id) {
+            self.multi.insert(id.clone());
+        }
+        self.anchor = Some(id);
+        ListCommand::Select(i)
     }
 
     /// `_extendSessionSelectionBy`: Shift+Arrow grows or shrinks the range by
@@ -242,6 +300,7 @@ impl SessionList {
         }
         self.anchor = self.cursor_session().map(str::to_string);
         self.multi = ids.into_iter().collect();
+        self.kept = false;
         self.selected(m).map_or(ListCommand::None, ListCommand::Select)
     }
 
@@ -394,6 +453,10 @@ impl SessionList {
 
     /// `_openOrConnectActiveItem`.
     fn open_active(&mut self, m: &SessionManager) -> ListCommand {
+        // Keyboard picks open wherever the cursor is.
+        if self.kept && !self.multi.is_empty() {
+            return connect_command(self.selected_sessions(m));
+        }
         let Some(row) = self.selected_row(m) else {
             return ListCommand::None;
         };
@@ -408,10 +471,7 @@ impl SessionList {
                 ListCommand::Open(Row::Folder(id))
             }
             // `_connectSessions(_selectedSessions())`.
-            Row::Session(id) => {
-                let ids = self.selected_sessions(m);
-                if ids.len() > 1 { ListCommand::ConnectMany(ids) } else { ListCommand::Connect(id) }
-            }
+            Row::Session(_) => connect_command(self.selected_sessions(m)),
         }
     }
 
@@ -426,6 +486,18 @@ impl SessionList {
         // needs a KeyDownEvent.
         if repeat && !matches!(key, "down" | "up" | "j" | "k" | "pagedown" | "pageup") {
             return ListCommand::None;
+        }
+
+        // Picking from the keyboard, in the search box and in the list.
+        let only_ctrl = ctrl && !shift && !alt;
+        match key {
+            "down" if only_ctrl => return self.move_keeping(1, m),
+            "up" if only_ctrl => return self.move_keeping(-1, m),
+            "space" if only_ctrl => return self.toggle_cursor(m),
+            "enter" if only_ctrl => return connect_command(self.shown_sessions(m)),
+            "down" if shift && !ctrl && !alt => return self.extend_by(1, m),
+            "up" if shift && !ctrl && !alt => return self.extend_by(-1, m),
+            _ => {}
         }
 
         if self.search_focused {
@@ -453,8 +525,6 @@ impl SessionList {
                 }
             }
             "a" if ctrl && !shift && !alt => self.select_all(m),
-            "down" if shift && !ctrl && !alt => self.extend_by(1, m),
-            "up" if shift && !ctrl && !alt => self.extend_by(-1, m),
             "d" if ctrl && !shift && !alt => ListCommand::Duplicate,
             "c" if ctrl && !shift && !alt => ListCommand::Copy,
             "x" if ctrl && !shift && !alt => ListCommand::Cut,
@@ -478,6 +548,15 @@ impl SessionList {
             "escape" => ListCommand::Close,
             _ => ListCommand::None,
         }
+    }
+}
+
+/// Open these sessions: nothing, one, or several at once.
+fn connect_command(mut ids: Vec<String>) -> ListCommand {
+    match ids.len() {
+        0 => ListCommand::None,
+        1 => ListCommand::Connect(ids.remove(0)),
+        _ => ListCommand::ConnectMany(ids),
     }
 }
 
@@ -876,7 +955,96 @@ mod tests {
         l.set_search("server", &m);
         l.key("down", none(), false, &m);
         assert_eq!(l.key("enter", none(), false, &m), ListCommand::Connect("s_inside_a".into()));
+        // Ctrl+Enter opens every session found: here the one.
+        assert_eq!(l.key("enter", ctrl(), false, &m), ListCommand::Connect("s_inside_a".into()));
+    }
+
+    // Picking several sessions from the search box (2026-12-21 design).
+    #[test]
+    fn the_search_box_picks_sessions_with_shift_and_ctrl_keys() {
+        let (_d, m, mut l) = five();
+        l.set_search_focused(true);
+        l.set_search("s0", &m);
+        // Rows: s01 .. s05 (a search has no `..`). Shift+Down grows a range.
+        assert_eq!(l.key("down", shift(), false, &m), ListCommand::Select(1));
+        l.key("down", shift(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02", "s03"]));
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::ConnectMany(ids(&["s01", "s02", "s03"])));
+        // Ctrl+Space takes the cursor session out; the cursor stays there.
+        assert_eq!(l.key("space", ctrl(), false, &m), ListCommand::Select(2));
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        assert_eq!(l.selected(&m), Some(2));
+        assert!(!l.highlights(&s("s03")));
+        assert!(l.is_cursor_only(&s("s03")));
+        assert!(l.is_multi());
+        // Ctrl+Down moves the cursor and keeps the picks; Ctrl+Space adds.
+        assert_eq!(l.key("down", ctrl(), false, &m), ListCommand::Select(3));
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        l.key("space", ctrl(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02", "s04"]));
+        assert!(!l.is_cursor_only(&s("s04")));
+        // Enter opens the picks wherever the cursor is.
+        l.key("down", ctrl(), false, &m);
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::ConnectMany(ids(&["s01", "s02", "s04"])));
+        // A held Ctrl+Space does not toggle again.
+        assert_eq!(l.key("space", ctrl(), true, &m), ListCommand::None);
+        // A plain arrow is one session again.
+        l.key("up", none(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s04"]));
+        assert!(!l.is_multi());
+        assert!(!l.is_cursor_only(&s("s04")));
+    }
+
+    #[test]
+    fn ctrl_arrows_from_one_session_keep_it_and_unpicking_all_opens_nothing() {
+        let (_d, m, mut l) = five();
+        l.set_search_focused(true);
+        l.set_search("s0", &m);
+        l.key("down", ctrl(), false, &m);
+        l.key("space", ctrl(), false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02"]));
+        // Taking both out leaves nothing to open.
+        l.key("space", ctrl(), false, &m);
+        l.key("up", ctrl(), false, &m);
+        l.key("space", ctrl(), false, &m);
+        assert_eq!(l.selected_sessions(&m), Vec::<String>::new());
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::None);
+        // Typing starts again from row 0 alone.
+        l.set_search("s0", &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01"]));
+        // A Ctrl+click after keyboard picks works on the picks.
+        l.key("down", ctrl(), false, &m);
+        l.key("space", ctrl(), false, &m);
+        l.click(&s("s05"), true, false, &m);
+        assert_eq!(l.selected_sessions(&m), ids(&["s01", "s02", "s05"]));
+        assert_eq!(l.selected(&m), Some(4));
+    }
+
+    #[test]
+    fn ctrl_enter_opens_every_session_found_and_the_keys_skip_folders() {
+        let (_d, m, mut l) = five();
+        l.set_search_focused(true);
+        l.set_search("s0", &m);
+        let all = ids(&["s01", "s02", "s03", "s04", "s05"]);
+        assert_eq!(l.key("enter", ctrl(), false, &m), ListCommand::ConnectMany(all.clone()));
+        assert_eq!(l.key("enter", ctrl(), true, &m), ListCommand::None, "a held key");
+        l.set_search("nothing", &m);
         assert_eq!(l.key("enter", ctrl(), false, &m), ListCommand::None);
+        // The same keys work in the list.
+        l.key("escape", none(), false, &m);
+        assert_eq!(l.key("enter", ctrl(), false, &m), ListCommand::ConnectMany(all));
+
+        let (_d, m, fa) = with_folder_a();
+        let mut l = SessionList::new(&m);
+        l.set_search_focused(true);
+        l.set_search("foldera", &m);
+        assert_eq!(l.selected_row(&m), Some(Row::Folder(fa)));
+        assert_eq!(l.key("space", ctrl(), false, &m), ListCommand::None);
+        assert_eq!(l.key("down", shift(), false, &m), ListCommand::None);
+        assert_eq!(l.key("down", ctrl(), false, &m), ListCommand::Select(1));
+        assert_eq!(l.selected_sessions(&m), Vec::<String>::new());
+        l.key("space", ctrl(), false, &m);
+        assert_eq!(l.key("enter", none(), false, &m), ListCommand::Connect("s_inside_a".into()));
     }
 
     #[test]

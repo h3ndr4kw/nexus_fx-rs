@@ -176,6 +176,12 @@ between panes, this computer and nodes.
 `Open in File Explorer` in the menu of an SSH session in the Sessions dialog
 opens a tab on that node and closes the dialog (Dart leaves it open).
 
+Several sessions open at once from the Sessions dialog, also while typing in
+its search box (not in Dart): `Shift+↑/↓` picks a range, `Ctrl+↑/↓` moves
+without losing the picks, `Ctrl+Space` picks or drops the session under the
+cursor, `Enter` opens the picks and `Ctrl+Enter` every session found. More
+than ten ask first.
+
 | What | How |
 |---|---|
 | Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |

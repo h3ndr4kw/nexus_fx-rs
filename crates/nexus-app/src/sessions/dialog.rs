@@ -370,8 +370,16 @@ impl SessionsDialog {
         let sessions = self.sessions.clone();
         let command = self.list.key(&k.key, mods, e.is_held, &lock(&sessions));
         let consumed = if in_search {
-            let plain = !mods.ctrl && !mods.meta && !mods.alt && !mods.shift;
-            matches!(k.key.as_str(), "escape" | "up" | "down") || (k.key == "enter" && plain)
+            let ctrl = mods.ctrl || mods.meta;
+            let plain = !ctrl && !mods.alt && !mods.shift;
+            // The picking keys are the list's, never the text's.
+            let picking = !mods.alt
+                && match k.key.as_str() {
+                    "up" | "down" => ctrl != mods.shift,
+                    "space" | "enter" => ctrl && !mods.shift,
+                    _ => false,
+                };
+            matches!(k.key.as_str(), "escape" | "up" | "down") || (k.key == "enter" && plain) || picking
         } else {
             command != ListCommand::None
         };
@@ -470,7 +478,9 @@ impl SessionsDialog {
         }
         let prompt = {
             let m = lock(&self.sessions);
-            self.list.selected_row(&m).and_then(|row| delete_prompt(&row, &m))
+            // Keyboard picks: the one picked session, never the cursor row.
+            let row = if self.list.is_multi() { many.first().cloned().map(Row::Session) } else { self.list.selected_row(&m) };
+            row.and_then(|row| delete_prompt(&row, &m))
         };
         let Some(prompt) = prompt else { return };
         let this = cx.entity().downgrade();
@@ -1259,6 +1269,8 @@ impl SessionsDialog {
             .border_color(p.input_border.hsla())
             .when_some(background, |d, bg| d.bg(bg.hsla()))
             .when(hovered, |d| d.border(px(1.5)).border_color(p.primary.hsla()))
+            // The keyboard cursor outside the picks (Ctrl+Arrow).
+            .when(!hovered && self.list.is_cursor_only(row), |d| d.border_1().border_color(p.primary.hsla()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.row_mouse_down(&down_row, e, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.row_context_menu(&menu_row, e, window, cx)))
             .child(div().w(px(8.0)).flex_shrink_0())
@@ -1332,6 +1344,16 @@ impl SessionsDialog {
                     .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
             )
             .child(div().flex_1())
+            .when(selected.len() > 1, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "sessions-selected-count".to_string())
+                        .mr(px(12.0))
+                        .text_size(px(12.0))
+                        .text_color(p.muted().hsla())
+                        .child(format!("{} selected", selected.len())),
+                )
+            })
             // `AppDialogButton`s, 10 px apart; Connect opens the whole selection
             // and needs at least one session.
             .child({
@@ -1866,6 +1888,43 @@ mod view_tests {
         expected.extend(names.iter().map(|n| format!("id_{n}")));
         assert_eq!(*asked.borrow(), expected, "all of them, in list order");
         assert_eq!(modal_count(&root, cx), 0, "the Sessions dialog closed");
+    }
+
+    // Picking from the search box (2026-12-21 design): the keys never reach
+    // the text, the footer counts the picks, Enter opens them.
+    #[gpui::test]
+    fn the_search_box_picks_sessions_and_enter_opens_them(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["kng-01", "kng-02", "kng-03", "web"], cx);
+        let (dialog, asked) = recording_dialog(&root, cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("kng");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-down");
+        cx.simulate_keystrokes("ctrl-down ctrl-space");
+        cx.run_until_parked();
+        let (query, focused) = dialog.update_in(cx, |d, window, cx| (d.search.read(cx).value().to_string(), d.search_focused(window, cx)));
+        assert_eq!(query, "kng", "the keys did not edit the text");
+        assert!(focused, "the search box keeps the keys");
+        assert!(cx.debug_bounds("sessions-selected-count").is_some(), "the footer counts the picks");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), vec!["id_kng-01".to_string(), "id_kng-02".into(), "id_kng-03".into()]);
+        assert_eq!(modal_count(&root, cx), 0);
+    }
+
+    #[gpui::test]
+    fn ctrl_enter_in_the_search_box_opens_every_session_found(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["kng-01", "web", "kng-02"], cx);
+        let (_dialog, asked) = recording_dialog(&root, cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("kng");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sessions-selected-count").is_none(), "one session: no count");
+        cx.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), vec!["id_kng-01".to_string(), "id_kng-02".into()]);
     }
 
     // '10 sessions or fewer open without asking' and 'Ctrl+click adds
