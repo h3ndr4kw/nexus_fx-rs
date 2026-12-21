@@ -11,6 +11,8 @@ use gpui::{
 };
 use gpui_component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use nexus_core::broadcast::{BroadcastTarget, TabSets, destructive_lines};
+
+use crate::groups::model::group_tabs;
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::runbook::run::{self, RunOptions};
 use nexus_core::workspace::SessionId;
@@ -115,12 +117,26 @@ impl NexusView {
     /// After tabs went away: the choice drops them, and without any tab there
     /// is nothing to send to.
     pub(crate) fn command_tabs_closed(&mut self, cx: &mut Context<Self>) {
-        let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-        self.selection.prune(&TabSets { left: &left, right: &right, grouped: &[] });
+        let (left, right, grouped) = self.tab_sets();
+        self.selection.prune(&TabSets { left: &left, right: &right, grouped: &grouped });
         if left.is_empty() && right.is_empty() {
             self.selection.select_all();
             self.hide_command_pane(cx);
         }
+    }
+
+    /// Both strips and the tabs of the ticked groups (live: groups that are
+    /// gone add nothing), as `Selection` reads them.
+    pub(crate) fn tab_sets(&self) -> (Vec<SessionId>, Vec<SessionId>, Vec<SessionId>) {
+        let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
+        let grouped = if self.selection.target() == BroadcastTarget::Groups {
+            let groups = self.workspace().groups();
+            let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+            group_tabs(self.selection.groups(), &groups.groups(), &self.strip_tabs())
+        } else {
+            Vec::new()
+        };
+        (left, right, grouped)
     }
 
     fn is_connected(&self, id: SessionId) -> bool {
@@ -129,8 +145,8 @@ impl NexusView {
 
     /// The connected sessions a command would go to now.
     pub(crate) fn command_targets(&self) -> Vec<SessionId> {
-        let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-        let mut targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &[] }, self.tabs().is_split());
+        let (left, right, grouped) = self.tab_sets();
+        let mut targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &grouped }, self.tabs().is_split());
         targets.retain(|&id| self.is_connected(id));
         targets
     }
@@ -140,8 +156,8 @@ impl NexusView {
     pub(crate) fn synced_sessions(&self) -> Vec<SessionId> {
         let mut targets = self.command_targets();
         if targets.is_empty() {
-            let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-            targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &[] }, self.tabs().is_split());
+            let (left, right, grouped) = self.tab_sets();
+            targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &grouped }, self.tabs().is_split());
             targets.retain(|&id| matches!(self.workspace().status(id), Some(ConnectionStatus::Connecting)));
         }
         targets
@@ -165,7 +181,8 @@ impl NexusView {
 
     /// Every tab picked, connected or not: the marks of the picker.
     fn command_picked(&self) -> Vec<SessionId> {
-        self.selection.selected(&TabSets { left: &ids(self.tabs().left()), right: &ids(self.tabs().right()), grouped: &[] })
+        let (left, right, grouped) = self.tab_sets();
+        self.selection.selected(&TabSets { left: &left, right: &right, grouped: &grouped })
     }
 
     pub(crate) fn command_text(&self, cx: &gpui::App) -> String {
@@ -373,8 +390,8 @@ impl NexusView {
                         .rounded(px(4.0))
                         .hover(|s| s.bg(p.primary.with_alpha(0.1).hsla()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let (left, right) = (ids(this.tabs().left()), ids(this.tabs().right()));
-                            this.selection.toggle(session, &TabSets { left: &left, right: &right, grouped: &[] });
+                            let (left, right, grouped) = this.tab_sets();
+                            this.selection.toggle(session, &TabSets { left: &left, right: &right, grouped: &grouped });
                             this.set_picker(false, window, cx);
                         }))
                         .child(
@@ -640,6 +657,27 @@ mod tests {
         view.update(cx, |v, cx| v.close_all(cx));
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |r, _| r.workspace().open_sessions().len()), 0);
+    }
+
+    #[gpui::test]
+    fn a_group_target_sends_only_to_its_tabs(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.executor().allow_parking();
+        let view = root.read_with(cx, |r, _| r.nexus().clone());
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        for id in ["loc_a", "loc_b"] {
+            let mut p = nexus_core::sessions::model::SessionProfile::new(id.into(), id.into(), chrono::Local::now().naive_local());
+            p.protocol = nexus_core::sessions::model::SessionProtocol::Local;
+            ws.sessions().lock().unwrap().create_session(p).unwrap();
+            view.update(cx, |v, cx| v.open_profile(id, cx)).expect("the shell opens");
+            cx.run_until_parked();
+        }
+        wait(cx, "the shells", |cx| view.read_with(cx, |v, _| v.command_targets().len() == 2));
+        let g = ws.apply_group_ops(&[nexus_core::groups::GroupOp::Create { name: "G".into(), sessions: vec!["loc_a".into()] }]).unwrap()[0].clone();
+        view.update(cx, |v, _| v.selection.pick_group(&g));
+        let first = view.read_with(cx, |v, _| v.tabs().left()[0].session);
+        assert_eq!(view.read_with(cx, |v, _| v.command_targets()), [first]);
+        close(&root, &view, cx);
     }
 
     #[gpui::test]

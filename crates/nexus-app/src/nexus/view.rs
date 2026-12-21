@@ -23,7 +23,7 @@ use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
-use crate::groups::model::TabRow;
+use crate::groups::model::{TabFilter, TabRow, hidden_tabs};
 use crate::groups::sidebar::add_to_group_entry;
 use crate::nexus::status_bar::{bar_state, broadcast_control, render_status_bar};
 use crate::nexus::tab_strip::{
@@ -86,6 +86,8 @@ pub struct NexusView {
     pub(crate) sending: Option<Sending>,
     /// The script being sent.
     pub(crate) runbook_run: Option<Run>,
+    /// Which tabs the strip shows: the sidebar's choice (groups design §5.1).
+    filter: TabFilter,
     _events: Task<()>,
 }
 
@@ -133,6 +135,7 @@ impl NexusView {
             history: History::default(),
             sending: None,
             runbook_run: None,
+            filter: TabFilter::All,
             _events: task,
         }
     }
@@ -360,6 +363,54 @@ impl NexusView {
         &self.tabs
     }
 
+    pub fn filter(&self) -> &TabFilter {
+        &self.filter
+    }
+
+    /// The sidebar's choice: which tabs the strip shows, and the broadcast
+    /// target with it (`Terminal` is all tabs, a group its tabs, `Lainnya`
+    /// the tabs in no group as they are now).
+    pub fn set_filter(&mut self, filter: TabFilter, cx: &mut Context<Self>) {
+        match &filter {
+            TabFilter::All => self.selection.select_all(),
+            TabFilter::Group(id) => self.selection.pick_group(id),
+            TabFilter::Others => {
+                let groups = self.workspace.groups();
+                let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+                let strip = self.strip_tabs();
+                let hidden = hidden_tabs(&TabFilter::Others, &groups.groups(), &strip);
+                self.selection.pick_only(strip.iter().map(|t| t.session).filter(|s| !hidden.contains(s)).collect());
+            }
+        }
+        self.filter = filter;
+        self.refresh_filter();
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Hides the tabs the choice leaves out. A group that is gone (or groups
+    /// that cannot be read) is `Terminal` again, the target untouched; ticked
+    /// groups that are gone leave the broadcast target.
+    fn refresh_filter(&mut self) {
+        let groups = self.workspace.groups();
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        let readable = groups.is_on() && groups.broken().is_none();
+        let gone = match &self.filter {
+            TabFilter::All => false,
+            TabFilter::Group(id) => !readable || groups.get(id).is_none(),
+            TabFilter::Others => !readable,
+        };
+        if gone {
+            self.filter = TabFilter::All;
+        }
+        if readable {
+            self.selection.retain_groups(|id| groups.get(id).is_some());
+        }
+        let hidden = hidden_tabs(&self.filter, &groups.groups(), &self.strip_tabs());
+        drop(groups);
+        self.tabs.set_hidden(hidden);
+    }
+
     /// Every open tab as the strip shows it: the left pane, then the right.
     pub fn strip_tabs(&self) -> Vec<TabRow> {
         let tabs = self.tabs.left().iter().chain(self.tabs.right());
@@ -415,6 +466,13 @@ impl NexusView {
         match self.workspace.open_session(profile_id, OPEN_GRID) {
             Ok(session) => {
                 self.tabs.open_at(pane, at, Tab { session, profile_id: profile_id.to_string(), title });
+                // A tab the choice would hide shows every tab again; the
+                // broadcast target stays (only a choice of the person moves it).
+                self.refresh_filter();
+                if self.tabs.is_hidden(session) {
+                    self.filter = TabFilter::All;
+                    self.refresh_filter();
+                }
                 self.focus_pending = true;
                 cx.notify();
                 Some(session)
@@ -542,11 +600,7 @@ impl NexusView {
 
     /// The tab its pane shows, if any.
     fn shown(&self, pane: Pane) -> Option<SessionId> {
-        let tabs = self.tabs.tabs(pane);
-        if tabs.is_empty() {
-            return None;
-        }
-        Some(tabs[self.tabs.active(pane).unwrap_or(0).min(tabs.len() - 1)].session)
+        self.tabs.shown_tab(pane).map(|t| t.session)
     }
 
     /// The terminal of the focused pane's shown tab.
@@ -856,12 +910,13 @@ impl NexusView {
         let tab_width = {
             let settings = self.workspace.settings();
             let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
-            tab_width(settings.get().nexus_tab_width, strip_width, tabs.len(), pad)
+            tab_width(settings.get().nexus_tab_width, strip_width, self.tabs.shown_indices(pane).len(), pad)
         };
         let prefix = if right { "nexus-tab-right" } else { "nexus-tab" };
         let items: Vec<AnyElement> = tabs
             .iter()
             .enumerate()
+            .filter(|(_, t)| !self.tabs.is_hidden(t.session))
             .map(|(i, t)| self.render_tab(t, format!("{prefix}-{i}"), active == Some(i), tab_width, style, p, body, cx))
             .collect();
         // The list takes what its tabs need and no more than the strip has
@@ -971,7 +1026,19 @@ impl NexusView {
     /// `_buildPaneStack`: the active tab's body.
     fn pane_body(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs.tabs(pane);
-        let body = if tabs.is_empty() {
+        let hint = match &self.filter {
+            TabFilter::Group(id) if pane == Pane::Left && self.tabs.shown_indices(pane).is_empty() => {
+                let groups = self.workspace.groups();
+                let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+                groups.get(id).map(|g| g.name.clone())
+            }
+            _ => None,
+        };
+        let body = if let Some(name) = hint {
+            empty_pane_state(format!("No open tabs in {name}. Double-click the group to open its sessions."), p)
+                .debug_selector(|| "nexus-empty-filter".to_string())
+                .into_any_element()
+        } else if tabs.is_empty() {
             let message = if pane == Pane::Right {
                 "Split view active. Open an SSH client to display here."
             } else {
@@ -996,7 +1063,8 @@ impl NexusView {
 }
 
 /// `_buildEmptyPaneState`.
-fn empty_pane_state(message: &'static str, p: &AppPalette) -> Div {
+fn empty_pane_state(message: impl Into<SharedString>, p: &AppPalette) -> Div {
+    let message: SharedString = message.into();
     div()
         .size_full()
         .p(px(24.0))
@@ -1034,6 +1102,7 @@ fn empty_state(p: &AppPalette) -> Div {
 
 impl Render for NexusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_filter();
         self.follow_fullscreen(window, cx);
         self.sync_terminals(window, cx);
         let theme = cx.global::<Theme>();
@@ -2080,6 +2149,135 @@ mod tests {
         let labels = crate::widgets::menu::top_menu_labels(&root, cx);
         assert!(labels.contains(&"Close Tab".to_string()), "{labels:?}");
         assert!(!labels.contains(&"Add to group…".to_string()), "{labels:?}");
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    // ---- the sidebar's choice (session groups design §5.1) ----
+
+    fn local(ws: &Workspace, id: &str) -> String {
+        let mut p = nexus_core::sessions::model::SessionProfile::new(id.into(), id.into(), chrono::Local::now().naive_local());
+        p.protocol = nexus_core::sessions::model::SessionProtocol::Local;
+        ws.sessions().lock().unwrap().create_session(p).unwrap().id
+    }
+
+    fn make_group(ws: &Workspace, name: &str, members: &[&str]) -> String {
+        let sessions = members.iter().map(|s| s.to_string()).collect();
+        ws.apply_group_ops(&[nexus_core::groups::GroupOp::Create { name: name.into(), sessions }]).unwrap()[0].clone()
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.refresh().unwrap();
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+    }
+
+    /// Tabs `a1, b1, a2` (left) and group A = {a1, a2}.
+    fn grouped(cx: &mut TestAppContext) -> (Entity<Root>, Entity<NexusView>, Workspace, String, &mut VisualTestContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        for id in ["a1", "b1", "a2"] {
+            local(&ws, id);
+            view.update(cx, |v, cx| v.open_profile(id, cx)).expect("the tab opens");
+            cx.run_until_parked();
+        }
+        let a = make_group(&ws, "A", &["a1", "a2"]);
+        draw(cx);
+        (root, view, ws, a, cx)
+    }
+
+    fn picked(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |v, _| {
+            let (l, r, g) = v.tab_sets();
+            let sets = nexus_core::broadcast::TabSets { left: &l, right: &r, grouped: &g };
+            let all = v.strip_tabs();
+            v.selection.selected(&sets).into_iter().map(|s| all.iter().find(|t| t.session == s).unwrap().profile_id.clone()).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn picking_a_group_shows_its_tabs_and_targets_it(cx: &mut TestAppContext) {
+        let (_root, view, _ws, a, cx) = grouped(cx);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a.clone()), cx));
+        draw(cx);
+        assert!(cx.debug_bounds("nexus-tab-0").is_some());
+        assert!(cx.debug_bounds("nexus-tab-1").is_none(), "b1 is hidden");
+        assert!(cx.debug_bounds("nexus-tab-2").is_some());
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Groups);
+        assert_eq!(picked(&view, cx), ["a1", "a2"]);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::All, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("nexus-tab-1").is_some());
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::All);
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn picking_a_group_shows_a_member_in_each_pane(cx: &mut TestAppContext) {
+        let (_root, view, _ws, a, cx) = grouped(cx);
+        view.update(cx, |v, _| v.tabs.select(Pane::Left, 1));
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a), cx));
+        draw(cx);
+        let shown = view.read_with(cx, |v, _| v.tabs().shown_tab(Pane::Left).map(|t| t.profile_id.clone()));
+        assert_eq!(shown.as_deref(), Some("a1"));
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn opening_a_tab_outside_the_group_shows_every_tab(cx: &mut TestAppContext) {
+        let (_root, view, ws, a, cx) = grouped(cx);
+        local(&ws, "b2");
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a), cx));
+        draw(cx);
+        view.update(cx, |v, cx| v.open_profile("b2", cx)).expect("b2 opens");
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.filter().clone()), TabFilter::All);
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Groups, "the target stays");
+        assert!(cx.debug_bounds("nexus-tab-3").is_some());
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn a_group_deleted_elsewhere_leaves_the_target(cx: &mut TestAppContext) {
+        let (_root, view, ws, a, cx) = grouped(cx);
+        let b = make_group(&ws, "B", &["b1"]);
+        view.update(cx, |v, _| {
+            v.selection.toggle_group(&a);
+            v.selection.toggle_group(&b);
+        });
+        ws.apply_group_ops(&[nexus_core::groups::GroupOp::Delete { id: b }]).unwrap();
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.selection.groups().iter().cloned().collect::<Vec<_>>()), [a.clone()]);
+        let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
+        std::fs::write(&file, "{ not json").unwrap();
+        ws.groups().lock().unwrap().reload();
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.selection.groups().len()), 1, "an unreadable file keeps the ticks");
+        assert!(view.read_with(cx, |v, _| v.command_targets()).is_empty());
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn deleting_the_picked_group_shows_every_tab(cx: &mut TestAppContext) {
+        let (_root, view, ws, a, cx) = grouped(cx);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(a.clone()), cx));
+        ws.apply_group_ops(&[nexus_core::groups::GroupOp::Delete { id: a }]).unwrap();
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.filter().clone()), TabFilter::All);
+        assert!(cx.debug_bounds("nexus-tab-1").is_some());
+        assert_eq!(view.read_with(cx, |v, _| v.selection.target()), BroadcastTarget::Custom);
+        assert!(picked(&view, cx).is_empty(), "None, not All");
+        view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_group_shows_the_hint(cx: &mut TestAppContext) {
+        let (_root, view, ws, _a, cx) = grouped(cx);
+        let c = make_group(&ws, "C", &[]);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(c), cx));
+        draw(cx);
+        assert!(cx.debug_bounds("nexus-empty-filter").is_some());
+        assert!(cx.debug_bounds("nexus-tab-0").is_none());
         view.update(cx, |v, cx| v.close_all(cx));
     }
 }
