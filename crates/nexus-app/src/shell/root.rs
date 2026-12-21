@@ -1455,9 +1455,11 @@ mod shortcut_tests {
         click("title-explorer", cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("sidebar").is_none(), "no sidebar on the File Explorer");
+        assert!(cx.debug_bounds("title-sidebar").is_none(), "nor its button");
         click("title-terminal", cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("sidebar").is_some(), "back with the Terminal");
+        assert!(cx.debug_bounds("title-sidebar").is_some());
         assert!(root.read_with(cx, |r, _| r.sidebar_visible));
     }
 

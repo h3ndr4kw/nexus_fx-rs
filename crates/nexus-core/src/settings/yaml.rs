@@ -743,6 +743,9 @@ mod tests {
         let out = render_settings(&Settings { app_theme: AppTheme::ZedOneDark, ..Default::default() });
         assert!(out.contains("app_theme: \"zed_one_dark\"\n"), "{out}");
         assert_eq!(parse_settings(&out).unwrap().app_theme, AppTheme::ZedOneDark);
+        let out = render_settings(&Settings { app_theme: AppTheme::ZedOneLight, ..Default::default() });
+        assert!(out.contains("app_theme: \"zed_one_light\"\n"), "{out}");
+        assert_eq!(parse_settings(&out).unwrap().app_theme, AppTheme::ZedOneLight);
     }
 
     #[test]

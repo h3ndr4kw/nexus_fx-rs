@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, svg,
@@ -235,10 +236,13 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
         // caption bar. The platform moves the window and toggles maximize
         // on double-click.
         .child(div().id("title-drag").flex_1().h_full().min_w_0().window_control_area(WindowControlArea::Drag))
-        .child(
-            hover_button("title-sidebar", p, 32.0, sidebar_icon, 16.0, text, sidebar_toggle_tooltip(state.sidebar_visible))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
-        )
+        // The File Explorer page has no sidebar, so no button for it.
+        .when(state.page != Page::FileExplorer, |d| {
+            d.child(
+                hover_button("title-sidebar", p, 32.0, sidebar_icon, 16.0, text, sidebar_toggle_tooltip(state.sidebar_visible))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
+            )
+        })
         .children(state.runbook.map(|visible| {
             let icon = if visible { IconName::SidebarRightOn } else { IconName::SidebarRightOff };
             div().ml(px(4.0)).child(hover_button("title-runbook", p, 32.0, icon, 16.0, text, RUNBOOK_TOOLTIP).on_click(cx.listener(

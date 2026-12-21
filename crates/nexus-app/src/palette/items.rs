@@ -38,6 +38,7 @@ pub fn theme_name(theme: AppTheme) -> &'static str {
         AppTheme::MonokaiPro => "Monokai Pro",
         AppTheme::GruvboxDark => "Gruvbox Dark",
         AppTheme::ZedOneDark => "Zed One Dark",
+        AppTheme::ZedOneLight => "Zed One Light",
         AppTheme::Light => "Light (White)",
     }
 }
@@ -190,7 +191,7 @@ mod tests {
     #[test]
     fn the_full_palette_lists_sessions_then_commands_then_one_theme_each() {
         let entries = all_entries(&sessions(), false);
-        assert_eq!(entries.len(), 4 + 3 + 18);
+        assert_eq!(entries.len(), 4 + 3 + 19);
         assert_eq!(entries[4], PaletteEntry::ShowKeyboardShortcuts);
         assert_eq!(entries[4].label(), "Show Keyboard Shortcuts");
         assert_eq!(entries[4].subtitle(), "All shortcuts for navigation, terminals, sessions and explorer (F1)");
@@ -203,9 +204,10 @@ mod tests {
         assert_eq!(entries[9].label(), "Set Theme: Light (White)");
         assert_eq!(entries[10].label(), "Set Theme: Light 2026");
         assert_eq!(entries[11].label(), "Set Theme: Light Modern");
-        assert_eq!(entries[12].label(), "Set Theme: Dark Modern");
-        assert_eq!(entries[21].label(), "Set Theme: Zed One Dark", "after One Dark Pro");
-        assert_eq!(entries[24].label(), "Set Theme: Gruvbox Dark");
+        assert_eq!(entries[12].label(), "Set Theme: Zed One Light", "after Light Modern");
+        assert_eq!(entries[13].label(), "Set Theme: Dark Modern");
+        assert_eq!(entries[22].label(), "Set Theme: Zed One Dark", "after One Dark Pro");
+        assert_eq!(entries[25].label(), "Set Theme: Gruvbox Dark");
     }
 
     #[test]
@@ -232,9 +234,9 @@ mod tests {
     fn theme_entries_filter_by_name_and_by_light_subtitle() {
         let entries = all_entries(&[], false);
         assert_eq!(labels(&entries, &filter(&entries, "tokyo")), ["Set Theme: Tokyo Night", "Set Theme: Tokyo Night Storm"]);
-        assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)", "Set Theme: Light 2026", "Set Theme: Light Modern"]);
-        assert_eq!(filter(&entries, "set theme").len(), 18);
-        assert_eq!(labels(&entries, &filter(&entries, "zed")), ["Set Theme: Zed One Dark"]);
+        assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)", "Set Theme: Light 2026", "Set Theme: Light Modern", "Set Theme: Zed One Light"]);
+        assert_eq!(filter(&entries, "set theme").len(), 19);
+        assert_eq!(labels(&entries, &filter(&entries, "zed")), ["Set Theme: Zed One Light", "Set Theme: Zed One Dark"]);
         assert_eq!(entries[2].icon(), IconName::VerticalSplitOutlined);
     }
 
@@ -243,6 +245,6 @@ mod tests {
         let mut names: Vec<_> = AppTheme::ALL.iter().map(|t| theme_name(*t)).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 19);
     }
 }

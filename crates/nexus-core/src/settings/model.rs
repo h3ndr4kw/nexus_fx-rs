@@ -25,6 +25,7 @@ dart_enum!(AppTheme {
     Light => "light", "",
     Light2026 => "light2026", "",
     LightModern => "lightModern", "",
+    ZedOneLight => "zedOneLight", "",
     DarkModern => "darkModern", "",
     CatppuccinMocha => "catppuccinMocha", "",
     CatppuccinMacchiato => "catppuccinMacchiato", "",

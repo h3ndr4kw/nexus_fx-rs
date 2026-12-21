@@ -114,8 +114,9 @@ Not there yet, though the Dart app's screen has them:
   to newer, `Esc` closes.
 - **Layout (the owner's, not Dart's):** the title bar has Terminal and File Explorer buttons beside the app's name,
   and Settings right of the full screen button; the left sidebar lists only `Terminal` (with its groups), and the
-  File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there is one theme
-  Dart lacks, `Zed One Dark` (Zed's default dark theme).
+  File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there are two themes
+  Dart lacks: `Zed One Dark` and `Zed One Light` (Zed's default themes). The title bar's sidebar button is not shown
+  on the File Explorer page.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
   open tabs and, dimmed, the members not open yet (a click opens one; the count is open/total), then `Lainnya`

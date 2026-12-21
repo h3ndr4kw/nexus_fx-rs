@@ -373,7 +373,7 @@ impl AppPalette {
 
 /// Base colours: background, surface, primary, accent, text, title,
 /// input border, error, success, warning (`_palettes` in `app_theme.dart`).
-const BASE_COLOURS: [(AppTheme, [u32; 10]); 18] = [
+const BASE_COLOURS: [(AppTheme, [u32; 10]); 19] = [
     (AppTheme::Antigravity, [0x0D0E12, 0x16181F, 0x60A5FA, 0x34D399, 0x9AA0A6, 0xE2E4E9, 0x232630, 0xF87171, 0x34D399, 0xFBBF24]),
     (AppTheme::CatppuccinMocha, [0x1E1E2E, 0x2A2B3D, 0x89B4FA, 0xF9E2AF, 0xCDD6F4, 0xCBA6F7, 0x45475A, 0xF38BA8, 0xA6E3A1, 0xFAB387]),
     (AppTheme::CatppuccinMacchiato, [0x24273A, 0x303446, 0x8AADF4, 0xEED49F, 0xCAD3F5, 0xC6A0F6, 0x494D64, 0xED8796, 0xA6DA95, 0xF5A97F]),
@@ -395,6 +395,9 @@ const BASE_COLOURS: [(AppTheme, [u32; 10]); 18] = [
     // panel, accent, type (cyan; keyword purple is under WCAG AA), muted text, text, border,
     // error (#D07277 lightened to WCAG AA on the panel), created,
     // warning from zed's assets/themes/one/one.json).
+    // Zed's "One Light" the same way (accent: type blue); every colour but the
+    // text darkened to WCAG AA on the panel (#EBEBEC).
+    (AppTheme::ZedOneLight, [0xFAFAFA, 0xEBEBEC, 0x3C5DDC, 0x316D9A, 0x58585A, 0x242529, 0xC9C9CA, 0xB8402F, 0x4A7340, 0x7C6713]),
     (AppTheme::ZedOneDark, [0x282C33, 0x2F343E, 0x74ADE8, 0x6EB4BF, 0xA9AFBC, 0xDCE0E5, 0x464B57, 0xD8898D, 0xA1C181, 0xDEC184]),
 ];
 
@@ -422,7 +425,7 @@ fn build(theme: AppTheme) -> AppPalette {
         error: c[7],
         success: c[8],
         warning: c[9],
-        is_light: matches!(theme, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern),
+        is_light: matches!(theme, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern | AppTheme::ZedOneLight),
         surface_secondary_override: surface_secondary.map(Rgba8::hex),
         muted_override: muted.map(Rgba8::hex),
         primary_text_override: primary_text.map(Rgba8::hex),
@@ -543,6 +546,15 @@ mod tests {
     }
 
     #[test]
+    fn zed_one_light_uses_zeds_colours() {
+        let p = palette(AppTheme::ZedOneLight);
+        let got = [p.background, p.surface, p.primary, p.accent, p.text, p.title, p.input_border, p.error, p.success, p.warning];
+        let want = [0xFAFAFA, 0xEBEBEC, 0x3C5DDC, 0x316D9A, 0x58585A, 0x242529, 0xC9C9CA, 0xB8402F, 0x4A7340, 0x7C6713];
+        assert_eq!(got, want.map(Rgba8::hex));
+        assert!(p.is_light);
+    }
+
+    #[test]
     fn zed_one_dark_uses_zeds_colours() {
         let p = palette(AppTheme::ZedOneDark);
         let got = [p.background, p.surface, p.primary, p.accent, p.text, p.title, p.input_border, p.error, p.success, p.warning];
@@ -553,8 +565,8 @@ mod tests {
 
     #[test]
     fn every_theme_matches_dart_base_colours() {
-        // Every Dart theme, and Zed One Dark (Rust only).
-        assert_eq!(AppTheme::ALL.len(), DART_BASE.len() + 1);
+        // Every Dart theme, and Zed One Dark and One Light (Rust only).
+        assert_eq!(AppTheme::ALL.len(), DART_BASE.len() + 2);
         for (theme, expect) in DART_BASE {
             let p = palette(theme);
             let got = [
@@ -641,7 +653,7 @@ mod tests {
     #[test]
     fn the_two_new_light_themes_are_light() {
         for (t, p) in all() {
-            let light = matches!(t, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern);
+            let light = matches!(t, AppTheme::Light | AppTheme::Light2026 | AppTheme::LightModern | AppTheme::ZedOneLight);
             assert_eq!(p.is_light, light, "{}", t.dart_name());
         }
         assert!(palette(AppTheme::Light2026).is_light && palette(AppTheme::LightModern).is_light);
