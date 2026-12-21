@@ -154,6 +154,10 @@ pub fn apply_delete(item: &ItemRef, m: &mut SessionManager) -> Result<(), Sessio
     }
 }
 
+fn session_ids(m: &SessionManager) -> Vec<String> {
+    m.sessions().iter().map(|s| s.id.clone()).collect()
+}
+
 /// A row being dragged (`_SessionDragPayload`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DragPayload {
@@ -507,15 +511,12 @@ impl SessionsDialog {
 
     fn finish_delete(&mut self, item: &ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.sessions.clone();
-        let gone: Vec<String> = match item {
-            ItemRef::Session(id) => vec![id.clone()],
-            ItemRef::Folder(id) => lock(&sessions).sessions_in_folder(id, true).iter().map(|s| s.id.clone()).collect(),
-        };
+        let before = session_ids(&lock(&sessions));
         let result = apply_delete(item, &mut lock(&sessions));
-        match result {
-            Err(e) => report_error("Cannot delete", &e, 4, window, cx),
-            Ok(()) => self.forget_in_groups(gone),
+        if let Err(e) = result {
+            report_error("Cannot delete", &e, 4, window, cx);
         }
+        self.forget_in_groups(before);
         self.list.refresh(&lock(&sessions));
         cx.notify();
     }
@@ -539,19 +540,25 @@ impl SessionsDialog {
 
     fn finish_delete_many(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.sessions.clone();
+        let before = session_ids(&lock(&sessions));
         let result = lock(&sessions).delete_sessions(ids);
-        match result {
-            Err(e) => report_error("Cannot delete", &e, 4, window, cx),
-            Ok(()) => self.forget_in_groups(ids.to_vec()),
+        if let Err(e) = result {
+            report_error("Cannot delete", &e, 4, window, cx);
         }
+        self.forget_in_groups(before);
         self.list.refresh(&lock(&sessions));
         cx.notify();
     }
 
-    /// Deleted sessions leave every group (design §4.4). Groups that cannot
-    /// be changed now (an unreadable file) keep them: the delete is done, and
-    /// ids of sessions that are gone are ignored wherever groups are used.
-    fn forget_in_groups(&self, sessions: Vec<String>) {
+    /// The sessions of `before` that a delete took (of any protocol, also
+    /// when it stopped part way) leave every group (design §4.4). Groups
+    /// that cannot be changed now (an unreadable file) keep them: the delete
+    /// is done, and ids of sessions that are gone are ignored on use.
+    fn forget_in_groups(&self, before: Vec<String>) {
+        let sessions: Vec<String> = {
+            let m = lock(&self.sessions);
+            before.into_iter().filter(|id| m.session(id).is_none()).collect()
+        };
         if !sessions.is_empty() {
             let _ = self.workspace.apply_group_ops(&[GroupOp::RemoveEverywhere { sessions }]);
         }
@@ -1913,6 +1920,22 @@ mod view_tests {
         assert_eq!(members(&root, &id, cx), ["id_s3"]);
         // A multi-selection delete too.
         dialog.update_in(cx, |d, window, cx| d.finish_delete_many(&["id_s3".to_string()], window, cx));
+        assert!(members(&root, &id, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn deleting_a_folder_removes_its_local_sessions_from_groups_too(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let prod = lock(&sessions).create_folder(None, "prod", "").unwrap().id;
+        let mut p = SessionProfile::new("id_sh".into(), "sh".into(), chrono::Local::now().naive_local());
+        p.protocol = SessionProtocol::Local;
+        p.parent_id = Some(prod.clone());
+        lock(&sessions).create_session(p).unwrap();
+        let id = new_group(&root, &["id_sh"], cx);
+        let dialog = open_dialog(&root, cx);
+        dialog.update_in(cx, |d, window, cx| d.finish_delete(&ItemRef::Folder(prod.clone()), window, cx));
+        assert!(lock(&sessions).session("id_sh").is_none());
         assert!(members(&root, &id, cx).is_empty());
     }
 

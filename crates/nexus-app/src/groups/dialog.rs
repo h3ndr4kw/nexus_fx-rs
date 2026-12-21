@@ -7,7 +7,7 @@ use gpui::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, SelectAll};
 use nexus_core::groups::{Group, GroupOp, GroupsError, edit_ops, name_problem};
 use nexus_core::workspace::Workspace;
 
@@ -199,14 +199,8 @@ impl GroupDialog {
                     self.picks.toggle(self.picks.cursor(), &shown);
                 }
             }
-            "a" if only_ctrl => {
-                let search_empty = self.search.read(cx).value().is_empty();
-                let in_search = self.search.read(cx).focus_handle(cx).is_focused(window);
-                if !(self.list_focus.is_focused(window) || (in_search && search_empty)) {
-                    return;
-                }
-                self.picks.pick_all(&shown);
-            }
+            // From the search box Ctrl+A arrives as `SelectAll` (`select_all`).
+            "a" if only_ctrl && self.list_focus.is_focused(window) => self.picks.pick_all(&shown),
             "enter" => {
                 if !e.is_held && !ctrl {
                     self.save(window, cx);
@@ -216,6 +210,18 @@ impl GroupDialog {
         }
         cx.notify();
         cx.stop_propagation();
+    }
+
+    /// Ctrl+A in the empty search box ticks every shown row; with text it
+    /// selects the text, and in the name field it is the field's own.
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.read(cx);
+        if search.value().is_empty() && search.focus_handle(cx).is_focused(window) {
+            let shown = self.shown_ids();
+            self.picks.pick_all(&shown);
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn render_row(&self, at: usize, row: &DialogRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -263,7 +269,9 @@ impl Render for GroupDialog {
         let body = div()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(Self::on_key))
+            // Before the fields: they bind ↑/↓ and Ctrl+A themselves.
+            .capture_key_down(cx.listener(Self::on_key))
+            .capture_action(cx.listener(Self::select_all))
             .child(label("Name"))
             .child(div().debug_selector(|| "group-dialog-name".into()).child(text_field(&self.name).dialog_style().padding(10.0, 8.0).text_size(13.0)))
             .when_some(problem, |d, problem| {
@@ -413,6 +421,34 @@ mod tests {
         click("group-dialog-ok".into(), cx);
         let got = members(&ws, "g");
         assert!(got.contains(&"sess_elsewhere".to_string()) && got.contains(&a) && got.contains(&b), "{got:?}");
+    }
+
+    #[gpui::test]
+    fn the_list_keys_work_from_the_name_and_search_fields(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = workspace(&root, cx);
+        for name in ["a", "b", "c"] {
+            session(&ws, name);
+        }
+        let d = open(&ws, GroupDialogMode::New { preset: vec![] }, &root, cx);
+        let rows = d.read_with(cx, |d, _| d.shown.len());
+        assert!(rows >= 3);
+        // The name field has the keyboard.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(d.read_with(cx, |d, _| d.picks.cursor()), 1);
+        cx.simulate_keystrokes("shift-down");
+        cx.run_until_parked();
+        assert_eq!(d.read_with(cx, |d, _| d.picks.count()), 2);
+        // Ctrl+A in the empty search box ticks every row.
+        focus_search(&d, cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        assert_eq!(d.read_with(cx, |d, _| d.picks.count()), rows);
+        // Typing still types.
+        cx.simulate_input("b c");
+        cx.run_until_parked();
+        assert_eq!(d.read_with(cx, |d, cx| d.search.read(cx).value().to_string()), "b c");
     }
 
     #[gpui::test]

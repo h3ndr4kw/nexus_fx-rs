@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
-use nexus_core::groups::GroupOp;
+use nexus_core::groups::{GroupOp, GroupsError};
 use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
@@ -74,8 +74,7 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
                 .child(svg().path(IconName::Add.path()).size(px(14.0)).text_color(p.primary.hsla()))
                 .child("New Group")
                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                    let ws = this.workspace().clone();
-                    GroupDialog::open(&ws, GroupDialogMode::New { preset: Vec::new() }, window, cx);
+                    dialog(GroupDialogMode::New { preset: Vec::new() })(this, window, cx)
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -108,13 +107,17 @@ fn group_block(
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name.clone()))
         .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(group.tabs.len().to_string()))
         // A press folds or unfolds; the second press of a double-click
-        // unfolds again and opens the members not open yet.
+        // leaves it unfolded and opens the members not open yet.
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                this.toggle_group(&id, cx);
-                if e.click_count >= 2 && id != OTHERS_ID {
-                    open_members(this, &id, window, cx);
+                if e.click_count >= 2 {
+                    this.unfold_group(&id, cx);
+                    if id != OTHERS_ID {
+                        open_members(this, &id, window, cx);
+                    }
+                } else {
+                    this.toggle_group(&id, cx);
                 }
             }),
         )
@@ -265,6 +268,9 @@ fn change(root: &mut Root, ops: &[GroupOp], cx: &mut Context<Root>) {
 /// The members of `group_id` not open yet, as tabs in the left pane; more
 /// than ten ask first.
 fn open_members(root: &mut Root, group_id: &str, window: &mut Window, cx: &mut Context<Root>) {
+    if !still_there(root, group_id, cx) {
+        return;
+    }
     let ids = {
         let ws = root.workspace().clone();
         let groups = ws.groups();
@@ -290,6 +296,25 @@ fn open_members(root: &mut Root, group_id: &str, window: &mut Window, cx: &mut C
             }
         });
     });
+}
+
+/// Reads the groups again; a group deleted on another PC meanwhile is an
+/// error toast (`The group "<name>" was deleted elsewhere.`) and leaves the
+/// sidebar.
+fn still_there(root: &mut Root, group_id: &str, cx: &mut Context<Root>) -> bool {
+    let gone = {
+        let groups = root.workspace().groups();
+        let mut groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        let name = groups.get(group_id).map_or_else(|| group_id.to_string(), |g| g.name.clone());
+        groups.reload();
+        groups.get(group_id).is_none().then_some(name)
+    };
+    if let Some(name) = gone {
+        root.show_toast(GroupsError::Gone(name).to_string().into(), ToastKind::Error, Duration::from_secs(4), cx);
+        cx.notify();
+        return false;
+    }
+    true
 }
 
 fn open_all(root: &mut Root, ids: &[String], cx: &mut Context<Root>) {
@@ -350,10 +375,15 @@ fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>)
         .danger();
     let this = cx.entity().downgrade();
     let ops = vec![GroupOp::Delete { id: id.to_string() }];
+    let id = id.to_string();
     window.defer(cx, move |window, cx| {
         app_confirm(window, cx, spec, move |delete, _, cx| {
             if delete {
-                let _ = this.update(cx, |r, cx| change(r, &ops, cx));
+                let _ = this.update(cx, |r, cx| {
+                    if still_there(r, &id, cx) {
+                        change(r, &ops, cx);
+                    }
+                });
             }
         });
     });
@@ -630,6 +660,65 @@ mod tests {
         let toast = root.read_with(cx, |r, _| r.toast_text()).map(|t| t.to_string()).unwrap_or_default();
         assert!(toast.contains("was deleted elsewhere."), "{toast}");
         assert!(!shown(format!("group-row-{id}"), cx));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn clicking_new_group_opens_the_dialog(cx: &mut TestAppContext) {
+        let (root, _ws, _view, cx) = setup(cx);
+        assert!(shown("group-new".into(), cx));
+        click("group-new".into(), cx);
+        assert!(crate::shell::root::test_support::top_modal::<GroupDialog>(&root, cx).is_some());
+    }
+
+    fn toast(root: &Entity<Root>, cx: &mut VisualTestContext) -> String {
+        root.read_with(cx, |r, _| r.toast_text()).map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    fn delete_elsewhere(ws: &Workspace) {
+        let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
+        std::fs::write(&file, r#"{"format":"nxgroups","version":1,"groups":[]}"#).unwrap();
+    }
+
+    #[gpui::test]
+    fn opening_a_group_deleted_elsewhere_reports_it(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let id = group(&ws, "app", &[&s1, &s2]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        delete_elsewhere(&ws);
+        double_click(format!("group-row-{id}"), cx);
+        assert_eq!(tab_count(&view, cx), 0);
+        assert!(toast(&root, cx).contains("was deleted elsewhere."), "{}", toast(&root, cx));
+        assert!(!shown(format!("group-row-{id}"), cx));
+    }
+
+    #[gpui::test]
+    fn deleting_a_group_deleted_elsewhere_reports_it(cx: &mut TestAppContext) {
+        let (root, ws, _view, cx) = setup(cx);
+        let s1 = session(&ws, "a1");
+        let id = group(&ws, "app", &[&s1]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        delete_elsewhere(&ws);
+        right_click(format!("group-row-{id}"), cx);
+        click("popup-menu-row-4".into(), cx);
+        click("confirm-ok".into(), cx);
+        assert!(toast(&root, cx).contains("was deleted elsewhere."), "{}", toast(&root, cx));
+        assert!(!shown(format!("group-row-{id}"), cx));
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_folded_group_leaves_it_open(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let t1 = open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1, &s2]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        click(format!("group-row-{id}"), cx);
+        assert!(!shown(format!("group-tab-{id}-{}", t1.0), cx), "folded");
+        double_click(format!("group-row-{id}"), cx);
+        assert_eq!(tab_count(&view, cx), 2);
+        assert!(shown(format!("group-tab-{id}-{}", t1.0), cx), "unfolded after the double-click");
         done(&view, cx);
     }
 

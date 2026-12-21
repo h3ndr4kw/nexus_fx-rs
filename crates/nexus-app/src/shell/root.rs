@@ -516,6 +516,11 @@ impl Root {
         self.group_collapsed.contains(id)
     }
 
+    pub(crate) fn unfold_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.group_collapsed.remove(id);
+        cx.notify();
+    }
+
     /// Folds or unfolds a sidebar group.
     pub(crate) fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.group_collapsed.remove(id) {
