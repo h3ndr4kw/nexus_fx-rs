@@ -2247,7 +2247,7 @@ mod tests {
         });
         ws.apply_group_ops(&[nexus_core::groups::GroupOp::Delete { id: b }]).unwrap();
         draw(cx);
-        assert_eq!(view.read_with(cx, |v, _| v.selection.groups().iter().cloned().collect::<Vec<_>>()), [a.clone()]);
+        assert_eq!(view.read_with(cx, |v, _| v.selection.groups().iter().cloned().collect::<Vec<_>>()), std::slice::from_ref(&a));
         let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
         std::fs::write(&file, "{ not json").unwrap();
         ws.groups().lock().unwrap().reload();
