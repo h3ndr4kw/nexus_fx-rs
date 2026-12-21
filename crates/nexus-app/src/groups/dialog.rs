@@ -15,6 +15,8 @@ use crate::assets::IconName;
 use crate::groups::model::{DialogRow, dialog_rows, row_matches};
 use crate::groups::picks::Picks;
 use crate::groups::report;
+use crate::groups::sidebar::open_new_members;
+use crate::shell::root::Root;
 use crate::theme::Theme;
 use crate::widgets::app_dialog::{AppDialogSpec, app_button, app_dialog, dialog_layer};
 use crate::widgets::dialog::{close_modal_view, open_modal};
@@ -155,9 +157,12 @@ impl GroupDialog {
             return;
         }
         let name = self.name.read(cx).value().trim().to_string();
+        let mut created = None;
         let ops = match &self.before {
             None => {
-                let sessions = self.rows.iter().filter(|r| self.picks.is_picked(&r.id)).map(|r| r.id.clone()).collect();
+                let sessions: Vec<String> =
+                    self.rows.iter().filter(|r| self.picks.is_picked(&r.id)).map(|r| r.id.clone()).collect();
+                created = Some(sessions.clone());
                 vec![GroupOp::Create { name, sessions }]
             }
             Some(before) => {
@@ -170,6 +175,12 @@ impl GroupDialog {
                 let view: AnyView = cx.entity().into();
                 close_modal_view(window, cx, &view);
                 window.refresh();
+                // A new group's sessions open as tabs.
+                if let (Some(ids), Some(Some(root))) = (created, window.root::<Root>()) {
+                    window.defer(cx, move |window, cx| {
+                        root.update(cx, |r, cx| open_new_members(r, ids, window, cx));
+                    });
+                }
             }
             Err(e) => {
                 self.error = Some(e.to_string());
@@ -325,7 +336,6 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use nexus_core::sessions::model::SessionProfile;
 
-    use crate::shell::root::Root;
     use crate::shell::root::test_support::{root_window, top_modal};
 
     use super::*;
@@ -373,6 +383,7 @@ mod tests {
     #[gpui::test]
     fn create_saves_ticks_hidden_by_the_search(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
+        cx.executor().allow_parking();
         let ws = workspace(&root, cx);
         let app = session(&ws, "kng1-app01");
         session(&ws, "kng1-db01");
@@ -392,7 +403,12 @@ mod tests {
         cx.run_until_parked();
         click("group-dialog-ok".into(), cx);
         assert!(top_modal::<GroupDialog>(&root, cx).is_none());
-        assert_eq!(members(&ws, "kng1"), [app, web]);
+        assert_eq!(members(&ws, "kng1"), [app.clone(), web.clone()]);
+        let view = root.read_with(cx, |r, _| r.nexus().clone());
+        let open: Vec<String> = view.read_with(cx, |v, _| v.strip_tabs().into_iter().map(|t| t.profile_id).collect());
+        assert_eq!(open, [app, web], "the new group's sessions open");
+        view.update(cx, |v, cx| v.close_all(cx));
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -449,6 +465,27 @@ mod tests {
         cx.simulate_input("b c");
         cx.run_until_parked();
         assert_eq!(d.read_with(cx, |d, cx| d.search.read(cx).value().to_string()), "b c");
+    }
+
+    #[gpui::test]
+    fn creating_a_group_opens_its_sessions(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.executor().allow_parking();
+        let ws = workspace(&root, cx);
+        let (a, b) = (session(&ws, "a"), session(&ws, "b"));
+        let view = root.read_with(cx, |r, _| r.nexus().clone());
+        view.update(cx, |v, cx| v.open_profile(&a, cx)).expect("a opens");
+        cx.run_until_parked();
+        let d = open(&ws, GroupDialogMode::New { preset: vec![a.clone(), b.clone()] }, &root, cx);
+        d.update_in(cx, |d, window, cx| {
+            d.name.update(cx, |s, cx| s.set_value("app", window, cx));
+            d.save(window, cx);
+        });
+        cx.run_until_parked();
+        let open: Vec<String> = view.read_with(cx, |v, _| v.strip_tabs().into_iter().map(|t| t.profile_id).collect());
+        assert_eq!(open, vec![a, b], "the missing member opens; a stays one tab");
+        view.update(cx, |v, cx| v.close_all(cx));
+        cx.run_until_parked();
     }
 
     #[gpui::test]

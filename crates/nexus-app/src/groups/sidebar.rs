@@ -18,6 +18,7 @@ use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
 use crate::shell::root::Root;
 use crate::shell::sidebar::nav_item_look;
+use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::palette::AppPalette;
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
@@ -28,9 +29,16 @@ pub const OTHERS_ID: &str = "__others";
 
 const OTHERS_LABEL: &str = "Lainnya";
 
+/// What the sidebar shows of the groups: the `+` at the right end of the
+/// `Terminal` row (none while groups are off) and the section under it.
+pub struct GroupSection {
+    pub add: Option<AnyElement>,
+    pub body: AnyElement,
+}
+
 /// The section: a notice line when there is one; unless groups are off, the
-/// groups with their open tabs, `Lainnya` and `+ New Group`.
-pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>) -> AnyElement {
+/// groups with their open tabs and `Lainnya`, and the `+` for a new group.
+pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>) -> GroupSection {
     let ws = root.workspace().clone();
     let groups = ws.groups();
     let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,7 +66,7 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         );
     }
     if off {
-        return section.into_any_element();
+        return GroupSection { add: None, body: section.into_any_element() };
     }
     for group in &model.groups {
         section = section.child(group_block(root, group, active, blocked, p, cx));
@@ -67,19 +75,40 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), tabs: model.others.clone() };
         section = section.child(group_block(root, &others, active, blocked, p, cx));
     }
-    section
-        .child(
-            row_base("group-new".into(), 22.0, p)
-                .text_color(p.primary.hsla())
-                .child(svg().path(IconName::Add.path()).size(px(14.0)).text_color(p.primary.hsla()))
-                .child("New Group")
-                .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                    dialog(GroupDialogMode::New { preset: Vec::new() })(this, window, cx)
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e: &MouseDownEvent, window, cx| new_group_menu(this, e.position, blocked, window, cx)),
-                ),
+    GroupSection { add: Some(add_button(blocked, p, cx)), body: section.into_any_element() }
+}
+
+/// The `+` in the `Terminal` row: a click opens `New Group`, a right-click
+/// offers `Save open tabs as group…` too. Neither reaches the row.
+fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyElement {
+    let hover = p.text.with_alpha(0.08);
+    div()
+        .id("group-new")
+        .debug_selector(|| "group-new".into())
+        .size(px(22.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover.hsla()))
+        .tooltip(dart_tooltip("New Group"))
+        .tooltip_show_delay(Duration::from_millis(300))
+        .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(p.primary.hsla()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                dialog(GroupDialogMode::New { preset: Vec::new() })(this, window, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                new_group_menu(this, e.position, blocked, window, cx)
+            }),
         )
         .into_any_element()
 }
@@ -281,6 +310,18 @@ fn open_members(root: &mut Root, group_id: &str, window: &mut Window, cx: &mut C
         let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
         members_to_open(group, &sessions, &strip)
     };
+    open_sessions(root, ids, window, cx);
+}
+
+/// Opens the sessions of `ids` that have no tab yet, after asking when they
+/// are many (a new group's members, design §5).
+pub fn open_new_members(root: &mut Root, ids: Vec<String>, window: &mut Window, cx: &mut Context<Root>) {
+    let open: HashSet<String> = root.nexus().read(cx).strip_tabs().into_iter().map(|t| t.profile_id).collect();
+    let ids = ids.into_iter().filter(|id| !open.contains(id)).collect();
+    open_sessions(root, ids, window, cx);
+}
+
+fn open_sessions(root: &mut Root, ids: Vec<String>, window: &mut Window, cx: &mut Context<Root>) {
     if ids.is_empty() {
         return;
     }
@@ -667,6 +708,10 @@ mod tests {
     fn clicking_new_group_opens_the_dialog(cx: &mut TestAppContext) {
         let (root, _ws, _view, cx) = setup(cx);
         assert!(shown("group-new".into(), cx));
+        let terminal = cx.debug_bounds("Terminal").expect("the Terminal row");
+        let plus = cx.debug_bounds("group-new").expect("the + button");
+        assert!(terminal.contains(&plus.origin) && terminal.contains(&plus.bottom_right()), "+ sits in the Terminal row");
+        assert!(plus.size.width < px(30.0), "only the + icon");
         click("group-new".into(), cx);
         assert!(crate::shell::root::test_support::top_modal::<GroupDialog>(&root, cx).is_some());
     }

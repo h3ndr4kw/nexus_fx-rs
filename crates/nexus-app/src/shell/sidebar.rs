@@ -78,10 +78,14 @@ pub fn render_sidebar(
     focused: Option<usize>,
     focus: &FocusHandle,
     p: &AppPalette,
-    groups: Option<AnyElement>,
+    groups: Option<crate::groups::sidebar::GroupSection>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
     let compact = is_compact(width);
+    let (add, groups) = match groups {
+        Some(g) => (g.add, Some(g.body)),
+        None => (None, None),
+    };
     div()
         .debug_selector(|| "sidebar".to_string())
         .id("sidebar")
@@ -100,7 +104,7 @@ pub fn render_sidebar(
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, current, focused == Some(0), p, cx))
+        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, current, focused == Some(0), p, add, cx))
         // The session groups under Terminal (2026-12-21 session groups
         // design §5): they scroll inside the sidebar when long.
         .when_some(groups, |d, groups| {
@@ -114,11 +118,12 @@ pub fn render_sidebar(
             current,
             focused == Some(1),
             p,
+            None,
             cx,
         ))
 }
 
-/// One sidebar item, which selects `page`.
+/// One sidebar item, which selects `page`; `trailing` sits at its right end.
 #[allow(clippy::too_many_arguments)]
 fn nav_item(
     page: Page,
@@ -128,6 +133,7 @@ fn nav_item(
     current: Page,
     focused: bool,
     p: &AppPalette,
+    trailing: Option<AnyElement>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
     let selected = current == page;
@@ -181,6 +187,7 @@ fn nav_item(
                     .text_color(label_color.hsla())
                     .child(label),
             )
+            .children(trailing)
     }
 }
 
