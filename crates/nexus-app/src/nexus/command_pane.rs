@@ -10,7 +10,7 @@ use gpui::{
     ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
-use nexus_core::broadcast::{BroadcastTarget, destructive_lines};
+use nexus_core::broadcast::{BroadcastTarget, TabSets, destructive_lines};
 use nexus_core::connection::ConnectionStatus;
 use nexus_core::runbook::run::{self, RunOptions};
 use nexus_core::workspace::SessionId;
@@ -116,7 +116,7 @@ impl NexusView {
     /// is nothing to send to.
     pub(crate) fn command_tabs_closed(&mut self, cx: &mut Context<Self>) {
         let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-        self.selection.prune(&left, &right);
+        self.selection.prune(&TabSets { left: &left, right: &right, grouped: &[] });
         if left.is_empty() && right.is_empty() {
             self.selection.select_all();
             self.hide_command_pane(cx);
@@ -130,7 +130,7 @@ impl NexusView {
     /// The connected sessions a command would go to now.
     pub(crate) fn command_targets(&self) -> Vec<SessionId> {
         let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-        let mut targets = self.selection.targets(&left, &right, self.tabs().is_split());
+        let mut targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &[] }, self.tabs().is_split());
         targets.retain(|&id| self.is_connected(id));
         targets
     }
@@ -141,7 +141,7 @@ impl NexusView {
         let mut targets = self.command_targets();
         if targets.is_empty() {
             let (left, right) = (ids(self.tabs().left()), ids(self.tabs().right()));
-            targets = self.selection.targets(&left, &right, self.tabs().is_split());
+            targets = self.selection.targets(&TabSets { left: &left, right: &right, grouped: &[] }, self.tabs().is_split());
             targets.retain(|&id| matches!(self.workspace().status(id), Some(ConnectionStatus::Connecting)));
         }
         targets
@@ -154,6 +154,7 @@ impl NexusView {
             BroadcastTarget::Left => "left",
             BroadcastTarget::Right => "right",
             BroadcastTarget::Custom => "custom",
+            BroadcastTarget::Groups => "groups",
         };
         let tabs = self.tabs().left().len() + self.tabs().right().len();
         format!(
@@ -164,7 +165,7 @@ impl NexusView {
 
     /// Every tab picked, connected or not: the marks of the picker.
     fn command_picked(&self) -> Vec<SessionId> {
-        self.selection.selected(&ids(self.tabs().left()), &ids(self.tabs().right()))
+        self.selection.selected(&TabSets { left: &ids(self.tabs().left()), right: &ids(self.tabs().right()), grouped: &[] })
     }
 
     pub(crate) fn command_text(&self, cx: &gpui::App) -> String {
@@ -193,6 +194,7 @@ impl NexusView {
                 BroadcastTarget::Left => "left pane",
                 BroadcastTarget::Right => "right pane",
                 BroadcastTarget::Custom => "selected targets",
+                BroadcastTarget::Groups => "the selected groups",
                 BroadcastTarget::All => "active",
             };
             let text = format!("No connected SSH sessions in {place} to send command.");
@@ -372,7 +374,7 @@ impl NexusView {
                         .hover(|s| s.bg(p.primary.with_alpha(0.1).hsla()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             let (left, right) = (ids(this.tabs().left()), ids(this.tabs().right()));
-                            this.selection.toggle(session, &left, &right);
+                            this.selection.toggle(session, &TabSets { left: &left, right: &right, grouped: &[] });
                             this.set_picker(false, window, cx);
                         }))
                         .child(
@@ -704,7 +706,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, cx| {
             let (left, right) = (ids(v.tabs().left()), ids(v.tabs().right()));
-            v.selection.toggle(left[0], &left, &right);
+            v.selection.toggle(left[0], &TabSets { left: &left, right: &right, grouped: &[] });
             assert_eq!(v.selection.target(), BroadcastTarget::Right);
             v.toggle_split(cx);
         });
