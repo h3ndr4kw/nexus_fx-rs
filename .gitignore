@@ -2,3 +2,5 @@
 /bin
 /.superpowers
 /dist
+/.claude
+/config
