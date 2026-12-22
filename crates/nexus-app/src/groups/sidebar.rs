@@ -8,8 +8,9 @@ use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
+use nexus_core::connection::ConnectionStatus;
 use nexus_core::groups::{GroupOp, GroupsError};
-use nexus_core::workspace::Workspace;
+use nexus_core::workspace::{SessionId, Workspace};
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
@@ -207,24 +208,67 @@ fn group_block(
             block = block.child(tab_row(&group.id, tab, dot, active == Some(tab.session), remove, blocked, p, cx));
         }
         for (profile, name) in members.map(|m| m.0.as_slice()).unwrap_or_default() {
-            block = block.child(member_row(&group.id, profile, name, p, cx));
+            let selected = root.selected_member().is_some_and(|(g, s)| *g == group.id && s == profile);
+            block = block.child(member_row(&group.id, profile, name, selected, p, cx));
         }
     }
     block.into_any_element()
 }
 
-/// A member with no tab yet, dimmed; a click picks the group and opens it.
-fn member_row(group: &str, profile: &str, name: &str, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+/// A member with no tab yet, dimmed. One click selects it; a double-click
+/// (or `Connect` on the right button) picks the group and opens it (owner,
+/// 2026-12-22).
+fn member_row(group: &str, profile: &str, name: &str, selected: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
     let (owner, profile_id) = (group.to_string(), profile.to_string());
+    let (menu_owner, menu_profile) = (owner.clone(), profile_id.clone());
+    let look = nav_item_look(selected, false, false, p);
     row_base(format!("group-member-{group}-{profile}"), 34.0, p)
-        .text_color(p.dim_text(0.5).hsla())
+        .text_color(if selected { p.primary_text().hsla() } else { p.dim_text(0.5).hsla() })
+        .when_some(look.fill.filter(|_| selected), |d, fill| d.bg(fill.hsla()))
         .child(div().size(px(6.0)).flex_none().rounded_full().border_1().border_color(p.dim_text(0.4).hsla()))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.to_string()))
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            pick(this, &owner, cx);
-            this.nexus().clone().update(cx, |view, cx| view.open_profile(&profile_id, cx));
-            cx.notify();
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                if e.click_count >= 2 {
+                    connect_member(this, &owner, &profile_id, cx);
+                } else {
+                    this.select_member(Some((owner.clone(), profile_id.clone())), cx);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.select_member(Some((menu_owner.clone(), menu_profile.clone())), cx);
+                let (owner, profile) = (menu_owner.clone(), menu_profile.clone());
+                let connect = on_root(cx, move |r, _, cx| connect_member(r, &owner, &profile, cx));
+                show_menu(e.position, vec![action("Connect", IconName::PlayArrow, true, false, connect)], window, cx);
+            }),
+        )
+}
+
+/// Opens a member's session as a tab under its group, picked.
+fn connect_member(root: &mut Root, group: &str, profile: &str, cx: &mut Context<Root>) {
+    pick(root, group, cx);
+    root.nexus().clone().update(cx, |view, cx| view.open_profile(profile, cx));
+    cx.notify();
+}
+
+/// `Connect` or `Disconnect` for a tab, as its session is now: a session that
+/// is connected or connecting can be disconnected (the tab stays), any other
+/// connects again.
+fn connection_item(root: &Root, session: SessionId, cx: &mut Context<Root>) -> MenuItem {
+    let live = matches!(root.workspace().status(session), Some(ConnectionStatus::Connected { .. } | ConnectionStatus::Connecting));
+    if live {
+        let click = on_root(cx, move |r, _, _| {
+            let _ = r.workspace().disconnect_session(session);
+        });
+        action("Disconnect", IconName::Logout, true, false, click)
+    } else {
+        let click = on_root(cx, move |r, _, cx| r.nexus().clone().update(cx, |view, cx| view.restart_session(session, cx)));
+        action("Connect", IconName::PlayArrow, true, false, click)
+    }
 }
 
 /// A tab under a group; `remove_from` is the group a right-click takes
@@ -253,17 +297,19 @@ fn tab_row(
             pick(this, &owner, cx);
             this.nexus().clone().update(cx, |view, cx| view.activate(session, window, cx));
         }))
-        .when_some(remove_from, |d, group| {
-            d.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |_, e: &MouseDownEvent, window, cx| {
-                    let ops = vec![GroupOp::RemoveMembers { id: group.clone(), sessions: vec![profile.clone()] }];
+        // `Connect` or `Disconnect`, then `Remove from group` in a group.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                let mut items = vec![connection_item(this, session, cx)];
+                if let Some(group) = remove_from.clone() {
+                    let ops = vec![GroupOp::RemoveMembers { id: group, sessions: vec![profile.clone()] }];
                     let click = on_root(cx, move |r, _, cx| change(r, &ops, cx));
-                    let items = vec![action("Remove from group", IconName::Remove, !blocked, false, click)];
-                    show_menu(e.position, items, window, cx);
-                }),
-            )
-        })
+                    items.push(action("Remove from group", IconName::Remove, !blocked, false, click));
+                }
+                show_menu(e.position, items, window, cx);
+            }),
+        )
 }
 
 /// The sidebar choice a group row stands for.
@@ -273,6 +319,7 @@ fn filter_for(id: &str) -> TabFilter {
 
 /// Picks the group `id` (or `Lainnya`) in the sidebar.
 fn pick(root: &mut Root, id: &str, cx: &mut Context<Root>) {
+    root.select_member(None, cx);
     let filter = filter_for(id);
     root.nexus().clone().update(cx, |view, cx| view.set_filter(filter, cx));
     cx.notify();
@@ -558,6 +605,7 @@ mod tests {
     use nexus_core::groups::GroupOp;
     use nexus_core::sessions::manager::SessionManager;
     use nexus_core::sessions::model::SessionProfile;
+    use nexus_core::connection::ConnectionStatus;
     use nexus_core::workspace::{SessionId, Workspace};
 
     use crate::groups::model::TabFilter;
@@ -743,10 +791,51 @@ mod tests {
         let t1 = open(&view, &s1, cx);
         let id = group(&ws, "app", &[&s1, &s2]);
         right_click(format!("group-tab-{id}-{}", t1.0), cx);
-        click("popup-menu-row-0".into(), cx);
+        // Connect or Disconnect first, then Remove from group.
+        click("popup-menu-row-1".into(), cx);
         assert_eq!(members(&ws, &id), [s2]);
         assert_eq!(tab_count(&view, cx), 1);
         assert!(shown(format!("group-tab-{OTHERS_ID}-{}", t1.0), cx));
+        done(&view, cx);
+    }
+
+    fn local_session(ws: &Workspace, name: &str) -> String {
+        let mut p = SessionProfile::new(format!("sess_{name}"), name.into(), chrono::Local::now().naive_local());
+        p.protocol = nexus_core::sessions::model::SessionProtocol::Local;
+        ws.sessions().lock().unwrap().create_session(p).unwrap().id
+    }
+
+    fn wait_status(ws: &Workspace, id: SessionId, what: &str, cx: &mut VisualTestContext, ok: impl Fn(&ConnectionStatus) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if ws.status(id).as_ref().is_some_and(&ok) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("{what}: {:?}", ws.status(id));
+    }
+
+    #[gpui::test]
+    fn the_right_button_connects_or_disconnects_as_the_session_is(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let s1 = local_session(&ws, "l1");
+        let id = group(&ws, "app", &[&s1]);
+        // Not open: Connect opens it.
+        right_click(format!("group-member-{id}-{s1}"), cx);
+        click("popup-menu-row-0".into(), cx);
+        assert_eq!(tab_count(&view, cx), 1);
+        let t1 = view.read_with(cx, |v, _| v.tabs().front_tab().map(|t| t.session)).unwrap();
+        wait_status(&ws, t1, "connected", cx, |s| matches!(s, ConnectionStatus::Connected { .. }));
+        // Connected: Disconnect ends it and keeps the tab.
+        right_click(format!("group-tab-{id}-{}", t1.0), cx);
+        click("popup-menu-row-0".into(), cx);
+        wait_status(&ws, t1, "stopped", cx, |s| matches!(s, ConnectionStatus::Stopped { .. }));
+        assert_eq!(tab_count(&view, cx), 1, "the tab stays");
+        // Stopped: Connect starts it again.
+        right_click(format!("group-tab-{id}-{}", t1.0), cx);
+        click("popup-menu-row-0".into(), cx);
+        wait_status(&ws, t1, "connected again", cx, |s| matches!(s, ConnectionStatus::Connected { .. }));
         done(&view, cx);
     }
 
@@ -775,7 +864,7 @@ mod tests {
         let file = ws.groups().lock().unwrap().folder().join(nexus_core::groups::GROUPS_FILE);
         std::fs::write(&file, r#"{"format":"nxgroups","version":1,"groups":[]}"#).unwrap();
         right_click(format!("group-tab-{id}-{}", t1.0), cx);
-        click("popup-menu-row-0".into(), cx);
+        click("popup-menu-row-1".into(), cx);
         let toast = root.read_with(cx, |r, _| r.toast_text()).map(|t| t.to_string()).unwrap_or_default();
         assert!(toast.contains("was deleted elsewhere."), "{toast}");
         assert!(!shown(format!("group-row-{id}"), cx));
@@ -886,8 +975,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_group_lists_members_not_open_and_a_click_opens_one(cx: &mut TestAppContext) {
-        let (_root, ws, view, cx) = setup(cx);
+    fn a_member_not_open_is_selected_by_a_click_and_opened_by_a_double_click(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
         let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
         let t1 = open(&view, &s1, cx);
         let id = group(&ws, "app", &[&s1, &s2]);
@@ -895,8 +984,13 @@ mod tests {
         assert!(shown(format!("group-member-{id}-{s2}"), cx), "a2 is listed though not open");
         assert!(!shown(format!("group-member-{id}-{s1}"), cx), "a1 shows as its tab");
         click(format!("group-member-{id}-{s2}"), cx);
+        assert_eq!(tab_count(&view, cx), 1, "one click only selects");
+        assert_eq!(filter_of(&view, cx), TabFilter::All);
+        assert_eq!(root.read_with(cx, |r, _| r.selected_member().cloned()), Some((id.clone(), s2.clone())));
+        double_click(format!("group-member-{id}-{s2}"), cx);
         assert_eq!(tab_count(&view, cx), 2);
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
+        assert_eq!(root.read_with(cx, |r, _| r.selected_member().cloned()), None);
         assert_eq!(view.read_with(cx, |v, _| v.tabs().front_tab().map(|t| t.profile_id.clone())), Some(s2.clone()));
         assert!(!shown(format!("group-member-{id}-{s2}"), cx), "now a tab row");
         done(&view, cx);

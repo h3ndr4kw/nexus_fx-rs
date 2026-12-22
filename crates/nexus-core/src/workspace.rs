@@ -1075,6 +1075,17 @@ impl Workspace {
         Ok(id)
     }
 
+    /// Ends the connection and keeps the session: its terminal stays, it
+    /// reports `Stopped` (or `Failed` while still connecting), and
+    /// [`restart_session`](Self::restart_session) connects it again.
+    pub fn disconnect_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
+        let session = self.inner.session(id).ok_or(WorkspaceError::UnknownSession(id))?;
+        if let Some(connection) = lock(&session.connection).as_ref() {
+            connection.close();
+        }
+        Ok(())
+    }
+
     /// Starts a new connection on the same terminal, keeping its buffer.
     pub fn restart_session(&self, id: SessionId) -> Result<(), WorkspaceError> {
         let inner = &self.inner;

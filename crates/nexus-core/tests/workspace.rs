@@ -491,6 +491,23 @@ async fn a_tab_restarts_though_its_profile_is_gone() {
     wait_text(&ws, id, "after-restart").await;
 }
 
+/// `Disconnect` in the sidebar: the connection ends, the tab stays (Stopped,
+/// its end screen), and `Connect` starts it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disconnected_tab_stays_and_connects_again() {
+    let env = Env::new();
+    let srv = server().await;
+    let ws = env.start();
+    let mut rx = ws.subscribe();
+    let profile = ssh_profile(&ws, "box", srv.port);
+    let id = open_connected(&ws, &mut rx, &profile).await;
+    ws.disconnect_session(id).unwrap();
+    until(&mut rx, is_stopped).await;
+    assert_eq!(ws.open_sessions().len(), 1, "the tab stays");
+    ws.restart_session(id).unwrap();
+    until(&mut rx, is_connected).await;
+}
+
 /// Dart's `_currentHost` stays on the fallback host after the session ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fallback_host_stays_the_target_after_the_session_ends() {

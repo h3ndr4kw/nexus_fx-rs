@@ -618,6 +618,13 @@ impl NexusView {
         self.terminals.get(&session)
     }
 
+    /// Connects a stopped or failed tab again, as its `Restart` button does.
+    pub fn restart_session(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if let Some(term) = self.terminals.get(&session).cloned() {
+            term.update(cx, |t, cx| t.restart(cx));
+        }
+    }
+
     #[cfg(test)]
     pub fn terminal(&self, session: SessionId) -> Option<&Entity<TerminalView>> {
         self.terminals.get(&session)
