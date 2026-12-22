@@ -136,6 +136,8 @@ pub fn render_status_bar(
     let color = state.color(p).hsla();
     let muted = p.dim_text(0.68).hsla();
     let badge = p.dim_text(0.72).hsla();
+    // The local shell is always there: no dot and no state for it.
+    let local = target.is_local;
     let target = target_text(target);
     let separator = move || div().flex_shrink_0().px(px(7.0)).text_size(px(11.0 * k)).text_color(muted).child("\u{2022}");
     let left = div()
@@ -144,7 +146,7 @@ pub fn render_status_bar(
         .flex()
         .flex_row()
         .items_center()
-        .child(
+        .when(!local, |d| d.child(
             div()
                 .debug_selector(|| "nexus-status-dot".to_string())
                 .id("nexus-status-dot")
@@ -153,8 +155,8 @@ pub fn render_status_bar(
                 .rounded_full()
                 .bg(color)
                 .tooltip(dart_tooltip(state.label())),
-        )
-        .when(items.state_label, |d| {
+        ))
+        .when(!local && items.state_label, |d| {
             d.child(
                 div()
                     .debug_selector(|| "nexus-status-state".to_string())
@@ -167,7 +169,7 @@ pub fn render_status_bar(
             )
             .child(separator())
         })
-        .when(!items.state_label, |d| d.child(div().flex_shrink_0().w(px(8.0))))
+        .when(!local && !items.state_label, |d| d.child(div().flex_shrink_0().w(px(8.0))))
         .child(
             div()
                 .debug_selector(|| "nexus-status-target".to_string())

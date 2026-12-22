@@ -1728,9 +1728,11 @@ mod tests {
         let page = cx.debug_bounds("nexus-page").expect("the page");
         assert_eq!(f32::from(bar.size.height), 26.0);
         assert_eq!((bar.left(), bar.right(), bar.bottom()), (page.left(), page.right(), page.bottom()));
-        assert_eq!(f32::from(cx.debug_bounds("nexus-status-dot").expect("the dot").size.width), 7.0);
+        // The local shell is always there: no dot and no Connected (owner,
+        // 2026-12-22), only `Local Shell`.
+        assert!(cx.debug_bounds("nexus-status-dot").is_none());
+        assert!(cx.debug_bounds("nexus-status-state").is_none());
         // Wide enough for everything; the Log badge goes with a log file.
-        assert!(cx.debug_bounds("nexus-status-state").is_some());
         assert!(cx.debug_bounds("nexus-status-target").is_some());
         assert!(cx.debug_bounds("nexus-status-encoding").is_some());
         let logged = root.read_with(cx, |r, _| r.workspace().log_path(id).is_some());
