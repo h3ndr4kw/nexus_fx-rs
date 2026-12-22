@@ -171,3 +171,18 @@ fn main() {
     shell::root::flush_for_exit(&workspace);
     std::process::exit(EXIT_CODE.load(Ordering::SeqCst));
 }
+
+#[cfg(all(test, windows))]
+mod icon_tests {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_DEFAULTSIZE, LoadImageW};
+    use windows::core::PCWSTR;
+
+    /// gpui gives every window the exe's icon resource 1 (`load_icon`).
+    #[test]
+    fn the_exe_carries_the_app_icon() {
+        let module = unsafe { GetModuleHandleW(None) }.unwrap();
+        let icon = unsafe { LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE) };
+        assert!(icon.is_ok(), "no icon resource 1: {icon:?}");
+    }
+}
