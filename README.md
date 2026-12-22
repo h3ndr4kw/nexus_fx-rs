@@ -116,7 +116,7 @@ Not there yet, though the Dart app's screen has them:
   and Settings right of the full screen button; the left sidebar lists only `Terminal` (with its groups), and the
   File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there are two themes
   Dart lacks: `Zed One Dark` and `Zed One Light` (Zed's default themes). The exe carries the app icon (`crates/nexus-app/assets/app.ico`,
-  drawn from `app-icon.svg`, 16 to 256 px) and its version, both put in by `crates/nexus-app/build.rs`. The title bar's sidebar button is not shown
+  the Dart app's own icon, 16 to 256 px; `app-icon.png` is its 512 px source) and its version, both put in by `crates/nexus-app/build.rs`. The title bar's sidebar button is not shown
   on the File Explorer page.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
