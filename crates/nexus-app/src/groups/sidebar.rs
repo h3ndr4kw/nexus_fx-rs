@@ -137,11 +137,14 @@ fn group_block(
 ) -> AnyElement {
     let folded = root.group_collapsed(&group.id);
     let real = group.id != OTHERS_ID;
-    let picked = *root.nexus().read(cx).filter() == filter_for(&group.id);
+    // A selected member is then the only selection (owner, 2026-12-22).
+    let picked = root.selected_member().is_none() && *root.nexus().read(cx).filter() == filter_for(&group.id);
     let (id, menu_id, name, fold_id) = (group.id.clone(), group.id.clone(), group.name.clone(), group.id.clone());
     let fold_selector = format!("group-fold-{}", group.id);
     let picked_fill = nav_item_look(true, false, false, p).fill;
+    let picked_selector = format!("group-row-{}-picked", group.id);
     let header = row_base(format!("group-row-{}", group.id), 14.0, p)
+        .when(picked, |d| d.child(div().debug_selector(move || picked_selector.clone())))
         .when_some(picked_fill.filter(|_| picked), |d, fill| d.bg(fill.hsla()))
         .when(picked, |d| d.text_color(p.primary.hsla()))
         // The chevron alone folds and unfolds.
@@ -814,6 +817,29 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         panic!("{what}: {:?}", ws.status(id));
+    }
+
+    #[gpui::test]
+    fn selecting_a_member_is_the_only_selection(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (d1, k1) = (session(&ws, "d1"), session(&ws, "k1"));
+        let dps = group(&ws, "dps", &[&d1]);
+        let kng = group(&ws, "kng", &[&k1]);
+        assert!(shown(format!("group-member-{kng}-{k1}"), cx));
+        click(format!("group-member-{kng}-{k1}"), cx);
+        assert!(!shown(format!("group-row-{kng}-picked"), cx), "its group is not selected");
+        assert!(!shown("Terminal-selected".into(), cx));
+        click(format!("group-row-{kng}"), cx);
+        assert!(shown(format!("group-row-{kng}-picked"), cx));
+        click(format!("group-member-{dps}-{d1}"), cx);
+        assert!(!shown(format!("group-row-{kng}-picked"), cx), "the earlier group is no longer selected");
+        assert!(!shown(format!("group-row-{dps}-picked"), cx));
+        click(format!("group-row-{dps}"), cx);
+        assert!(shown(format!("group-row-{dps}-picked"), cx), "a group click selects the group again");
+        click(format!("group-member-{dps}-{d1}"), cx);
+        click("Terminal".into(), cx);
+        assert!(shown("Terminal-selected".into(), cx), "Terminal is the selection again");
+        done(&view, cx);
     }
 
     #[gpui::test]

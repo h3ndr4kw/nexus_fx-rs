@@ -1145,7 +1145,10 @@ impl Render for Root {
             row = row
                 .child(render_sidebar(
                     self.sidebar_width,
-                    page == Page::Nexus && *self.nexus_page.read(cx).filter() == crate::groups::model::TabFilter::All,
+                    // A selected member is then the only selection (owner, 2026-12-22).
+                    page == Page::Nexus
+                        && self.selected_member.is_none()
+                        && *self.nexus_page.read(cx).filter() == crate::groups::model::TabFilter::All,
                     self.sidebar_focus.is_focused(window).then_some(self.sidebar_index),
                     &self.sidebar_focus,
                     p,
