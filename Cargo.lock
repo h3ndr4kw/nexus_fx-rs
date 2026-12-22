@@ -4233,6 +4233,7 @@ name = "nexus-app"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "embed-resource",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
