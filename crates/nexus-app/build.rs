@@ -33,7 +33,7 @@ BEGIN
       VALUE "FileDescription", "NexusFX-rs"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "nexus-app"
-      VALUE "OriginalFilename", "nexus-app.exe"
+      VALUE "OriginalFilename", "nexus-fx-rs.exe"
       VALUE "ProductName", "NexusFX-rs"
       VALUE "ProductVersion", "{version}"
     END

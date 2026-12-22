@@ -201,7 +201,12 @@ mod win {
 
     /// `where.exe <name>`: the first line that is a file.
     fn where_is(name: &str) -> Option<PathBuf> {
-        let out = Command::new("where.exe").arg(name).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let mut command = Command::new("where.exe");
+        command.arg(name).stdin(Stdio::null()).stderr(Stdio::null());
+        // CREATE_NO_WINDOW: the window app has no console, so a console
+        // program run without it would flash a window of its own.
+        command.creation_flags(0x0800_0000);
+        let out = command.output().ok()?;
         if !out.status.success() {
             return None;
         }

@@ -291,3 +291,27 @@ Tests:
 ```powershell
 cargo test --workspace
 ```
+
+## Packaging
+
+```powershell
+.\scripts\package.ps1                # build, check, smoke test, zip and installer
+.\scripts\package.ps1 -SkipBuild     # package the existing target\release\nexus-app.exe
+.\scripts\package.ps1 -NoInstaller   # folder and zip only
+```
+
+Under `dist\` it makes `NexusFX-rs-<version>-win-x64\` (the app folder),
+its `.zip` (portable: unzip and run `nexus-fx-rs.exe`) and
+`NexusFX-rs-<version>-setup.exe`. The version is the workspace `Cargo.toml`'s.
+The script checks the release exe is a window app (no console window), runs
+`--smoke` against a throwaway home folder, and copies in the Visual C++ runtime
+DLLs the exe imports. The installer needs Inno Setup 6
+(`winget install JRSoftware.InnoSetup`), the runtime DLLs Visual Studio's C++
+tools.
+
+The installer (`installer\nexusfx-rs.iss`) has its own AppId, so NexusFX-rs
+installs beside the Dart NexusFX and upgrades only itself. It installs for all
+users, or for the current user without admin rights; adds a Start menu entry
+and, if ticked, a desktop one. Uninstalling leaves `%USERPROFILE%\.nexus_fx-rs`
+(settings, sessions, logs) alone. The exe is not code-signed, so Windows
+SmartScreen warns on first run ("More info", then "Run anyway").

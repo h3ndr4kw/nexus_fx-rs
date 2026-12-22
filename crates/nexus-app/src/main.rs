@@ -1,4 +1,7 @@
 //! NexusFX desktop app: the gpui shell on `nexus-core` (Stage 1B).
+// A release build is a window app: no console window opens beside it. Debug
+// builds keep the console for their log lines.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
 mod explorer;
