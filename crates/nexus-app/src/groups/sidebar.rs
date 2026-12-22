@@ -856,8 +856,10 @@ mod tests {
         let (t1, t2) = (open(&view, &s1, cx), open(&view, &s2, cx));
         let id = group(&ws, "app", &[&s1]);
         assert!(shown(format!("group-row-{id}"), cx));
+        assert!(shown("Terminal-selected".into(), cx), "every tab: Terminal is the pick");
         click(format!("group-row-{id}"), cx);
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
+        assert!(!shown("Terminal-selected".into(), cx), "the group is the pick, not Terminal");
         assert!(view.read_with(cx, |v, _| v.tabs().is_hidden(t2)), "b1 leaves the strip");
         assert!(shown(format!("group-tab-{id}-{}", t1.0), cx));
         click(format!("group-fold-{id}"), cx);
@@ -865,6 +867,7 @@ mod tests {
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()), "folding does not pick");
         click("Terminal".into(), cx);
         assert_eq!(filter_of(&view, cx), TabFilter::All);
+        assert!(shown("Terminal-selected".into(), cx));
         assert!(!view.read_with(cx, |v, _| v.tabs().is_hidden(t2)));
         done(&view, cx);
     }

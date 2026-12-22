@@ -72,9 +72,11 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 
 /// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
 /// `focused` is the keyboard-focused item while the sidebar has focus.
+/// `terminal_selected`: the Terminal item is the pick (its page, every tab
+/// shown); a picked group is drawn as the pick instead.
 pub fn render_sidebar(
     width: f32,
-    current: Page,
+    terminal_selected: bool,
     focused: Option<usize>,
     focus: &FocusHandle,
     p: &AppPalette,
@@ -104,7 +106,7 @@ pub fn render_sidebar(
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, current, focused == Some(0), p, add, cx))
+        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, terminal_selected, focused == Some(0), p, add, cx))
         // The session groups under Terminal (2026-12-21 session groups
         // design §5): they scroll inside the sidebar when long.
         .when_some(groups, |d, groups| {
@@ -121,13 +123,12 @@ fn nav_item(
     label: &'static str,
     icon: IconName,
     compact: bool,
-    current: Page,
+    selected: bool,
     focused: bool,
     p: &AppPalette,
     trailing: Option<AnyElement>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
-    let selected = current == page;
     let fg = if selected { p.primary } else { p.text };
     let look = nav_item_look(selected, false, focused, p);
     let hovered = nav_item_look(selected, true, focused, p);
@@ -180,7 +181,7 @@ fn nav_item(
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(px(12.0))
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(selected, |d| d.debug_selector(move || format!("{label}-selected")).font_weight(FontWeight::SEMIBOLD))
                     .text_color(label_color.hsla())
                     .child(label),
             )
