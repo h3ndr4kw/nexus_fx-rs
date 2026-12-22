@@ -233,6 +233,20 @@ async fn an_empty_username_logs_in_as_root() {
     s.conn.close();
 }
 
+/// The reason goes to the card over the screen (`Failed`), not onto the
+/// screen as well (owner, 2026-12-22).
+#[tokio::test]
+async fn a_failed_login_leaves_its_error_off_the_screen() {
+    let server = TestServer::start(ServerOptions::password("pw")).await;
+    let env = Env::new();
+    let v = env.verifier(trust_always());
+    let mut s = start(spec(endpoint("127.0.0.1", server.port, "alice", password("nope")), &env.home()), v);
+    assert!(matches!(outcome(&mut s).await, ConnectionStatus::Failed { .. }));
+    assert_ended(&mut s, "Failed").await;
+    let text = s.term.text(TextScope::ScreenAndScrollback).await;
+    assert!(!text.contains('\u{2716}') && !text.to_lowercase().contains("authentication"), "{text}");
+}
+
 #[tokio::test]
 async fn a_wrong_password_reports_failed_with_a_readable_message() {
     let server = TestServer::start(ServerOptions::password("pw")).await;

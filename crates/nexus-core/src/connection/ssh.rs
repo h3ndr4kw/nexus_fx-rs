@@ -253,9 +253,9 @@ fn readable(line: &str) -> String {
     wrapped.replace_all(line.trim(), "$1").into_owned()
 }
 
-/// Shows a failure in red and remembers it for the `Failed` message.
-async fn red(io: Option<&ConnectionIo>, errors: &mut Vec<String>, text: &str) {
-    say(io, 31, text).await;
+/// A failure, kept for the card over the screen (`Failed`); not written on
+/// the screen, where it said the same twice (owner, 2026-12-22).
+async fn red(errors: &mut Vec<String>, text: &str) {
     let line = readable(text);
     if !line.is_empty() {
         errors.push(line);
@@ -481,11 +481,11 @@ where
                 return Outcome::Connected { session, jump: None, relay: None, used_fallback: i > 0, via: None };
             }
             Err(AttemptError::HostKeyRejected(message)) => {
-                red(io, &mut errors, &format!("✖ {message}")).await;
+                red(&mut errors, &format!("✖ {message}")).await;
                 return Outcome::Failed(errors.join("\n"));
             }
             Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
-                red(io, &mut errors, &format!("✖ Direct connection to {host} failed: {message}")).await;
+                red(&mut errors, &format!("✖ Direct connection to {host} failed: {message}")).await;
             }
         }
     }
@@ -528,11 +528,11 @@ where
         let jump_handle = match jump_attempt.await {
             Ok(h) => h,
             Err(AttemptError::HostKeyRejected(message)) => {
-                red(io, &mut errors, &format!("✖ Jump host: {message}")).await;
+                red(&mut errors, &format!("✖ Jump host: {message}")).await;
                 return Outcome::Failed(errors.join("\n"));
             }
             Err(AttemptError::Failed(message)) | Err(AttemptError::AuthRefused(message)) => {
-                red(io, &mut errors, &format!("✖ Jump host {jump_host} failed: {message}")).await;
+                red(&mut errors, &format!("✖ Jump host {jump_host} failed: {message}")).await;
                 continue;
             }
         };
@@ -583,16 +583,16 @@ where
                     };
                 }
                 Err(AttemptError::HostKeyRejected(message)) => {
-                    red(io, &mut errors, &format!("✖ {message}")).await;
+                    red(&mut errors, &format!("✖ {message}")).await;
                     return Outcome::Failed(errors.join("\n"));
                 }
                 Err(AttemptError::Failed(message)) => {
                     let line = format!("✖ Connection to {target_host} via {jump_host} failed: {message}");
-                    red(io, &mut errors, &line).await;
+                    red(&mut errors, &line).await;
                 }
                 Err(AttemptError::AuthRefused(message)) => {
                     let line = format!("✖ Connection to {target_host} via {jump_host} failed: {message}");
-                    red(io, &mut errors, &line).await;
+                    red(&mut errors, &line).await;
                     refused = true;
                 }
             }
