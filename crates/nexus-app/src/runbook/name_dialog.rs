@@ -18,7 +18,7 @@ use crate::widgets::dialog::{close_modal_view, open_modal};
 use crate::widgets::field::text_field;
 
 const WIDTH: f32 = 420.0;
-const MONO: &str = "Courier New";
+const MONO: &str = crate::theme::MONO;
 
 /// What a name dialog says and starts with.
 pub struct NameSpec {

@@ -1,5 +1,5 @@
 //! A local shell on a Windows pseudo console (ConPTY), as in the Dart
-//! `LocalPty` / `_connectLocalPty`.
+//! `LocalPty` / `_connectLocalPty`; on other systems on a Unix pty.
 
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
@@ -14,7 +14,11 @@ use super::end::SessionEnd;
 use super::{ConnCommand, ConnectionHandle, ConnectionIo, ConnectionStatus};
 
 /// The local shell when the setting is empty (Dart `windowsDefaultShell`).
-const WINDOWS_DEFAULT_SHELL: &str = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
+#[cfg(windows)]
+const DEFAULT_SHELL: &str = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
+/// The local shell when the setting is empty: the user's login shell.
+#[cfg(not(windows))]
+const DEFAULT_SHELL: &str = "$SHELL";
 /// Time for the console to hand over its last output after the shell exits.
 const EXIT_FLUSH: Duration = Duration::from_millis(150);
 
@@ -41,7 +45,7 @@ fn expand_environment(path: &str, env: &dyn Fn(&str) -> Option<String>) -> Strin
 /// What an empty "Local shell" setting means, as Settings shows it (Dart
 /// `platformDefaultShell`).
 pub fn default_local_shell() -> &'static str {
-    WINDOWS_DEFAULT_SHELL
+    DEFAULT_SHELL
 }
 
 /// The line under the Local shell field in Settings.
@@ -62,7 +66,7 @@ pub fn local_shell_note(
 ) -> ShellNote {
     let typed = setting.trim();
     if typed.is_empty() {
-        return ShellNote { text: format!("Using {WINDOWS_DEFAULT_SHELL}  (default)"), missing: false };
+        return ShellNote { text: format!("Using {DEFAULT_SHELL}  (default)"), missing: false };
     }
     let expanded = expand_environment(typed, env);
     let looks_like_path = expanded.contains(['\\', '/']);
@@ -86,7 +90,8 @@ fn shell_arguments(program: &str) -> Vec<String> {
 }
 
 /// Shells to try: the Settings value first (one executable path, with
-/// `%VAR%` expanded), then the PowerShell defaults, without duplicates.
+/// `%VAR%` expanded), then the defaults of the system (PowerShell; `$SHELL`,
+/// bash and sh elsewhere), without duplicates.
 pub fn local_shell_candidates(
     setting: &str,
     env: &dyn Fn(&str) -> Option<String>,
@@ -102,8 +107,19 @@ pub fn local_shell_candidates(
     if !custom.is_empty() {
         push(custom);
     }
-    push(expand_environment(WINDOWS_DEFAULT_SHELL, env));
-    push("powershell.exe".to_string());
+    #[cfg(windows)]
+    {
+        push(expand_environment(DEFAULT_SHELL, env));
+        push("powershell.exe".to_string());
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(shell) = env("SHELL").filter(|s| !s.trim().is_empty()) {
+            push(shell);
+        }
+        push("/bin/bash".to_string());
+        push("/bin/sh".to_string());
+    }
     out
 }
 
@@ -169,6 +185,9 @@ fn start_one(pty: &dyn PtySystem, shell: &ShellCommand, dir: Option<&Path>, cols
     let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
     let mut cmd = CommandBuilder::new(&shell.program);
     cmd.args(&shell.args);
+    // An app started from the desktop has no TERM to hand on.
+    #[cfg(not(windows))]
+    cmd.env("TERM", "xterm-256color");
     if let Some(dir) = dir {
         cmd.cwd(dir);
     }
@@ -297,6 +316,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn empty_setting_gives_the_two_powershell_candidates() {
         let c = local_shell_candidates("", &env);
@@ -307,6 +327,7 @@ mod tests {
         assert_eq!(c[1].args, ["-NoLogo"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_setting_comes_first_with_percent_variables_expanded() {
         let c = local_shell_candidates(r"%TOOLS%\pwsh.exe", &env);
@@ -325,6 +346,7 @@ mod tests {
         assert!(c[0].args.is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn variables_ignore_case_unknown_ones_stay_and_duplicates_are_dropped() {
         let c = local_shell_candidates(
@@ -335,6 +357,20 @@ mod tests {
         assert_eq!(c[0].program, r"C:\Windows\System32\WindowsPowerShell\v1.0\POWERSHELL.EXE");
         let c = local_shell_candidates(r"%NOPE%\x.exe", &env);
         assert_eq!(c[0].program, r"%NOPE%\x.exe");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn elsewhere_the_login_shell_is_the_default_then_bash_and_sh() {
+        let programs = |setting: &str, shell: Option<&str>| {
+            let env = |name: &str| (name == "SHELL").then(|| shell.map(str::to_string)).flatten();
+            local_shell_candidates(setting, &env).into_iter().map(|c| c.program).collect::<Vec<_>>()
+        };
+        assert_eq!(programs("", Some("/usr/bin/zsh")), ["/usr/bin/zsh", "/bin/bash", "/bin/sh"]);
+        assert_eq!(programs("", Some("/bin/bash")), ["/bin/bash", "/bin/sh"]);
+        assert_eq!(programs("", None), ["/bin/bash", "/bin/sh"]);
+        assert_eq!(programs("fish", Some("/bin/bash")), ["fish", "/bin/bash", "/bin/sh"]);
+        assert_eq!(local_shell_note("", &env, &|_| false).text, "Using $SHELL  (default)");
     }
 
     #[test]
@@ -373,8 +409,13 @@ mod tests {
         Session { term, status, conn }
     }
 
+    #[cfg(windows)]
+    const TEST_SHELL: &str = "cmd.exe";
+    #[cfg(not(windows))]
+    const TEST_SHELL: &str = "/bin/sh";
+
     fn cmd() -> Vec<ShellCommand> {
-        vec![ShellCommand { program: "cmd.exe".into(), args: vec![] }]
+        vec![ShellCommand { program: TEST_SHELL.into(), args: vec![] }]
     }
 
     async fn next_status(s: &mut Session) -> ConnectionStatus {
@@ -436,9 +477,13 @@ mod tests {
         s.conn.resize(120, 30);
         s.conn.resize(0, 0);
         tokio::time::sleep(Duration::from_millis(300)).await;
-        s.conn.send(b"mode con\n".to_vec());
-        let text = wait_for_text(&s, "Columns").await;
-        assert!(text.contains("120"), "mode con after resize:\n{text}");
+        #[cfg(windows)]
+        let (ask, answer) = (&b"mode con\n"[..], "Columns");
+        #[cfg(not(windows))]
+        let (ask, answer) = (&b"stty size\n"[..], "30 120");
+        s.conn.send(ask.to_vec());
+        let text = wait_for_text(&s, answer).await;
+        assert!(text.contains("120"), "size after resize:\n{text}");
         s.conn.close();
     }
 
@@ -465,7 +510,7 @@ mod tests {
         );
         let text = wait_for_text(&s, "Check Settings > Local Terminal.]").await;
         assert!(text.contains(r"[Could not start C:\no\such\shell.exe"), "{text}");
-        assert!(text.contains("started cmd.exe instead"), "{text}");
+        assert!(text.contains(&format!("started {TEST_SHELL} instead")), "{text}");
         s.conn.close();
     }
 
@@ -484,6 +529,7 @@ mod tests {
     }
 
     // Settings > Local Terminal (`_buildLocalShellRow`).
+    #[cfg(windows)]
     #[test]
     fn the_shell_note_follows_the_setting() {
         let env = |name: &str| (name == "TOOLS").then(|| r"D:\t".to_string());

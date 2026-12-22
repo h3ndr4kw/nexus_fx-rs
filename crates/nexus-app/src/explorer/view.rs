@@ -28,7 +28,7 @@ use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
 pub const STRIP_HEIGHT: f32 = 38.0;
 const NEW_TAB_WIDTH: f32 = 34.0;
 /// Dart's `'monospace'`, as the rest of the app draws it.
-pub const MONO: &str = "Courier New";
+pub const MONO: &str = crate::theme::MONO;
 /// The height of the header's controls.
 const CONTROL: f32 = 30.0;
 
@@ -187,7 +187,7 @@ impl ExplorerPage {
         let accent = if pane.is_remote() { p.success } else { p.primary };
         let family = name_font(self.prefs.font);
         let lead = if pane.is_remote() { IconName::CloudOutlined } else { IconName::StorageRounded };
-        let steps = crumbs(&pane.path, !pane.is_remote());
+        let steps = crumbs(&pane.path, cfg!(windows) && !pane.is_remote());
         let posix_root = steps.first().is_some_and(|c| c.label == "/");
         let last = steps.len().saturating_sub(1);
         let mut trail: Vec<AnyElement> = Vec::new();

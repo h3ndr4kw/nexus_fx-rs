@@ -34,7 +34,7 @@ use crate::widgets::tab_strip::{TabSlot, tab_frame, tab_slot};
 /// `StyledTabBarFrame` height of the Nexus Notebook (as the other strips).
 pub const STRIP_HEIGHT: f32 = 36.0;
 /// Dart's `'Courier'`, as the rest of the app draws it.
-pub const MONO: &str = "Courier New";
+pub const MONO: &str = crate::theme::MONO;
 
 /// What the sidebar asks of the page that holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]

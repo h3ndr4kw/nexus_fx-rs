@@ -322,7 +322,7 @@ impl Render for HostKeyDialog {
                             .child(div().text_size(px(11.0)).text_color(p.text.hsla()).child(b.label))
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::MESSAGE_MONO)
                                     .text_size(px(12.5))
                                     .text_color(if b.muted { p.text } else { p.title }.hsla())
                                     .when(b.muted, |d| d.line_through())
