@@ -46,6 +46,8 @@ fn smoke_run_opens_the_local_session_and_quits() {
 fn smoke_run_leaves_a_legacy_sessions_file_as_it_was() {
     let root = temp_root();
     let paths = AppPaths::with_roots(&root, &root.join("Documents"));
+    #[cfg(target_os = "linux")]
+    let paths = paths.with_sessions_in_documents();
     let legacy = paths.legacy_sessions_file();
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     {

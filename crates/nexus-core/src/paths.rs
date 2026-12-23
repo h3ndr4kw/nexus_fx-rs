@@ -11,6 +11,9 @@ use crate::settings::{Settings, parse_settings, render_settings};
 pub struct AppPaths {
     home: PathBuf,
     documents: PathBuf,
+    /// The default sessions folder is beside the logs and notebooks, as on
+    /// Linux, and not in the data root.
+    sessions_in_documents: bool,
 }
 
 /// Written last by the first-run import; the import is complete once it exists.
@@ -30,6 +33,8 @@ const DART_FILES: [&[&str]; 3] = [&["known_hosts.json"], &["snippets.json"], &["
 #[derive(Clone, Debug)]
 pub enum FirstRunImport {
     AlreadyInitialised,
+    /// Copied from the Dart app, or from the sessions folder this app had
+    /// before (`bring_earlier_sessions`).
     CopiedFromDart(Vec<PathBuf>),
     NothingToCopy,
     /// The import could not finish; no data root was left behind, so the
@@ -57,11 +62,18 @@ impl AppPaths {
             .map(PathBuf::from)
             .or_else(dirs::document_dir)
             .unwrap_or_else(|| home.join("Documents"));
-        AppPaths { home, documents }
+        AppPaths { home, documents, sessions_in_documents: cfg!(target_os = "linux") }
     }
 
     pub fn with_roots(home: &Path, documents: &Path) -> AppPaths {
-        AppPaths { home: home.to_path_buf(), documents: documents.to_path_buf() }
+        AppPaths { home: home.to_path_buf(), documents: documents.to_path_buf(), sessions_in_documents: false }
+    }
+
+    /// The layout of Linux: the default sessions folder is
+    /// `Documents/NexusFX/Sessions`.
+    pub fn with_sessions_in_documents(mut self) -> AppPaths {
+        self.sessions_in_documents = true;
+        self
     }
 
     pub fn home(&self) -> &Path {
@@ -90,7 +102,11 @@ impl AppPaths {
     }
 
     pub fn default_sessions_dir(&self) -> PathBuf {
-        self.data_root().join(SESSIONS_DIR)
+        if self.sessions_in_documents {
+            self.documents.join("NexusFX").join(SESSIONS_DIR)
+        } else {
+            self.data_root().join(SESSIONS_DIR)
+        }
     }
 
     /// Where the Dart app keeps its sessions unless its settings say else.
@@ -148,8 +164,9 @@ impl AppPaths {
 
     fn import_inner(&self) -> io::Result<FirstRunImport> {
         let root = self.data_root();
+        let brought = self.bring_earlier_sessions()?;
         if self.import_marker().exists() {
-            return Ok(FirstRunImport::AlreadyInitialised);
+            return Ok(brought.map_or(FirstRunImport::AlreadyInitialised, |dir| FirstRunImport::CopiedFromDart(vec![dir])));
         }
         remove_stale(&self.home, STAGING_PREFIX);
         if root.exists() {
@@ -164,6 +181,24 @@ impl AppPaths {
             let _ = fs::remove_dir_all(&staging);
         }
         result
+    }
+
+    /// The first Linux builds had their sessions in the data root. They are
+    /// copied once to the folder in Documents, when that is not there yet; the
+    /// earlier folder stays as it is. Returns the new folder when it was made.
+    fn bring_earlier_sessions(&self) -> io::Result<Option<PathBuf>> {
+        if !self.sessions_in_documents {
+            return Ok(None);
+        }
+        let (from, to) = (self.data_root().join(SESSIONS_DIR), self.default_sessions_dir());
+        if let Some(parent) = to.parent() {
+            remove_stale(parent, SESSIONS_STAGING_PREFIX);
+        }
+        if !from.is_dir() || to.exists() {
+            return Ok(None);
+        }
+        place_whole(&to, |temp| copy_all(&from, temp))?;
+        Ok(Some(to))
     }
 
     fn copy_into(&self, staging: &Path, root: &Path) -> io::Result<FirstRunImport> {
@@ -186,21 +221,18 @@ impl AppPaths {
         }
         // Sessions come as one whole or not at all: the old file and a folder
         // of files would otherwise be mixed.
-        if dest.join(LEGACY_SESSIONS).exists() || dest.join(SESSIONS_DIR).exists() {
+        let (sessions, shown) = if self.sessions_in_documents {
+            (self.default_sessions_dir(), self.default_sessions_dir())
+        } else {
+            (dest.join(SESSIONS_DIR), root.join(SESSIONS_DIR))
+        };
+        if dest.join(LEGACY_SESSIONS).exists() || sessions.exists() {
             return Ok(copied);
         }
         match self.dart_sessions()? {
             Some((source, entries)) => {
-                // Renamed into place when complete, so a copy that stopped
-                // half way is never taken for the sessions folder.
-                let temp = dest.join(format!("{SESSIONS_STAGING_PREFIX}{}", std::process::id()));
-                let result = copy_tree(&source, &temp, &entries)
-                    .and_then(|()| fs::rename(&temp, dest.join(SESSIONS_DIR)));
-                if result.is_err() {
-                    let _ = fs::remove_dir_all(&temp);
-                }
-                result?;
-                copied.push(root.join(SESSIONS_DIR));
+                place_whole(&sessions, |temp| copy_tree(&source, temp, &entries))?;
+                copied.push(shown);
             }
             None => {
                 if copy_file(&dart, dest, &[LEGACY_SESSIONS])? {
@@ -361,6 +393,32 @@ fn holds_session_files(entries: &[TreeEntry]) -> bool {
     entries.iter().any(|(path, is_dir)| {
         !is_dir && path.file_name().is_some_and(|n| is_session_file(&n.to_string_lossy().to_ascii_lowercase()))
     })
+}
+
+/// Makes the folder `dir` with `fill`, renamed into place when complete, so
+/// a copy that stopped half way is never taken for the sessions folder.
+fn place_whole(dir: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let temp = dir.with_file_name(format!("{SESSIONS_STAGING_PREFIX}{}", std::process::id()));
+    let result = fill(&temp).and_then(|()| fs::rename(&temp, dir));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    result
+}
+
+/// Copies a folder of this app with all it holds; links are not followed.
+fn copy_all(source: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let (kind, to) = (entry.file_type()?, dest.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_all(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_tree(source: &Path, dest: &Path, entries: &[TreeEntry]) -> io::Result<()> {
@@ -610,6 +668,76 @@ mod tests {
         assert_eq!(p.default_sessions_dir(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\Sessions"));
         assert_eq!(p.dart_default_sessions_dir(), PathBuf::from(r"D:\Docs\NexusFX\Sessions"));
         assert_eq!(p.sessions_folder(&Settings::default()), p.default_sessions_dir());
+    }
+
+    fn linux_paths() -> (tempfile::TempDir, AppPaths) {
+        let (dir, p) = temp_paths();
+        (dir, p.with_sessions_in_documents())
+    }
+
+    #[test]
+    fn on_linux_the_sessions_are_beside_the_logs_and_notebooks() {
+        let vars = |name: &str| match name {
+            "HOME" => Some(std::ffi::OsString::from("/home/u")),
+            "NEXUS_DOCUMENTS_DIR" => Some(std::ffi::OsString::from("/home/u/Documents")),
+            _ => None,
+        };
+        let base = Path::new("/home/u/Documents").join("NexusFX");
+        let p = AppPaths::from_vars(vars);
+        assert_eq!(p.default_sessions_dir() == base.join("Sessions"), cfg!(target_os = "linux"));
+        let p = p.with_sessions_in_documents();
+        assert_eq!(p.default_sessions_dir(), base.join("Sessions"));
+        assert_eq!(p.default_logs_dir(), base.join("logs"));
+        assert_eq!(p.default_runbook_dir(), base.join("nxnb"));
+        let s = Settings { sessions_folder: "/srv/team".into(), ..Default::default() };
+        assert_eq!(p.sessions_folder(&s), PathBuf::from("/srv/team"));
+    }
+
+    #[test]
+    fn sessions_of_an_earlier_linux_build_are_copied_once() {
+        let (_dir, p) = linux_paths();
+        let old = p.data_root().join("Sessions");
+        put(&old.join("web.nxsh"), "web");
+        put(&old.join("Team").join("db.nxsh"), "db");
+        put(&old.join("groups.nxgroups"), "groups");
+        put(&p.import_marker(), "");
+        let before = snapshot(&old);
+        let new = p.default_sessions_dir();
+        assert_eq!(imports(&p), [new.clone()]);
+        assert_eq!(fs::read_to_string(new.join("Team").join("db.nxsh")).unwrap(), "db");
+        assert_eq!(fs::read_to_string(new.join("groups.nxgroups")).unwrap(), "groups");
+        assert_eq!(snapshot(&old), before);
+        // The new folder is the one in use: nothing comes over it again.
+        fs::remove_file(new.join("web.nxsh")).unwrap();
+        assert!(matches!(p.import_from_dart_if_first_run(), FirstRunImport::AlreadyInitialised));
+        assert!(!new.join("web.nxsh").exists());
+    }
+
+    #[test]
+    fn a_folder_already_in_documents_is_used_as_it_is() {
+        let (_dir, p) = linux_paths();
+        put(&p.data_root().join("Sessions").join("old.nxsh"), "old");
+        put(&p.default_sessions_dir().join("mine.nxsh"), "mine");
+        p.import_from_dart_if_first_run();
+        assert_eq!(names(&p.default_sessions_dir()), ["mine.nxsh"]);
+        assert!(p.import_marker().exists());
+    }
+
+    #[test]
+    fn on_linux_the_import_puts_darts_sessions_in_documents() {
+        let (dir, p) = linux_paths();
+        let shared = dir.path().join("Shared");
+        seed_dart_folder(&p, &shared);
+        let settings = p.dart_data_root().join("config").join("settings.yaml");
+        put(&settings, &format!("sessions_folder: '{}'\n", shared.display()));
+        assert!(imports(&p).contains(&p.default_sessions_dir()));
+        assert_eq!(names(&p.default_sessions_dir()), TREE);
+        assert!(!p.data_root().join("Sessions").exists());
+        // Without a folder the single file comes, as elsewhere.
+        let (_dir, p) = linux_paths();
+        seed_dart(&p);
+        imports(&p);
+        assert!(p.legacy_sessions_file().is_file() && !p.default_sessions_dir().exists());
     }
 
     #[test]

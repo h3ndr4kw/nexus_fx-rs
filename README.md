@@ -61,6 +61,11 @@ The app keeps its data in `%USERPROFILE%\.nexus_fx-rs`, in the Dart app's format
 
 Session logs go to `Documents\NexusFX\logs`, as in the Dart app.
 
+On Linux the data folder is `~/.nexus_fx-rs`, and the sessions are not in it but
+beside the logs and notebooks: `~/Documents/NexusFX/Sessions`. Sessions that an
+earlier Linux build kept in `~/.nexus_fx-rs/Sessions` are copied there once, at
+the first start without that folder; the earlier folder is left as it is.
+
 **First run.** When `%USERPROFILE%\.nexus_fx-rs` does not exist yet, the app
 copies the Dart app's data from `%USERPROFILE%\.nexus_fx`: known hosts,
 snippets, settings and the sessions. The sessions come from the Dart app's
