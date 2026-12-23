@@ -20,6 +20,8 @@ fn run_smoke(root: &Path) -> Output {
         .arg("--smoke")
         .env("USERPROFILE", root)
         .env("HOME", root)
+        // Not zsh: it asks a new home about its set-up before the first prompt.
+        .env("SHELL", "/bin/sh")
         .env("NEXUS_DOCUMENTS_DIR", root.join("Documents"))
         .output()
         .expect("could not start nexus-app")

@@ -235,9 +235,9 @@ mod tests {
     async fn update_shared_leaves_memory_alone_when_the_write_fails() {
         let dir = tempfile::tempdir().unwrap();
         let blocker = dir.path().join("file");
-        std::fs::write(&blocker, "x").unwrap();
-        // The parent folder is a file, so the write cannot succeed.
         let store = Arc::new(Mutex::new(SettingsStore::load(blocker.join("settings.yaml"))));
+        // The parent folder is a file by now, so the write cannot succeed.
+        std::fs::write(&blocker, "x").unwrap();
         let before = store.lock().unwrap().get().clone();
         let r = SettingsStore::update_shared(&store, |s| s.left_sidebar_width = 195.0).await;
         assert!(matches!(r, Err(SettingsError::Io(_))));

@@ -1177,6 +1177,8 @@ fn ctrl_j_merges_the_marked_files_and_refuses_a_name_in_use(cx: &mut TestAppCont
     assert_eq!(std::fs::read(dir.join("a.md")).unwrap(), b"A");
 }
 
+/// `C:out.txt` is a plain file name elsewhere.
+#[cfg(windows)]
 #[gpui::test]
 fn a_merge_name_that_leaves_the_folder_is_refused_here(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, files);

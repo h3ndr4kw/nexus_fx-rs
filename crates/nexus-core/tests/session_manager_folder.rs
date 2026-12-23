@@ -253,12 +253,14 @@ fn invalid_and_clashing_names_are_adjusted_during_migration() {
 
     assert_eq!(m.migrate_to_folder(), Ok(()));
 
+    // `x` and `X` are two files on Linux and clash elsewhere.
+    let upper = if cfg!(target_os = "linux") { "X" } else { "X (2)" };
     let tree = e.tree();
-    for name in ["a_b.nxsh", "x.nxsh", "X (2).nxsh"] {
-        assert!(tree.contains(name), "{name} in {tree:?}");
+    for name in ["a_b", "x", upper] {
+        assert!(tree.contains(&format!("{name}.nxsh")), "{name} in {tree:?}");
     }
     let names = names(&m);
-    for name in ["a_b", "x", "X (2)"] {
+    for name in ["a_b", "x", upper] {
         assert!(names.contains(name), "{name} in {names:?}");
     }
 }

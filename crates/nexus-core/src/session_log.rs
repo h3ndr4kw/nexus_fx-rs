@@ -367,12 +367,17 @@ mod tests {
         chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap().and_hms_opt(h, m, s).unwrap()
     }
 
+    /// A path written as on Windows, with the separators of this system.
+    fn path(text: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { text.to_string() } else { text.replace('\\', "/") })
+    }
+
     #[test]
     fn paths_follow_the_dart_layout() {
         let now = at(9, 5, 7);
         assert_eq!(
-            session_log_path(Path::new(r"D:\L"), "web-01", now),
-            PathBuf::from(r"D:\L\nexus\2026-11-28\session_web-01_2026-11-28_09-05-07.log")
+            session_log_path(&path(r"D:\L"), "web-01", now),
+            path(r"D:\L\nexus\2026-11-28\session_web-01_2026-11-28_09-05-07.log")
         );
         assert_eq!(suggested_output_name("web-01", now), "terminal_web-01_2026-11-28_09-05-07.log");
         assert_eq!(suggested_log_name("web-01", now), "session_web-01_2026-11-28_09-05-07.log");
@@ -382,12 +387,12 @@ mod tests {
     fn names_with_path_characters_are_sanitised_like_dart() {
         let now = at(23, 59, 1);
         assert_eq!(
-            session_log_path(Path::new(r"D:\L"), r#" a/b\c:d*e?f"g<h>i|j "#, now),
-            PathBuf::from(r"D:\L\nexus\2026-11-28\session_a_b_c_d_e_f_g_h_i_j_2026-11-28_23-59-01.log")
+            session_log_path(&path(r"D:\L"), r#" a/b\c:d*e?f"g<h>i|j "#, now),
+            path(r"D:\L\nexus\2026-11-28\session_a_b_c_d_e_f_g_h_i_j_2026-11-28_23-59-01.log")
         );
         assert_eq!(
-            session_log_path(Path::new(r"D:\L"), "   ", now),
-            PathBuf::from(r"D:\L\nexus\2026-11-28\session_terminal_2026-11-28_23-59-01.log")
+            session_log_path(&path(r"D:\L"), "   ", now),
+            path(r"D:\L\nexus\2026-11-28\session_terminal_2026-11-28_23-59-01.log")
         );
         assert_eq!(suggested_output_name("host:22", now), "terminal_host_22_2026-11-28_23-59-01.log");
         assert_eq!(suggested_log_name("host:22", now), "session_host_22_2026-11-28_23-59-01.log");

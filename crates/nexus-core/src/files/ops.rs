@@ -256,7 +256,8 @@ mod tests {
 
     #[test]
     fn a_drive_is_not_deleted() {
-        for root in [r"C:\", "/", ""] {
+        let roots: &[&str] = if cfg!(windows) { &[r"C:\", "/", ""] } else { &["/", ""] };
+        for root in roots {
             assert!(text(local_delete(root)).starts_with("A drive cannot be deleted"), "{root:?}");
         }
     }

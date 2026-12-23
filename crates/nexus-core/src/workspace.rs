@@ -1732,6 +1732,9 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
         let host = host_in_use(&target.host, target.fallback_host.as_deref(), *used_fallback).to_owned();
         target.shown.host = host;
     }
+    // As it is when the status comes: who hears of the end may change the
+    // setting or restart the session before the check below.
+    let auto_close = lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect;
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
     // A node's shell lands in the folder at every login, restarts included.
@@ -1753,9 +1756,9 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     // connection keeps it, so its error stays readable (unless the setting says).
     let closes = match (&status, &session.explorer) {
         (ConnectionStatus::Stopped { end }, Some(_)) => {
-            !end.is_connection_lost() || lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect
+            !end.is_connection_lost() || auto_close
         }
-        (ConnectionStatus::Stopped { .. }, None) => lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect,
+        (ConnectionStatus::Stopped { .. }, None) => auto_close,
         _ => false,
     };
     if closes && ever_connected {

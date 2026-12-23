@@ -437,16 +437,21 @@ fn copy_tree(source: &Path, dest: &Path, entries: &[TreeEntry]) -> io::Result<()
 mod tests {
     use super::*;
 
+    /// A path written as on Windows, with the separators of this system.
+    fn path(text: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { text.to_string() } else { text.replace('\\', "/") })
+    }
+
     #[test]
     fn paths_follow_the_spec_layout() {
-        let p = AppPaths::with_roots(Path::new(r"C:\Users\u"), Path::new(r"D:\Docs"));
-        assert_eq!(p.data_root(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs"));
-        assert_eq!(p.dart_data_root(), PathBuf::from(r"C:\Users\u\.nexus_fx"));
-        assert_eq!(p.settings_file(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\config\settings.yaml"));
-        assert_eq!(p.legacy_sessions_file(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\sessions.json"));
-        assert_eq!(p.default_logs_dir(), PathBuf::from(r"D:\Docs\NexusFX\logs"));
-        assert_eq!(p.default_runbook_dir(), PathBuf::from(r"D:\Docs\NexusFX\nxnb"));
-        assert_eq!(p.app_log_file(), PathBuf::from(r"D:\Docs\NexusFX\logs\app-rs.log"));
+        let p = AppPaths::with_roots(&path(r"C:\Users\u"), &path(r"D:\Docs"));
+        assert_eq!(p.data_root(), path(r"C:\Users\u\.nexus_fx-rs"));
+        assert_eq!(p.dart_data_root(), path(r"C:\Users\u\.nexus_fx"));
+        assert_eq!(p.settings_file(), path(r"C:\Users\u\.nexus_fx-rs\config\settings.yaml"));
+        assert_eq!(p.legacy_sessions_file(), path(r"C:\Users\u\.nexus_fx-rs\sessions.json"));
+        assert_eq!(p.default_logs_dir(), path(r"D:\Docs\NexusFX\logs"));
+        assert_eq!(p.default_runbook_dir(), path(r"D:\Docs\NexusFX\nxnb"));
+        assert_eq!(p.app_log_file(), path(r"D:\Docs\NexusFX\logs\app-rs.log"));
     }
 
     #[test]
@@ -460,10 +465,10 @@ mod tests {
             }
         };
         let p = AppPaths::from_vars(vars(Some(r"E:\TestDocs")));
-        assert_eq!(p.default_logs_dir(), PathBuf::from(r"E:\TestDocs\NexusFX\logs"));
+        assert_eq!(p.default_logs_dir(), Path::new(r"E:\TestDocs").join("NexusFX").join("logs"));
         // Empty means unset: the real documents folder is used.
         let p = AppPaths::from_vars(vars(Some("")));
-        assert_ne!(p.default_logs_dir(), PathBuf::from(r"NexusFX\logs"));
+        assert_ne!(p.default_logs_dir(), path(r"NexusFX\logs"));
         assert_eq!(p.home(), Path::new(r"C:\Users\u"));
     }
 
@@ -664,9 +669,9 @@ mod tests {
 
     #[test]
     fn the_default_sessions_folder_is_inside_the_rust_data_root() {
-        let p = AppPaths::with_roots(Path::new(r"C:\Users\u"), Path::new(r"D:\Docs"));
-        assert_eq!(p.default_sessions_dir(), PathBuf::from(r"C:\Users\u\.nexus_fx-rs\Sessions"));
-        assert_eq!(p.dart_default_sessions_dir(), PathBuf::from(r"D:\Docs\NexusFX\Sessions"));
+        let p = AppPaths::with_roots(&path(r"C:\Users\u"), &path(r"D:\Docs"));
+        assert_eq!(p.default_sessions_dir(), path(r"C:\Users\u\.nexus_fx-rs\Sessions"));
+        assert_eq!(p.dart_default_sessions_dir(), path(r"D:\Docs\NexusFX\Sessions"));
         assert_eq!(p.sessions_folder(&Settings::default()), p.default_sessions_dir());
     }
 

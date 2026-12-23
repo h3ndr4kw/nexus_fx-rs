@@ -3,3 +3,7 @@ GHOSTTY_VT_PREBUILT_MSVC = "1"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+
+# The tests of nexus-app open more files than the usual Linux limit of 1024.
+[target.'cfg(target_os = "linux")']
+runner = ["sh", "-c", 'ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)"; exec "$0" "$@"']

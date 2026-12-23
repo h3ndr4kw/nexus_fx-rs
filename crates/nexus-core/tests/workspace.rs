@@ -204,8 +204,6 @@ async fn a_failed_import_is_reported_leaves_no_root_and_is_retried_next_start() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retry_reloads_sessions_after_a_successful_retry() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     let env = Env::new();
     let dart = env.paths.dart_data_root();
     std::fs::create_dir_all(&dart).unwrap();
@@ -213,8 +211,18 @@ async fn retry_reloads_sessions_after_a_successful_retry() {
         let mut m = SessionManager::load(dart.join("sessions.json"));
         m.create_session(SessionProfile::new("sess_imported".into(), "Imported".into(), now())).unwrap();
     }
-    // Held with no sharing: reading it fails, so the first import fails.
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dart.join("sessions.json")).unwrap();
+    // Reading the file fails, so the first import fails: on Windows it is held
+    // with no sharing, elsewhere a folder is in its place.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(dart.join("sessions.json")).unwrap()
+    };
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(dart.join("sessions.json"), dart.join("aside")).unwrap();
+        std::fs::create_dir(dart.join("sessions.json")).unwrap();
+    }
 
     let ws = env.start();
     assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)), "{:?}", ws.first_run_import());
@@ -223,7 +231,13 @@ async fn retry_reloads_sessions_after_a_successful_retry() {
     assert!(matches!(ws.retry_first_run_import(), FirstRunImport::Failed(_)));
     assert!(matches!(ws.first_run_import(), FirstRunImport::Failed(_)));
 
+    #[cfg(windows)]
     drop(held);
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_dir(dart.join("sessions.json")).unwrap();
+        std::fs::rename(dart.join("aside"), dart.join("sessions.json")).unwrap();
+    }
     let outcome = ws.retry_first_run_import();
     assert!(matches!(outcome, FirstRunImport::CopiedFromDart(_)), "{outcome:?}");
     assert!(matches!(ws.first_run_import(), FirstRunImport::CopiedFromDart(_)));
