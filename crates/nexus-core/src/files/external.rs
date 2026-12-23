@@ -38,6 +38,7 @@ impl Editor {
     }
 
     /// The file names `where.exe` is asked for.
+    #[cfg(windows)]
     fn commands(self) -> &'static [&'static str] {
         match self {
             Editor::NotepadPlusPlus => &["notepad++.exe", "notepad++"],
