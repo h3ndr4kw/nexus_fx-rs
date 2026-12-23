@@ -139,7 +139,7 @@ impl PromptDialog {
             if value.is_empty() {
                 return Err("This field cannot be empty.");
             }
-            match validate_typed_path(value, local, true).err() {
+            match validate_typed_path(value, local, cfg!(windows)).err() {
                 Some(error) => Err(error),
                 None => Ok(value.to_string()),
             }

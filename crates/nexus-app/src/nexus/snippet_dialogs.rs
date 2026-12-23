@@ -17,7 +17,7 @@ use crate::widgets::dialog::{close_modal_view, open_modal};
 use crate::widgets::field::text_field;
 use crate::widgets::fuzzy::fuzzy_match;
 
-const MONO: &str = "Courier New";
+const MONO: &str = crate::theme::MONO;
 
 /// `searchSnippets`: the name counts most, then the description, then a command.
 pub fn search<'a>(items: &'a [Snippet], query: &str) -> Vec<&'a Snippet> {

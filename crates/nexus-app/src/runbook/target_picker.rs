@@ -13,7 +13,7 @@ use crate::theme::Theme;
 use crate::widgets::app_dialog::{AppDialogSpec, app_button, app_dialog, dialog_layer};
 use crate::widgets::dialog::{close_modal_view, open_modal};
 
-const MONO: &str = "Courier New";
+const MONO: &str = crate::theme::MONO;
 
 /// A session that can be picked.
 #[derive(Clone, Debug, PartialEq, Eq)]

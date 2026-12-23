@@ -472,7 +472,7 @@ fn area(state: &Entity<TextareaState>, mono: bool, window: &Window, cx: &App) ->
         .border(px(1.5))
         .border_color(if focused { p.primary } else { p.input_outline() }.hsla())
         .text_size(px(12.0))
-        .when(mono, |d| d.font_family("Consolas"))
+        .when(mono, |d| d.font_family(crate::theme::MESSAGE_MONO))
         .child(Textarea::new(state).appearance(false).bordered(false))
 }
 

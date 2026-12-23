@@ -15,7 +15,7 @@ use crate::theme::Theme;
 use crate::widgets::app_dialog::{AppDialogSpec, app_button, app_dialog, dialog_layer};
 use crate::widgets::dialog::{Backdrop, ModalOptions, close_modal_view, open_modal_with};
 
-const MONO: &str = "Courier New";
+const MONO: &str = crate::theme::MONO;
 
 pub enum RunState {
     Sending,

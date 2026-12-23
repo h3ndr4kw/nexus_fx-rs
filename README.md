@@ -27,12 +27,27 @@ plans dated 2026-12-13); see "File Explorer" below.
 
 ## Requirements
 
-- Windows 10/11 x64. Other platforms are not supported.
+- Windows 10/11 x64. Linux builds and runs too, with limits: see "Linux" below.
 - Rust 1.96 or newer with the `x86_64-pc-windows-msvc` toolchain.
 - Network access on the first build: `ghostty-vt-sys` downloads the pinned
   prebuilt libghostty-vt release and checks its sha256.
 - No Zig or extra linker install is needed: `.cargo/config.toml` links with
   `rust-lld` (shipped with Rust), which the prebuilt library requires.
+
+### Linux
+
+Tried on Debian 13 (X11). There is no prebuilt libghostty-vt for Linux, so it is
+built from source with [Zig](https://ziglang.org/download/) 0.17.x, which must be
+on `PATH` (or named by `ZIG`). The window needs these packages:
+
+```sh
+sudo apt install pkg-config libfontconfig-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libxcb1-dev
+cargo build --release
+```
+
+The local shell is `$SHELL`. Not there on Linux: the zoom of the whole window,
+desktop notifications, the taskbar progress, and opening files in other programs.
 
 ## Data
 

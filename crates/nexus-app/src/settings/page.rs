@@ -1013,7 +1013,7 @@ impl SettingsPage {
             .min_w_0()
             // Dart names `Courier`, which Windows draws as Courier New (as
             // in the status bar).
-            .font_family("Courier New")
+            .font_family(crate::theme::MONO)
             .child(text_field(&self.local_shell.input).compact().padding(0.5, 1.5).text_size(12.0));
         div()
             .py(px(8.0))

@@ -11,6 +11,19 @@ use nexus_core::terminal::theme::{TerminalColors, builtin_colors};
 
 use palette::AppPalette;
 
+/// What Dart's `'Courier'` and `'monospace'` are drawn in. gpui draws a name
+/// that is not installed in a proportional font, so other systems name their
+/// own: Liberation Mono has the widths of Courier New.
+#[cfg(target_os = "windows")]
+pub const MONO: &str = "Courier New";
+#[cfg(not(target_os = "windows"))]
+pub const MONO: &str = "Liberation Mono";
+/// The monospace font of messages and keys.
+#[cfg(target_os = "windows")]
+pub const MESSAGE_MONO: &str = "Consolas";
+#[cfg(not(target_os = "windows"))]
+pub const MESSAGE_MONO: &str = "DejaVu Sans Mono";
+
 /// The active app theme and terminal theme mode, as a gpui global.
 pub struct Theme {
     pub app: AppTheme,

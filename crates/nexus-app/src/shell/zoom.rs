@@ -7,9 +7,10 @@
 /// it is another than before; the same zoom again costs nothing. Call it
 /// on the UI thread.
 pub fn apply(zoom: f64) {
-    // The windows of a test are not the platform's.
-    #[cfg(not(test))]
+    // The windows of a test are not the platform's. Only the Windows crate
+    // is patched: elsewhere the window keeps the display's own scale.
+    #[cfg(all(target_os = "windows", not(test)))]
     gpui_windows::set_ui_zoom(zoom as f32);
-    #[cfg(test)]
+    #[cfg(any(not(target_os = "windows"), test))]
     let _ = zoom;
 }

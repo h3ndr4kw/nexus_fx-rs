@@ -176,7 +176,7 @@ pub fn render_status_bar(
                 .id("nexus-status-target")
                 .min_w_0()
                 .truncate()
-                .font_family("Courier New")
+                .font_family(crate::theme::MONO)
                 .text_size(fs)
                 .text_color(p.text.with_alpha(0.88).hsla())
                 .tooltip(dart_tooltip(target.clone()))
@@ -215,7 +215,7 @@ pub fn render_status_bar(
                     .debug_selector(|| "nexus-status-encoding".to_string())
                     .flex_shrink_0()
                     .ml(px(12.0))
-                    .font_family("Courier New")
+                    .font_family(crate::theme::MONO)
                     .text_size(px(11.0 * k))
                     .text_color(muted)
                     .child("UTF-8"),

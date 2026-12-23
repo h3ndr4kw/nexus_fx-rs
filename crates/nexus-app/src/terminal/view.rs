@@ -190,13 +190,14 @@ pub fn track_click_rows(sb: &Scrollbar, track: f32, y: f32) -> i32 {
 
 /// The font family for the terminal setting, falling back to a monospace
 /// face Windows ships when the chosen one is not installed (Stage 1A
-/// ruling: Cascadia Mono, then Consolas; "monospace" is Consolas).
+/// ruling: Cascadia Mono, then Consolas; "monospace" is Consolas), or one
+/// that Linux ships.
 pub fn terminal_font_family(choice: TerminalFontFamily, installed: &[String]) -> String {
     let wanted = match choice {
         TerminalFontFamily::Monospace => "Consolas",
         other => other.label(),
     };
-    for family in [wanted, "Cascadia Mono", "Consolas"] {
+    for family in [wanted, "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"] {
         if installed.iter().any(|f| f.eq_ignore_ascii_case(family)) {
             return family.to_string();
         }
@@ -1224,7 +1225,7 @@ impl TerminalView {
                     .min_w_0()
                     .text_color(Rgba8::WHITE.hsla())
                     .text_size(px(12.0))
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MESSAGE_MONO)
                     .child(text),
             )
             .child(
@@ -1480,5 +1481,13 @@ mod tests {
         let installed = vec!["Consolas".to_string(), "Cascadia Mono".to_string()];
         assert_eq!(terminal_font_family(TerminalFontFamily::JetbrainsMono, &installed), "Cascadia Mono");
         assert_eq!(terminal_font_family(TerminalFontFamily::Monospace, &installed), "Consolas");
+    }
+
+    #[test]
+    fn without_the_windows_fonts_a_linux_monospace_is_used() {
+        let installed = vec!["DejaVu Sans".to_string(), "Liberation Mono".to_string(), "DejaVu Sans Mono".to_string()];
+        assert_eq!(terminal_font_family(TerminalFontFamily::JetbrainsMono, &installed), "DejaVu Sans Mono");
+        assert_eq!(terminal_font_family(TerminalFontFamily::Monospace, &installed), "DejaVu Sans Mono");
+        assert_eq!(terminal_font_family(TerminalFontFamily::Monospace, &installed[..2]), "Liberation Mono");
     }
 }

@@ -7,12 +7,18 @@ edition.workspace = true
 nexus-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-# For `set_ui_zoom` of the patched copy in vendor/.
-gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false }
 tokio.workspace = true
 gpui-component.workspace = true
 raw-window-handle = "0.6"
 chrono.workspace = true
+
+# Without a display backend gpui runs headless on Linux: no window opens.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# For `set_ui_zoom` of the patched copy in vendor/.
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"

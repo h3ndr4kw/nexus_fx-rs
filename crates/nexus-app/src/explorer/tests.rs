@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
-use nexus_core::files::{Density, NodeTarget, SortKey, TYPED_PATH_WINDOWS};
+use nexus_core::files::{Density, NodeTarget, SortKey, TYPED_PATH_POSIX, TYPED_PATH_WINDOWS};
 
 use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDialog, HelpDialog, PromptDialog};
 use crate::explorer::model::{Body, Prefs, Side, stored_password};
@@ -489,7 +489,8 @@ fn a_typed_path_must_be_absolute(cx: &mut TestAppContext) {
     click(cx, "fe-type-path-left");
     let dialog = top_modal::<PromptDialog>(&root, cx).expect("the path dialog");
     dialog.update_in(cx, |d, window, cx| d.type_value("work", window, cx));
-    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some(TYPED_PATH_WINDOWS));
+    let refusal = if cfg!(windows) { TYPED_PATH_WINDOWS } else { TYPED_PATH_POSIX };
+    assert_eq!(dialog.update_in(cx, |d, window, cx| d.submit_for_test(window, cx)), Some(refusal));
     assert_eq!(modal_count(&root, cx), 1);
     assert!(cx.debug_bounds("fe-dialog-error").is_some());
     let dir = home.join("work").to_string_lossy().into_owned();

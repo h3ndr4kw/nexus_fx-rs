@@ -27,7 +27,7 @@ use crate::theme::palette::AppPalette;
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
-const MONO: &str = "Courier New";
+const MONO: &str = crate::theme::MONO;
 /// The room the terminals leave for the pane under them.
 pub(crate) const PANE_ROOM: f32 = 68.0;
 const HISTORY_SHOWN: usize = 15;
