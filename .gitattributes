@@ -1,1 +1,2 @@
 crates/nexus-core/tests/fixtures/* text eol=lf
+scripts/*.sh text eol=lf

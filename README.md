@@ -335,3 +335,17 @@ users, or for the current user without admin rights; adds a Start menu entry
 and, if ticked, a desktop one. Uninstalling leaves `%USERPROFILE%\.nexus_fx-rs`
 (settings, sessions, logs) alone. The exe is not code-signed, so Windows
 SmartScreen warns on first run ("More info", then "Run anyway").
+
+On Debian (13 or newer: a package runs on the release it was built on and
+later):
+
+```sh
+scripts/package-deb.sh                # build, smoke test, dist/nexusfx-rs_<version>_amd64.deb
+scripts/package-deb.sh --skip-build   # package the existing target/release/nexus-app
+sudo apt install ./dist/nexusfx-rs_*_amd64.deb
+sudo apt remove nexusfx-rs
+```
+
+It installs `nexus-fx-rs` with a menu entry and the libraries it needs. The
+smoke test needs a display, or `xvfb`; `--no-smoke` leaves it out. Removing the
+package leaves `~/.nexus_fx-rs` and `~/Documents/NexusFX` alone.

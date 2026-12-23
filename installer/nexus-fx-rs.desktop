@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NexusFX-rs
+GenericName=SSH Terminal
+Comment=SSH and local terminal workspace
+Exec=nexus-fx-rs
+Icon=nexus-fx-rs
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;terminal;shell;
+StartupNotify=false
+StartupWMClass=nexus-fx-rs

@@ -135,6 +135,9 @@ fn main() {
                 appears_transparent: true,
                 ..Default::default()
             }),
+            // Ties the window to its desktop entry, for the icon in the
+            // taskbar (`installer/nexus-fx-rs.desktop`).
+            app_id: cfg!(target_os = "linux").then(|| "nexus-fx-rs".to_string()),
             ..Default::default()
         };
         let root_workspace = app_workspace.clone();
