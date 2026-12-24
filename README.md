@@ -121,14 +121,15 @@ Not there yet, though the Dart app's screen has them:
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its open
   tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total; the
-  right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (the right
-  button on it makes them a group); the `+` in the `Terminal` row makes one (its sessions open), the chevron folds a
-  group, a double-click opens a group's sessions, and a right-click renames, edits or deletes it. Picking a group (or
-  `Lainnya`) shows only its tabs in the strip and makes it the broadcast target; `Terminal` shows every tab and targets
-  all. The row picked last is the one highlighted: a tab or a member takes the highlight from its group, which stays the
-  filter and the target. The Command Pane's node picker can tick several groups, and Nexus Notebook cells synced with
-  the Command Pane follow. `Add to group…` is in the menu of a tab and of a session in the Session Manager (for every
-  selected session). Groups are off while the sessions are still in the old `sessions.json`.
+  right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (it has the
+  menu of a group: a name or other sessions make a new group of it, and `Delete…` closes its tabs); the `+` in the
+  `Terminal` row makes one (its sessions open), the chevron folds a group, a double-click opens a group's sessions, and
+  a right-click renames, edits or deletes it. Picking a group (or `Lainnya`) shows only its tabs in the strip and makes
+  it the broadcast target; `Terminal` shows every tab and targets all. The row picked last is the one highlighted: a tab
+  or a member takes the highlight from its group, which stays the filter and the target. The Command Pane's node picker
+  can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu
+  of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
+  still in the old `sessions.json`.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.

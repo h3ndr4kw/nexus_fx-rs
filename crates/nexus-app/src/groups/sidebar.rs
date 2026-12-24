@@ -153,7 +153,6 @@ fn group_block(
         };
     let (id, menu_id, name, fold_id) = (group.id.clone(), group.id.clone(), group.name.clone(), group.id.clone());
     let fold_selector = format!("group-fold-{}", group.id);
-    let sessions = tab_sessions(&group.tabs);
     let selector = format!("group-row-{}", group.id);
     let header = row_base(selector.clone(), 14.0, picked, p)
         .when(picked, |d| d.text_color(p.primary.hsla()))
@@ -208,11 +207,7 @@ fn group_block(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                if real {
-                    group_menu(this, &menu_id, &name, e.position, blocked, window, cx);
-                } else {
-                    others_menu(sessions.clone(), e.position, blocked, window, cx);
-                }
+                group_menu(this, &menu_id, &name, e.position, blocked, window, cx);
             }),
         );
     let mut block = div().flex().flex_col().child(header);
@@ -537,11 +532,27 @@ fn dialog(mode: GroupDialogMode) -> impl Fn(&mut Root, &mut Window, &mut Context
     }
 }
 
+/// The tabs in no group, as `Lainnya` lists them.
+fn other_tabs(root: &Root, cx: &App) -> Vec<TabRow> {
+    let groups = root.workspace().groups();
+    let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+    sidebar_model(&groups.groups(), &root.nexus().read(cx).strip_tabs()).others
+}
+
 /// Right-click on a group: `Open all`, `Rename…`, `Edit sessions…`, `Delete…`.
+/// `Lainnya` has the same menu (owner, 2026-12-24) but is no group yet: a
+/// name or other sessions make a new group of it, and since it is there while
+/// a tab is in no group, deleting it closes those tabs.
 fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
     let openable = can_open(root, id, cx);
+    let others = (id == OTHERS_ID).then(|| other_tabs(root, cx));
     let (open_id, delete_id, delete_name) = (id.to_string(), id.to_string(), name.to_string());
-    let edit = |focus_name: bool| dialog(GroupDialogMode::Edit { id: id.to_string(), focus_name });
+    let edit = |focus_name: bool| {
+        dialog(match &others {
+            Some(tabs) => GroupDialogMode::New { preset: tab_sessions(tabs) },
+            None => GroupDialogMode::Edit { id: id.to_string(), focus_name },
+        })
+    };
     let items = vec![
         action("Open all", IconName::PlayArrow, openable, false, on_root(cx, move |r, window, cx| open_members(r, &open_id, window, cx))),
         action("Rename…", IconName::EditOutlined, !blocked, false, on_root(cx, edit(true))),
@@ -552,17 +563,35 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
             IconName::DeleteOutline,
             !blocked,
             true,
-            on_root(cx, move |_, window, cx| ask_delete(&delete_id, &delete_name, window, cx)),
+            on_root(cx, move |r, window, cx| match &others {
+                Some(tabs) => ask_close_tabs(r, tabs, window, cx),
+                None => ask_delete(&delete_id, &delete_name, window, cx),
+            }),
         ),
     ];
     show_menu(at, items, window, cx);
 }
 
-/// Right-click on `Lainnya`: `New group…`, with the `sessions` of its tabs
-/// ticked. It is no group itself: nothing to rename, edit or delete.
-fn others_menu(sessions: Vec<String>, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
-    let new = on_root(cx, dialog(GroupDialogMode::New { preset: sessions }));
-    show_menu(at, vec![action("New group…", IconName::Add, !blocked, false, new)], window, cx);
+/// `Delete…` on `Lainnya`: asks, then closes its `tabs`; their sessions stay.
+fn ask_close_tabs(root: &Root, tabs: &[TabRow], window: &mut Window, cx: &mut Context<Root>) {
+    let question = match tabs.len() {
+        1 => format!("Close the tab in \"{OTHERS_LABEL}\"? Its session is not deleted."),
+        n => format!("Close the {n} tabs in \"{OTHERS_LABEL}\"? Their sessions are not deleted."),
+    };
+    let spec = ConfirmSpec::new("Close Tabs", question).confirm_label("Close").icon(IconName::DeleteOutline).danger();
+    let nexus = root.nexus().downgrade();
+    let sessions: Vec<SessionId> = tabs.iter().map(|t| t.session).collect();
+    window.defer(cx, move |window, cx| {
+        app_confirm(window, cx, spec, move |close, _, cx| {
+            if close {
+                let _ = nexus.update(cx, |view, cx| {
+                    for session in &sessions {
+                        view.close_tab(*session, cx);
+                    }
+                });
+            }
+        });
+    });
 }
 
 fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>) {
@@ -656,6 +685,7 @@ mod tests {
     use crate::nexus::view::NexusView;
     use crate::shell::root::Page;
     use crate::shell::root::test_support::{modal_count, root_window, root_window_with};
+    use crate::widgets::menu::top_menu_labels;
 
     use super::*;
 
@@ -1075,24 +1105,72 @@ mod tests {
         done(&view, cx);
     }
 
-    // The owner, 2026-12-24: the right button did nothing on `Lainnya`.
+    // The owner, 2026-12-24: the right button on `Lainnya` is the menu of a group.
     #[gpui::test]
-    fn the_right_button_on_lainnya_makes_a_group_of_its_tabs(cx: &mut TestAppContext) {
+    fn lainnya_has_the_menu_of_a_group(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
+        for s in [&s1, &s2] {
+            open(&view, s, cx);
+        }
+        let id = group(&ws, "app", &[&s1]);
+        for row in [format!("group-row-{id}"), format!("group-row-{OTHERS_ID}")] {
+            right_click(row.clone(), cx);
+            assert_eq!(top_menu_labels(&root, cx), ["Open all", "Rename…", "Edit sessions…", "---", "Delete…"], "{row}");
+            // Every session under it is open: `Open all` is disabled.
+            click("popup-menu-row-0".into(), cx);
+            assert_eq!(tab_count(&view, cx), 2, "{row}");
+            assert!(shown("popup-menu-row-0".into(), cx), "a disabled entry leaves the menu open");
+            cx.simulate_keystrokes("escape");
+            assert!(!shown("popup-menu-row-0".into(), cx));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn rename_and_edit_sessions_on_lainnya_make_a_group_of_its_tabs(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let (s1, s2, s3) = (session(&ws, "a1"), session(&ws, "b1"), session(&ws, "b2"));
-        for s in [&s1, &s2, &s3, &s3] {
+        group(&ws, "app", &[&s1]);
+        open(&view, &s1, cx);
+        for (entry, name, sessions) in [("popup-menu-row-1", "renamed", vec![&s2, &s2]), ("popup-menu-row-2", "edited", vec![&s3])] {
+            for s in &sessions {
+                open(&view, s, cx);
+            }
+            let tabs = tab_count(&view, cx);
+            right_click(format!("group-row-{OTHERS_ID}"), cx);
+            click(entry.into(), cx);
+            // The name field has the keyboard.
+            cx.simulate_input(name);
+            cx.run_until_parked();
+            click("group-dialog-ok".into(), cx);
+            let made = ws.groups().lock().unwrap().groups().iter().find(|g| g.name == name).map(|g| g.sessions.clone());
+            assert_eq!(made, Some(vec![sessions[0].clone()]), "{name}: the sessions in no group, each once");
+            assert_eq!(tab_count(&view, cx), tabs, "{name}: no tab opens or closes");
+            assert!(!shown(format!("group-row-{OTHERS_ID}"), cx));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn delete_on_lainnya_asks_and_closes_its_tabs_alone(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
+        let t1 = open(&view, &s1, cx);
+        for s in [&s2, &s2] {
             open(&view, s, cx);
         }
         group(&ws, "app", &[&s1]);
-        right_click(format!("group-row-{OTHERS_ID}"), cx);
-        click("popup-menu-row-0".into(), cx);
-        // The name field has the keyboard.
-        cx.simulate_input("rest");
-        cx.run_until_parked();
-        click("group-dialog-ok".into(), cx);
-        let made = ws.groups().lock().unwrap().groups().iter().find(|g| g.name == "rest").map(|g| g.sessions.clone());
-        assert_eq!(made, Some(vec![s2, s3]), "the sessions in no group, each once");
-        assert_eq!(tab_count(&view, cx), 4, "no tab opens or closes");
+        let known = ws.sessions().lock().unwrap().sessions().len();
+        for (button, left) in [("confirm-cancel", 3), ("confirm-ok", 1)] {
+            right_click(format!("group-row-{OTHERS_ID}"), cx);
+            click("popup-menu-row-4".into(), cx);
+            assert_eq!(tab_count(&view, cx), 3, "it asks first");
+            click(button.into(), cx);
+            assert_eq!(tab_count(&view, cx), left, "{button}");
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.strip_tabs()[0].session), t1, "the tab in a group stays");
+        assert_eq!(ws.sessions().lock().unwrap().sessions().len(), known, "no session is deleted");
         assert!(!shown(format!("group-row-{OTHERS_ID}"), cx));
         done(&view, cx);
     }

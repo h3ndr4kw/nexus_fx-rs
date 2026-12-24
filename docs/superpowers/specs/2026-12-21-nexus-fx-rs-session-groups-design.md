@@ -217,7 +217,7 @@ Satu dialog untuk `New Group` dan `Edit Group`:
 | Menu klik kanan tab (tab strip) | `Add to group ▸` daftar grup (yang sudah memuat sesi itu bercentang, klik = tambah/keluarkan) + `New group…` (dialog dengan sesi itu tercentang) |
 | Session Manager, menu klik kanan sesi (juga multi-pilihan) | `Add to group ▸` sama seperti di atas, berlaku untuk semua sesi terpilih; `New group…` |
 | Sidebar, klik kanan grup | `Open all`, `Rename…`, `Edit sessions…`, `Delete…` |
-| Sidebar, klik kanan `Lainnya` | `New group…`: dialog dengan sesi tab tanpa grup sudah tercentang |
+| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename…` dan `Edit sessions…`: dialog `New Group` dengan sesi tabnya sudah tercentang; `Delete…`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
 | Sidebar, klik kanan tab di bawah grup | `Remove from group` (mengeluarkan sesinya dari grup itu, tab tetap terbuka) |
 
 - `Delete…` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).
