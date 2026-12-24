@@ -29,7 +29,7 @@ use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::transfer_bar::TransferBar;
 use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
-use crate::shell::title_bar::{TitleBarState, render_title_bar};
+use crate::shell::title_bar::{TitleBarState, mode_labels_shown, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
 use crate::theme::{InterfaceFont, Theme};
@@ -176,8 +176,6 @@ pub struct Root {
     /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Lainnya`);
     /// kept while the app runs, never saved.
     group_collapsed: HashSet<String>,
-    /// A group member with no tab, selected by one click: (group, profile).
-    selected_member: Option<(String, String)>,
 }
 
 impl Root {
@@ -232,7 +230,6 @@ impl Root {
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
             group_collapsed: HashSet::new(),
-            selected_member: None,
             focus,
             sidebar_focus: cx.focus_handle(),
             sidebar_index: 0,
@@ -512,15 +509,6 @@ impl Root {
     /// The title bar's button and Ctrl+Shift+B.
     pub(crate) fn toggle_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx));
-        cx.notify();
-    }
-
-    pub(crate) fn selected_member(&self) -> Option<&(String, String)> {
-        self.selected_member.as_ref()
-    }
-
-    pub(crate) fn select_member(&mut self, member: Option<(String, String)>, cx: &mut Context<Self>) {
-        self.selected_member = member;
         cx.notify();
     }
 
@@ -1106,6 +1094,7 @@ impl Render for Root {
                 fullscreen: window.is_fullscreen(),
                 runbook: (self.nav.page == Page::Nexus).then(|| self.nexus_page.read(cx).runbook_visible()),
                 page: self.nav.page,
+                mode_labels: mode_labels_shown(f32::from(window.viewport_size().width)),
             },
             p,
             cx,
@@ -1147,7 +1136,7 @@ impl Render for Root {
                     self.sidebar_width,
                     // A selected member is then the only selection (owner, 2026-12-22).
                     page == Page::Nexus
-                        && self.selected_member.is_none()
+                        && !matches!(self.nexus_page.read(cx).sidebar_pick(), crate::groups::model::SidebarPick::Member { .. })
                         && *self.nexus_page.read(cx).filter() == crate::groups::model::TabFilter::All,
                     self.sidebar_focus.is_focused(window).then_some(self.sidebar_index),
                     &self.sidebar_focus,
@@ -1458,6 +1447,29 @@ mod shortcut_tests {
         let order = ["title-brand", "title-terminal", "title-explorer", "title-fullscreen", "title-settings", "title-minimize"]
             .map(|id| left(id, cx));
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    }
+
+    #[gpui::test]
+    fn the_mode_switcher_drops_its_labels_in_a_narrow_window(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let widths = |window: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(gpui::size(px(window), px(600.0)));
+            cx.run_until_parked();
+            ["title-terminal", "title-explorer", "title-modes"].map(|id| f32::from(cx.debug_bounds(id).unwrap().size.width))
+        };
+        let wide = widths(1200.0, cx);
+        // The smallest window (`window_min_size` in main.rs).
+        let narrow = widths(800.0, cx);
+        // 14 px icon and 8 px at each side.
+        assert_eq!(narrow[..2], [30.0, 30.0]);
+        assert!(wide[0] > 60.0 && wide[1] > 60.0, "{wide:?}");
+        let modes = cx.debug_bounds("title-modes").unwrap();
+        assert_eq!((f32::from(modes.top()), f32::from(modes.size.height)), (5.0, 28.0));
+        // The icons alone still switch.
+        click("title-explorer", cx);
+        assert_eq!(page(&root, cx), Page::FileExplorer);
+        click("title-terminal", cx);
+        assert_eq!(page(&root, cx), Page::Nexus);
     }
 
     #[gpui::test]

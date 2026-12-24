@@ -20,6 +20,7 @@ pub mod text;
 pub mod transfer;
 
 pub use entry::{FileEntry, SortKey, format_modified_in, format_size, sort_entries};
+pub use local::{DriveKind, LocalDrive, local_drives};
 pub use local::{
     Crumb, FilesError, TYPED_PATH_POSIX, TYPED_PATH_WINDOWS, crumbs, default_local_dir, list_local, local_parent,
     normalize_remote_dir, remote_child, remote_parent, validate_typed_path,

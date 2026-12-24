@@ -162,7 +162,6 @@ fn nav_item(
                 this.select_page(page, cx);
                 // `Terminal` itself is the choice of every tab (groups design §5.1).
                 if page == Page::Nexus {
-                    this.select_member(None, cx);
                     this.nexus().clone().update(cx, |view, cx| view.set_filter(crate::groups::model::TabFilter::All, cx));
                 }
             }),

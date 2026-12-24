@@ -14,7 +14,7 @@ use nexus_core::workspace::{SessionId, Workspace};
 
 use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
-use crate::groups::model::{GroupRow, TabFilter, Membership, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, toggle_ops, member_counts, member_names};
+use crate::groups::model::{GroupRow, TabFilter, Membership, SidebarPick, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, tab_sessions, toggle_ops, member_counts, member_names};
 use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
 use crate::nexus::tab_strip::status_dot_color;
@@ -137,15 +137,24 @@ fn group_block(
 ) -> AnyElement {
     let folded = root.group_collapsed(&group.id);
     let real = group.id != OTHERS_ID;
-    // A selected member is then the only selection (owner, 2026-12-22).
-    let picked = root.selected_member().is_none() && *root.nexus().read(cx).filter() == filter_for(&group.id);
+    let nexus = root.nexus().read(cx);
+    let (filter, last_pick) = (nexus.filter().clone(), nexus.sidebar_pick().clone());
+    let filtered = filter == filter_for(&group.id);
+    // A tab in two groups is lit in the one it was picked in.
+    let tab_lit = |tab: &TabRow| {
+        last_pick == SidebarPick::Tab && active == Some(tab.session) && (filtered || filter == TabFilter::All)
+    };
+    let picked = filtered
+        && match &last_pick {
+            SidebarPick::Filter => true,
+            // Its tab is lit instead, unless that row is not drawn.
+            SidebarPick::Tab => folded || !group.tabs.iter().any(tab_lit),
+            SidebarPick::Member { .. } => false,
+        };
     let (id, menu_id, name, fold_id) = (group.id.clone(), group.id.clone(), group.name.clone(), group.id.clone());
     let fold_selector = format!("group-fold-{}", group.id);
-    let picked_fill = nav_item_look(true, false, false, p).fill;
-    let picked_selector = format!("group-row-{}-picked", group.id);
-    let header = row_base(format!("group-row-{}", group.id), 14.0, p)
-        .when(picked, |d| d.child(div().debug_selector(move || picked_selector.clone())))
-        .when_some(picked_fill.filter(|_| picked), |d, fill| d.bg(fill.hsla()))
+    let selector = format!("group-row-{}", group.id);
+    let header = row_base(selector.clone(), 14.0, picked, p)
         .when(picked, |d| d.text_color(p.primary.hsla()))
         // The chevron alone folds and unfolds.
         .child(
@@ -173,7 +182,7 @@ fn group_block(
                         .text_color(p.dim_text(0.8).hsla()),
                 ),
         )
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name.clone()))
+        .child(row_name(selector, picked, group.name.clone()))
         .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(match members {
             // Open members of the members this PC knows: never "empty" for a
             // group nobody opened yet.
@@ -195,23 +204,21 @@ fn group_block(
                 }
             }),
         )
-        .when(real, |d| {
-            d.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    group_menu(this, &menu_id, &name, e.position, blocked, window, cx);
-                }),
-            )
-        });
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                group_menu(this, &menu_id, &name, e.position, blocked, window, cx);
+            }),
+        );
     let mut block = div().flex().flex_col().child(header);
     if !folded {
         for tab in &group.tabs {
             let remove = real.then(|| group.id.clone());
             let dot = status_dot_color(root.workspace().status(tab.session).as_ref(), p);
-            block = block.child(tab_row(&group.id, tab, dot, active == Some(tab.session), remove, blocked, p, cx));
+            block = block.child(tab_row(&group.id, tab, dot, tab_lit(tab), remove, blocked, p, cx));
         }
         for (profile, name) in members.map(|m| m.0.as_slice()).unwrap_or_default() {
-            let selected = root.selected_member().is_some_and(|(g, s)| *g == group.id && s == profile);
+            let selected = matches!(&last_pick, SidebarPick::Member { group: g, profile: s } if *g == group.id && s == profile);
             block = block.child(member_row(&group.id, profile, name, selected, p, cx));
         }
     }
@@ -224,26 +231,25 @@ fn group_block(
 fn member_row(group: &str, profile: &str, name: &str, selected: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
     let (owner, profile_id) = (group.to_string(), profile.to_string());
     let (menu_owner, menu_profile) = (owner.clone(), profile_id.clone());
-    let look = nav_item_look(selected, false, false, p);
-    row_base(format!("group-member-{group}-{profile}"), 34.0, p)
+    let selector = format!("group-member-{group}-{profile}");
+    row_base(selector.clone(), 34.0, selected, p)
         .text_color(if selected { p.primary_text().hsla() } else { p.dim_text(0.5).hsla() })
-        .when_some(look.fill.filter(|_| selected), |d, fill| d.bg(fill.hsla()))
         .child(div().size(px(6.0)).flex_none().rounded_full().border_1().border_color(p.dim_text(0.4).hsla()))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.to_string()))
+        .child(row_name(selector, selected, name.to_string()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 if e.click_count >= 2 {
                     connect_member(this, &owner, &profile_id, cx);
                 } else {
-                    this.select_member(Some((owner.clone(), profile_id.clone())), cx);
+                    pick_member(this, &owner, &profile_id, cx);
                 }
             }),
         )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                this.select_member(Some((menu_owner.clone(), menu_profile.clone())), cx);
+                pick_member(this, &menu_owner, &menu_profile, cx);
                 let (owner, profile) = (menu_owner.clone(), menu_profile.clone());
                 let connect = on_root(cx, move |r, _, cx| connect_member(r, &owner, &profile, cx));
                 show_menu(e.position, vec![action("Connect", IconName::PlayArrow, true, false, connect)], window, cx);
@@ -281,7 +287,7 @@ fn tab_row(
     group: &str,
     tab: &TabRow,
     dot: Rgba8,
-    active: bool,
+    lit: bool,
     remove_from: Option<String>,
     blocked: bool,
     p: &AppPalette,
@@ -290,11 +296,10 @@ fn tab_row(
     let session = tab.session;
     let profile = tab.profile_id.clone();
     let owner = group.to_string();
-    let look = nav_item_look(active, false, false, p);
-    row_base(format!("group-tab-{group}-{}", tab.session.0), 34.0, p)
-        .when_some(look.fill.filter(|_| active), |d, fill| d.bg(fill.hsla()))
+    let selector = format!("group-tab-{group}-{}", tab.session.0);
+    row_base(selector.clone(), 34.0, lit, p)
         .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot.hsla()))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tab.title.clone()))
+        .child(row_name(selector, lit, tab.title.clone()))
         // Picks the group it is listed under, then shows the tab.
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
             pick(this, &owner, cx);
@@ -322,9 +327,15 @@ fn filter_for(id: &str) -> TabFilter {
 
 /// Picks the group `id` (or `Lainnya`) in the sidebar.
 fn pick(root: &mut Root, id: &str, cx: &mut Context<Root>) {
-    root.select_member(None, cx);
     let filter = filter_for(id);
     root.nexus().clone().update(cx, |view, cx| view.set_filter(filter, cx));
+    cx.notify();
+}
+
+/// Picks a member with no tab yet; the tabs shown stay as they are.
+fn pick_member(root: &mut Root, group: &str, profile: &str, cx: &mut Context<Root>) {
+    let pick = SidebarPick::Member { group: group.to_string(), profile: profile.to_string() };
+    root.nexus().clone().update(cx, |view, cx| view.set_sidebar_pick(pick, cx));
     cx.notify();
 }
 
@@ -488,8 +499,14 @@ fn still_there(root: &mut Root, group_id: &str, cx: &mut Context<Root>) -> bool 
 fn open_all(root: &mut Root, ids: &[String], cx: &mut Context<Root>) {
     let nexus = root.nexus().clone();
     nexus.update(cx, |view, cx| {
+        // The sessions of a group that is the pick open under it: it stays
+        // the pick (design §5.1), not the last tab.
+        let whole = *view.sidebar_pick() == SidebarPick::Filter;
         for id in ids {
             view.open_profile(id, cx);
+        }
+        if whole {
+            view.set_sidebar_pick(SidebarPick::Filter, cx);
         }
     });
     cx.notify();
@@ -515,11 +532,27 @@ fn dialog(mode: GroupDialogMode) -> impl Fn(&mut Root, &mut Window, &mut Context
     }
 }
 
+/// The tabs in no group, as `Lainnya` lists them.
+fn other_tabs(root: &Root, cx: &App) -> Vec<TabRow> {
+    let groups = root.workspace().groups();
+    let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+    sidebar_model(&groups.groups(), &root.nexus().read(cx).strip_tabs()).others
+}
+
 /// Right-click on a group: `Open all`, `Rename…`, `Edit sessions…`, `Delete…`.
+/// `Lainnya` has the same menu (owner, 2026-12-24) but is no group yet: a
+/// name or other sessions make a new group of it, and since it is there while
+/// a tab is in no group, deleting it closes those tabs.
 fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
     let openable = can_open(root, id, cx);
+    let others = (id == OTHERS_ID).then(|| other_tabs(root, cx));
     let (open_id, delete_id, delete_name) = (id.to_string(), id.to_string(), name.to_string());
-    let edit = |focus_name: bool| dialog(GroupDialogMode::Edit { id: id.to_string(), focus_name });
+    let edit = |focus_name: bool| {
+        dialog(match &others {
+            Some(tabs) => GroupDialogMode::New { preset: tab_sessions(tabs) },
+            None => GroupDialogMode::Edit { id: id.to_string(), focus_name },
+        })
+    };
     let items = vec![
         action("Open all", IconName::PlayArrow, openable, false, on_root(cx, move |r, window, cx| open_members(r, &open_id, window, cx))),
         action("Rename…", IconName::EditOutlined, !blocked, false, on_root(cx, edit(true))),
@@ -530,10 +563,35 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
             IconName::DeleteOutline,
             !blocked,
             true,
-            on_root(cx, move |_, window, cx| ask_delete(&delete_id, &delete_name, window, cx)),
+            on_root(cx, move |r, window, cx| match &others {
+                Some(tabs) => ask_close_tabs(r, tabs, window, cx),
+                None => ask_delete(&delete_id, &delete_name, window, cx),
+            }),
         ),
     ];
     show_menu(at, items, window, cx);
+}
+
+/// `Delete…` on `Lainnya`: asks, then closes its `tabs`; their sessions stay.
+fn ask_close_tabs(root: &Root, tabs: &[TabRow], window: &mut Window, cx: &mut Context<Root>) {
+    let question = match tabs.len() {
+        1 => format!("Close the tab in \"{OTHERS_LABEL}\"? Its session is not deleted."),
+        n => format!("Close the {n} tabs in \"{OTHERS_LABEL}\"? Their sessions are not deleted."),
+    };
+    let spec = ConfirmSpec::new("Close Tabs", question).confirm_label("Close").icon(IconName::DeleteOutline).danger();
+    let nexus = root.nexus().downgrade();
+    let sessions: Vec<SessionId> = tabs.iter().map(|t| t.session).collect();
+    window.defer(cx, move |window, cx| {
+        app_confirm(window, cx, spec, move |close, _, cx| {
+            if close {
+                let _ = nexus.update(cx, |view, cx| {
+                    for session in &sessions {
+                        view.close_tab(*session, cx);
+                    }
+                });
+            }
+        });
+    });
 }
 
 fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>) {
@@ -559,9 +617,7 @@ fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>)
 
 /// Right-click on `+ New Group`: `New group…`, `Save open tabs as group…`.
 fn new_group_menu(root: &mut Root, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
-    let mut seen = HashSet::new();
-    let open: Vec<String> =
-        root.nexus().read(cx).strip_tabs().into_iter().map(|t| t.profile_id).filter(|id| seen.insert(id.clone())).collect();
+    let open = tab_sessions(&root.nexus().read(cx).strip_tabs());
     let has_tabs = !open.is_empty();
     let items = vec![
         action("New group…", IconName::Add, !blocked, false, on_root(cx, dialog(GroupDialogMode::New { preset: Vec::new() }))),
@@ -576,9 +632,22 @@ fn new_group_menu(root: &mut Root, at: Point<Pixels>, blocked: bool, window: &mu
     show_menu(at, items, window, cx);
 }
 
+/// The name in the row `selector`; `<selector>-picked` finds it while lit.
+fn row_name(selector: String, lit: bool, name: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .when(lit, |d| d.debug_selector(move || format!("{selector}-picked")))
+        .child(name)
+}
+
 /// A sidebar line `indent` px in; `selector` is its id and debug selector.
-fn row_base(selector: String, indent: f32, p: &AppPalette) -> gpui::Stateful<gpui::Div> {
-    let hover = nav_item_look(false, true, false, p);
+/// A `lit` one looks the same under the mouse, as every sidebar item does.
+fn row_base(selector: String, indent: f32, lit: bool, p: &AppPalette) -> gpui::Stateful<gpui::Div> {
+    let (look, hover) = (nav_item_look(lit, false, false, p), nav_item_look(lit, true, false, p));
     let debug = selector.clone();
     div()
         .id(gpui::ElementId::Name(selector.into()))
@@ -596,6 +665,7 @@ fn row_base(selector: String, indent: f32, p: &AppPalette) -> gpui::Stateful<gpu
         .cursor_pointer()
         .text_size(px(12.0))
         .text_color(p.primary_text().hsla())
+        .when_some(look.fill, |d, fill| d.bg(fill.hsla()))
         .hover(move |s| match hover.fill {
             Some(fill) => s.bg(fill.hsla()),
             None => s,
@@ -615,6 +685,7 @@ mod tests {
     use crate::nexus::view::NexusView;
     use crate::shell::root::Page;
     use crate::shell::root::test_support::{modal_count, root_window, root_window_with};
+    use crate::widgets::menu::top_menu_labels;
 
     use super::*;
 
@@ -842,6 +913,281 @@ mod tests {
         done(&view, cx);
     }
 
+    /// The rows drawn as the pick: of `rows`, and `Terminal` before them.
+    fn lit(rows: &[String], cx: &mut VisualTestContext) -> Vec<String> {
+        let terminal = shown("Terminal-selected".into(), cx).then(|| "Terminal".to_string());
+        let rows: Vec<String> = rows.iter().filter(|r| shown(format!("{r}-picked"), cx)).cloned().collect();
+        terminal.into_iter().chain(rows).collect()
+    }
+
+    /// Two tabs in no group: the row of `Lainnya`, then the rows of the tabs.
+    fn two_in_lainnya(ws: &Workspace, view: &Entity<NexusView>, cx: &mut VisualTestContext) -> [String; 3] {
+        let (s1, s2) = (session(ws, "a1"), session(ws, "a2"));
+        let (t1, t2) = (open(view, &s1, cx), open(view, &s2, cx));
+        let rows = [
+            format!("group-row-{OTHERS_ID}"),
+            format!("group-tab-{OTHERS_ID}-{}", t1.0),
+            format!("group-tab-{OTHERS_ID}-{}", t2.0),
+        ];
+        assert!(rows.iter().all(|r| shown(r.clone(), cx)));
+        rows
+    }
+
+    // The owner, 2026-12-24: a session picked in a group left the group lit.
+    #[gpui::test]
+    fn the_row_clicked_last_is_the_only_one_lit(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let [others, tab1, tab2] = two_in_lainnya(&ws, &view, cx);
+        let s3 = session(&ws, "b1");
+        let t3 = open(&view, &s3, cx);
+        let app = group(&ws, "app", &[&s3]);
+        let (app, tab3) = (format!("group-row-{app}"), format!("group-tab-{app}-{}", t3.0));
+        let rows = [others.clone(), tab1.clone(), tab2.clone(), app.clone(), tab3.clone()];
+        assert!(shown(tab3.clone(), cx));
+        for row in [&others, &tab2, &tab1, &others, &tab3, &app, &tab2] {
+            click(row.clone(), cx);
+            assert_eq!(lit(&rows, cx), std::slice::from_ref(row));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_tab_picked_in_the_strip_or_by_key_takes_the_highlight(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let rows = two_in_lainnya(&ws, &view, cx);
+        let [others, tab1, tab2] = rows.clone();
+        // The second tab is in front already: a press on it picks it too.
+        for (strip, row) in [("nexus-tab-1", &tab2), ("nexus-tab-0", &tab1)] {
+            click(others.clone(), cx);
+            assert_eq!(lit(&rows, cx), std::slice::from_ref(&others));
+            click(strip.into(), cx);
+            assert_eq!(lit(&rows, cx), std::slice::from_ref(row), "{strip}");
+        }
+        type Key = fn(&mut NexusView, &mut Context<NexusView>);
+        let keys: [(Key, &String); 3] =
+            [(|v, cx| v.next_tab(cx), &tab2), (|v, cx| v.prev_tab(cx), &tab1), (|v, cx| v.select_number(2, cx), &tab2)];
+        for (key, row) in keys {
+            click(others.clone(), cx);
+            view.update(cx, key);
+            assert_eq!(lit(&rows, cx), std::slice::from_ref(row));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_folded_group_is_lit_for_the_tab_it_hides(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let rows = two_in_lainnya(&ws, &view, cx);
+        click(rows[1].clone(), cx);
+        click(format!("group-fold-{OTHERS_ID}"), cx);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[0]));
+        click(format!("group-fold-{OTHERS_ID}"), cx);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[1]));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_double_click_lights_the_member_it_opens_or_the_group(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let id = group(&ws, "app", &[&s1, &s2]);
+        double_click(format!("group-member-{id}-{s1}"), cx);
+        let t1 = view.read_with(cx, |v, _| v.front_session()).expect("the member opened");
+        let (header, tab1) = (format!("group-row-{id}"), format!("group-tab-{id}-{}", t1.0));
+        assert_eq!(lit(&[header.clone(), tab1.clone()], cx), std::slice::from_ref(&tab1));
+        double_click(header.clone(), cx);
+        let t2 = view.read_with(cx, |v, _| v.front_session()).expect("the other member opened");
+        assert_ne!(t1, t2);
+        assert_eq!(lit(&[header.clone(), tab1, format!("group-tab-{id}-{}", t2.0)], cx), [header]);
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_member_picked_beside_an_open_tab_is_lit_alone(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let t1 = open(&view, &s1, cx);
+        let id = group(&ws, "app", &[&s1, &s2]);
+        let rows = [format!("group-row-{id}"), format!("group-tab-{id}-{}", t1.0), format!("group-member-{id}-{s2}")];
+        assert!(shown(rows[2].clone(), cx));
+        click(rows[2].clone(), cx);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[2]));
+        // The strip takes the highlight from a member as from a group.
+        click("nexus-tab-0".into(), cx);
+        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[1].clone()]);
+        done(&view, cx);
+    }
+
+    // A session may be in two groups: its tab then has a row in each.
+    #[gpui::test]
+    fn a_tab_in_two_groups_is_lit_where_it_was_picked(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let s1 = session(&ws, "a1");
+        let t1 = open(&view, &s1, cx);
+        let rows = [group(&ws, "a", &[&s1]), group(&ws, "b", &[&s1])].map(|id| format!("group-tab-{id}-{}", t1.0));
+        assert!(rows.iter().all(|r| shown(r.clone(), cx)));
+        for row in &rows {
+            click(row.clone(), cx);
+            assert_eq!(lit(&rows, cx), std::slice::from_ref(row));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_picked_member_that_leaves_the_sidebar_gives_the_highlight_back(cx: &mut TestAppContext) {
+        let (_root, ws, _view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
+        let id = group(&ws, "app", &[&s1, &s2]);
+        let (member1, member2) = (format!("group-member-{id}-{s1}"), format!("group-member-{id}-{s2}"));
+        assert!(shown(member2.clone(), cx));
+        click(member2.clone(), cx);
+        assert!(lit(&[], cx).is_empty());
+        ws.apply_group_ops(&[GroupOp::RemoveMembers { id, sessions: vec![s2] }]).unwrap();
+        assert!(!shown(member2, cx));
+        assert_eq!(lit(&[], cx), ["Terminal"], "taken out of its group");
+        click(member1.clone(), cx);
+        assert!(lit(&[], cx).is_empty());
+        ws.sessions().lock().unwrap().delete_session(&s1).unwrap();
+        assert!(!shown(member1, cx));
+        assert_eq!(lit(&[], cx), ["Terminal"], "its session is deleted");
+    }
+
+    #[gpui::test]
+    fn terminal_stays_lit_beside_the_tab_in_front_while_every_tab_shows(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let rows = two_in_lainnya(&ws, &view, cx);
+        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[2].clone()]);
+        click("Terminal".into(), cx);
+        assert_eq!(lit(&rows, cx), ["Terminal"]);
+        click("nexus-tab-0".into(), cx);
+        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[1].clone()]);
+        done(&view, cx);
+    }
+
+    /// The fill drawn behind `row`, if any.
+    fn fill(row: &str, cx: &mut VisualTestContext) -> Option<gpui::Hsla> {
+        assert!(shown(row.into(), cx));
+        let bounds = cx.debug_bounds(Box::leak(row.to_string().into_boxed_str())).expect("the row");
+        cx.update(|window, _| {
+            let at = bounds.scale(window.scale_factor());
+            window.painted_quads().into_iter().find(|q| q.bounds == at).and_then(|q| q.background.as_solid())
+        })
+    }
+
+    // A click leaves the mouse on the row: the pick must be seen at once.
+    #[gpui::test]
+    fn a_lit_row_keeps_its_fill_under_the_mouse(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let [others, tab1, _] = two_in_lainnya(&ws, &view, cx);
+        let s3 = session(&ws, "b1");
+        let member = format!("group-member-{}-{s3}", group(&ws, "app", &[&s3]));
+        assert!(shown(member.clone(), cx));
+        for row in [others, tab1, member] {
+            click(row.clone(), cx);
+            let under = fill(&row, cx);
+            cx.simulate_mouse_move(gpui::point(px(600.0), px(400.0)), None, gpui::Modifiers::default());
+            let away = fill(&row, cx);
+            assert!(away.is_some(), "{row} is lit");
+            assert_eq!(under, away, "{row}");
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_group_that_lights_up_does_not_shift(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let rows = two_in_lainnya(&ws, &view, cx);
+        let chevron = |cx: &mut VisualTestContext| cx.debug_bounds("group-fold-__others").expect("the chevron").left();
+        let before = chevron(cx);
+        click(rows[0].clone(), cx);
+        assert!(shown(format!("{}-picked", rows[0]), cx));
+        assert_eq!(chevron(cx), before);
+        done(&view, cx);
+    }
+
+    // The owner, 2026-12-24: the right button on `Lainnya` is the menu of a group.
+    #[gpui::test]
+    fn lainnya_has_the_menu_of_a_group(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
+        for s in [&s1, &s2] {
+            open(&view, s, cx);
+        }
+        let id = group(&ws, "app", &[&s1]);
+        for row in [format!("group-row-{id}"), format!("group-row-{OTHERS_ID}")] {
+            right_click(row.clone(), cx);
+            assert_eq!(top_menu_labels(&root, cx), ["Open all", "Rename…", "Edit sessions…", "---", "Delete…"], "{row}");
+            // Every session under it is open: `Open all` is disabled.
+            click("popup-menu-row-0".into(), cx);
+            assert_eq!(tab_count(&view, cx), 2, "{row}");
+            assert!(shown("popup-menu-row-0".into(), cx), "a disabled entry leaves the menu open");
+            cx.simulate_keystrokes("escape");
+            assert!(!shown("popup-menu-row-0".into(), cx));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn rename_and_edit_sessions_on_lainnya_make_a_group_of_its_tabs(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2, s3) = (session(&ws, "a1"), session(&ws, "b1"), session(&ws, "b2"));
+        group(&ws, "app", &[&s1]);
+        open(&view, &s1, cx);
+        for (entry, name, sessions) in [("popup-menu-row-1", "renamed", vec![&s2, &s2]), ("popup-menu-row-2", "edited", vec![&s3])] {
+            for s in &sessions {
+                open(&view, s, cx);
+            }
+            let tabs = tab_count(&view, cx);
+            right_click(format!("group-row-{OTHERS_ID}"), cx);
+            click(entry.into(), cx);
+            // The name field has the keyboard.
+            cx.simulate_input(name);
+            cx.run_until_parked();
+            click("group-dialog-ok".into(), cx);
+            let made = ws.groups().lock().unwrap().groups().iter().find(|g| g.name == name).map(|g| g.sessions.clone());
+            assert_eq!(made, Some(vec![sessions[0].clone()]), "{name}: the sessions in no group, each once");
+            assert_eq!(tab_count(&view, cx), tabs, "{name}: no tab opens or closes");
+            assert!(!shown(format!("group-row-{OTHERS_ID}"), cx));
+        }
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn delete_on_lainnya_asks_and_closes_its_tabs_alone(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
+        let t1 = open(&view, &s1, cx);
+        for s in [&s2, &s2] {
+            open(&view, s, cx);
+        }
+        group(&ws, "app", &[&s1]);
+        let known = ws.sessions().lock().unwrap().sessions().len();
+        for (button, left) in [("confirm-cancel", 3), ("confirm-ok", 1)] {
+            right_click(format!("group-row-{OTHERS_ID}"), cx);
+            click("popup-menu-row-4".into(), cx);
+            assert_eq!(tab_count(&view, cx), 3, "it asks first");
+            click(button.into(), cx);
+            assert_eq!(tab_count(&view, cx), left, "{button}");
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.strip_tabs()[0].session), t1, "the tab in a group stays");
+        assert_eq!(ws.sessions().lock().unwrap().sessions().len(), known, "no session is deleted");
+        assert!(!shown(format!("group-row-{OTHERS_ID}"), cx));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn the_right_button_on_a_tab_in_no_group_offers_disconnect_alone(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let s1 = local_session(&ws, "l1");
+        let t1 = open(&view, &s1, cx);
+        wait_status(&ws, t1, "connected", cx, |s| matches!(s, ConnectionStatus::Connected { .. }));
+        right_click(format!("group-tab-{OTHERS_ID}-{}", t1.0), cx);
+        assert!(!shown("popup-menu-row-1".into(), cx), "no group to remove it from");
+        click("popup-menu-row-0".into(), cx);
+        wait_status(&ws, t1, "stopped", cx, |s| matches!(s, ConnectionStatus::Stopped { .. }));
+        done(&view, cx);
+    }
+
     #[gpui::test]
     fn the_right_button_connects_or_disconnects_as_the_session_is(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
@@ -1002,7 +1348,7 @@ mod tests {
 
     #[gpui::test]
     fn a_member_not_open_is_selected_by_a_click_and_opened_by_a_double_click(cx: &mut TestAppContext) {
-        let (root, ws, view, cx) = setup(cx);
+        let (_root, ws, view, cx) = setup(cx);
         let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
         let t1 = open(&view, &s1, cx);
         let id = group(&ws, "app", &[&s1, &s2]);
@@ -1012,11 +1358,11 @@ mod tests {
         click(format!("group-member-{id}-{s2}"), cx);
         assert_eq!(tab_count(&view, cx), 1, "one click only selects");
         assert_eq!(filter_of(&view, cx), TabFilter::All);
-        assert_eq!(root.read_with(cx, |r, _| r.selected_member().cloned()), Some((id.clone(), s2.clone())));
+        assert_eq!(view.read_with(cx, |v, _| v.sidebar_pick().clone()), SidebarPick::Member { group: id.clone(), profile: s2.clone() });
         double_click(format!("group-member-{id}-{s2}"), cx);
         assert_eq!(tab_count(&view, cx), 2);
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
-        assert_eq!(root.read_with(cx, |r, _| r.selected_member().cloned()), None);
+        assert_eq!(view.read_with(cx, |v, _| v.sidebar_pick().clone()), SidebarPick::Tab);
         assert_eq!(view.read_with(cx, |v, _| v.tabs().front_tab().map(|t| t.profile_id.clone())), Some(s2.clone()));
         assert!(!shown(format!("group-member-{id}-{s2}"), cx), "now a tab row");
         done(&view, cx);

@@ -23,7 +23,7 @@ use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
 use crate::assets::IconName;
-use crate::groups::model::{TabFilter, TabRow, hidden_tabs};
+use crate::groups::model::{SidebarPick, TabFilter, TabRow, hidden_tabs};
 use crate::groups::sidebar::add_to_group_entry;
 use crate::nexus::status_bar::{bar_state, broadcast_control, render_status_bar};
 use crate::nexus::tab_strip::{
@@ -88,6 +88,8 @@ pub struct NexusView {
     pub(crate) runbook_run: Option<Run>,
     /// Which tabs the strip shows: the sidebar's choice (groups design §5.1).
     filter: TabFilter,
+    /// Whether the choice is that filter's row or has moved on to a session.
+    pick: SidebarPick,
     _events: Task<()>,
 }
 
@@ -136,6 +138,7 @@ impl NexusView {
             sending: None,
             runbook_run: None,
             filter: TabFilter::All,
+            pick: SidebarPick::default(),
             _events: task,
         }
     }
@@ -373,6 +376,16 @@ impl NexusView {
         &self.filter
     }
 
+    pub fn sidebar_pick(&self) -> &SidebarPick {
+        &self.pick
+    }
+
+    /// Moves the sidebar's highlight alone: no tab is shown or hidden.
+    pub fn set_sidebar_pick(&mut self, pick: SidebarPick, cx: &mut Context<Self>) {
+        self.pick = pick;
+        cx.notify();
+    }
+
     /// The sidebar's choice: which tabs the strip shows, and the broadcast
     /// target with it (`Terminal` is all tabs, a group its tabs, `Lainnya`
     /// the tabs in no group as they are now).
@@ -389,6 +402,7 @@ impl NexusView {
             }
         }
         self.filter = filter;
+        self.pick = SidebarPick::Filter;
         self.refresh_filter();
         self.focus_pending = true;
         cx.notify();
@@ -396,8 +410,14 @@ impl NexusView {
 
     /// Hides the tabs the choice leaves out. A group that is gone (or groups
     /// that cannot be read) is `Terminal` again, the target untouched; ticked
-    /// groups that are gone leave the broadcast target.
+    /// groups that are gone leave the broadcast target. A picked member that
+    /// is no longer listed gives the highlight back to the choice's row.
     fn refresh_filter(&mut self) {
+        if let SidebarPick::Member { group, profile } = &self.pick
+            && !self.lists_member(group, profile)
+        {
+            self.pick = SidebarPick::Filter;
+        }
         let groups = self.workspace.groups();
         let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
         let readable = groups.is_on() && groups.broken().is_none();
@@ -419,6 +439,18 @@ impl NexusView {
         let hidden = hidden_tabs(&self.filter, &groups.groups(), &strip);
         drop(groups);
         self.tabs.set_hidden(hidden);
+    }
+
+    /// Whether `group` holds the session `profile` and this PC knows it.
+    fn lists_member(&self, group: &str, profile: &str) -> bool {
+        let known = {
+            let sessions = self.workspace.sessions();
+            let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions.session(profile).is_some()
+        };
+        let groups = self.workspace.groups();
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        known && groups.get(group).is_some_and(|g| g.sessions.iter().any(|s| s == profile))
     }
 
     /// Every open tab as the strip shows it: the left pane, then the right.
@@ -476,6 +508,7 @@ impl NexusView {
         match self.workspace.open_session(profile_id, OPEN_GRID) {
             Ok(session) => {
                 self.tabs.open_at(pane, at, Tab { session, profile_id: profile_id.to_string(), title });
+                self.pick = SidebarPick::Tab;
                 // A tab the choice would hide shows every tab again; the
                 // broadcast target stays (only a choice of the person moves it).
                 self.refresh_filter();
@@ -591,18 +624,21 @@ impl NexusView {
 
     pub fn next_tab(&mut self, cx: &mut Context<Self>) {
         self.tabs.next();
+        self.pick = SidebarPick::Tab;
         self.focus_pending = true;
         cx.notify();
     }
 
     pub fn prev_tab(&mut self, cx: &mut Context<Self>) {
         self.tabs.prev();
+        self.pick = SidebarPick::Tab;
         self.focus_pending = true;
         cx.notify();
     }
 
     pub fn select_number(&mut self, n: usize, cx: &mut Context<Self>) {
         self.tabs.select_number(n);
+        self.pick = SidebarPick::Tab;
         self.focus_pending = true;
         cx.notify();
     }
@@ -683,6 +719,7 @@ impl NexusView {
     pub fn activate(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((pane, index)) = self.tabs.position(session) {
             self.tabs.select(pane, index);
+            self.pick = SidebarPick::Tab;
             self.focus_active(window, cx);
             cx.notify();
         }

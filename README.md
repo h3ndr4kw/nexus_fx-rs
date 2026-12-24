@@ -139,15 +139,17 @@ Not there yet, though the Dart app's screen has them:
   the Dart app's own icon, 16 to 256 px; `app-icon.png` is its 512 px source) and its version, both put in by `crates/nexus-app/build.rs`. The title bar's sidebar button is not shown
   on the File Explorer page.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
-  sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its
-  open tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total;
-  the right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya`
-  for tabs in no group; the `+` in the `Terminal` row makes one (its sessions open), the
-  chevron folds a group, a double-click opens a group's sessions, and a right-click renames, edits or deletes it.
-  Picking a group (or `Lainnya`) shows only its tabs in the strip and makes it the broadcast target; `Terminal` shows
-  every tab and targets all. The Command Pane's node picker can tick several groups, and Nexus Notebook cells synced
-  with the Command Pane follow. `Add to group…` is in the menu of a tab and of a session in the Session Manager (for
-  every selected session). Groups are off while the sessions are still in the old `sessions.json`.
+  sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its open
+  tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total; the
+  right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (it has the
+  menu of a group: a name or other sessions make a new group of it, and `Delete…` closes its tabs); the `+` in the
+  `Terminal` row makes one (its sessions open), the chevron folds a group, a double-click opens a group's sessions, and
+  a right-click renames, edits or deletes it. Picking a group (or `Lainnya`) shows only its tabs in the strip and makes
+  it the broadcast target; `Terminal` shows every tab and targets all. The row picked last is the one highlighted: a tab
+  or a member takes the highlight from its group, which stays the filter and the target. The Command Pane's node picker
+  can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu
+  of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
+  still in the old `sessions.json`.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** this app has no animations.
 - Moving between the controls with Tab.
@@ -222,7 +224,7 @@ Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 |---|---|
 | Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |
 | Panes | `Tab` or `Ctrl+H` / `Ctrl+L` picks the pane; `Ctrl+D` shows one or two; the handle between them is dragged (two clicks: half each). |
-| Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Other credentials can be given for one choice; they are not saved. |
+| Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Under this computer each of its drives has a row (not in Dart); it opens at the root. Other credentials can be given for one choice; they are not saved. |
 | Moving | `Up`/`k`, `Down`/`j`, `PageUp`, `PageDown`, `Home`, `End`; `Enter`/`Right`/`l` enters a folder; `Backspace`/`Left`/`h` goes up; a crumb of the path or the typed path (the pencil) goes anywhere. The wheel moves the cursor. |
 | Marking | `Space`, `Shift` with the moving keys, `Ctrl+A`, `Ctrl+click`, `Shift+click`, the cell at the left of a row. `Esc` lets go. |
 | Filter | `/` filters the list as it is typed; `Esc` closes it. |
