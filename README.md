@@ -202,7 +202,7 @@ Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 |---|---|
 | Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |
 | Panes | `Tab` or `Ctrl+H` / `Ctrl+L` picks the pane; `Ctrl+D` shows one or two; the handle between them is dragged (two clicks: half each). |
-| Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Other credentials can be given for one choice; they are not saved. |
+| Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Under this computer each of its drives has a row (not in Dart); it opens at the root. Other credentials can be given for one choice; they are not saved. |
 | Moving | `Up`/`k`, `Down`/`j`, `PageUp`, `PageDown`, `Home`, `End`; `Enter`/`Right`/`l` enters a folder; `Backspace`/`Left`/`h` goes up; a crumb of the path or the typed path (the pencil) goes anywhere. The wheel moves the cursor. |
 | Marking | `Space`, `Shift` with the moving keys, `Ctrl+A`, `Ctrl+click`, `Shift+click`, the cell at the left of a row. `Esc` lets go. |
 | Filter | `/` filters the list as it is typed; `Esc` closes it. |

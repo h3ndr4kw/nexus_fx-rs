@@ -483,6 +483,42 @@ fn the_dialogs_open_and_a_dialog_keeps_the_keys(cx: &mut TestAppContext) {
     assert!(top_modal::<NodePicker>(&root, cx).is_some());
 }
 
+/// The picker's row of the drive Windows is on: under this computer's.
+#[cfg(windows)]
+fn system_drive_row() -> (&'static str, String) {
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let i = nexus_core::files::local_drives().iter().position(|d| d.holds(&system)).unwrap();
+    (Box::leak(format!("fe-node-{}", i + 1).into_boxed_str()), format!("{system}\\"))
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn a_drive_is_picked_for_a_pane_and_for_a_new_tab(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let (row, drive) = system_drive_row();
+    click(cx, "fe-source-left");
+    click(cx, row);
+    assert_eq!(modal_count(&root, cx), 0);
+    wait(cx, &page, "the drive", loaded);
+    assert_eq!(path(&page, cx), drive);
+    assert!(!names(&page, cx).is_empty());
+    // This computer's own row still goes to the user's folder.
+    click(cx, "fe-source-left");
+    click(cx, "fe-node-0");
+    wait(cx, &page, "home", loaded);
+    assert_eq!(path(&page, cx), home.to_string_lossy());
+
+    cx.simulate_keystrokes("ctrl-t");
+    cx.run_until_parked();
+    click(cx, row);
+    wait(cx, &page, "the new tab", loaded);
+    page.read_with(cx, |p, _| {
+        assert_eq!((p.tabs.len(), p.tab().active), (2, Side::Right));
+        assert_eq!(p.tab().pane(Side::Left).path, home.to_string_lossy());
+        assert_eq!(p.tab().pane(Side::Right).path, drive);
+    });
+}
+
 #[gpui::test]
 fn a_typed_path_must_be_absolute(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);

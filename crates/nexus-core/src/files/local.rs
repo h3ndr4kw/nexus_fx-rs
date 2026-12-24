@@ -120,6 +120,95 @@ pub fn default_local_dir(env: impl Fn(&str) -> Option<String>, cwd: &str) -> Str
         .unwrap_or_else(|| cwd.to_string())
 }
 
+/// What a drive of this computer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    Disk,
+    Removable,
+    Network,
+    Disc,
+    Other,
+}
+
+impl DriveKind {
+    /// What Win32 `GetDriveTypeW` returned.
+    #[cfg(any(windows, test))]
+    fn of(win32: u32) -> DriveKind {
+        match win32 {
+            2 => DriveKind::Removable,
+            3 => DriveKind::Disk,
+            4 => DriveKind::Network,
+            5 => DriveKind::Disc,
+            _ => DriveKind::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DriveKind::Disk => "Local disk",
+            DriveKind::Removable => "Removable drive",
+            DriveKind::Network => "Network drive",
+            DriveKind::Disc => "CD/DVD drive",
+            DriveKind::Other => "Drive",
+        }
+    }
+}
+
+/// A drive letter of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalDrive {
+    /// `A` to `Z`.
+    pub letter: char,
+    pub kind: DriveKind,
+}
+
+impl LocalDrive {
+    /// Its root folder, `D:\`.
+    pub fn root(self) -> String {
+        format!("{}:\\", self.letter)
+    }
+
+    /// Whether the local folder `dir` is on it.
+    pub fn holds(self, dir: &str) -> bool {
+        let b = dir.as_bytes();
+        b.len() >= 2 && b[0].eq_ignore_ascii_case(&(self.letter as u8)) && b[1] == b':'
+    }
+}
+
+/// The letters in a Win32 `GetLogicalDrives` mask: bit 0 is `A`.
+#[cfg(any(windows, test))]
+fn drive_letters(mask: u32) -> Vec<char> {
+    (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i) as char).collect()
+}
+
+/// The drives of this computer by letter, mapped network drives too. No
+/// drive is read, so one that is empty or out of reach does not hold this
+/// up. Not in the Dart app (owner, 2026-12-24).
+#[cfg(windows)]
+pub fn local_drives() -> Vec<LocalDrive> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    // SAFETY: no arguments; it only returns a mask.
+    let mask = unsafe { GetLogicalDrives() };
+    drive_letters(mask)
+        .into_iter()
+        .map(|letter| {
+            let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+            // SAFETY: `root` ends in a zero and outlives the call.
+            LocalDrive { letter, kind: DriveKind::of(unsafe { GetDriveTypeW(root.as_ptr()) }) }
+        })
+        .collect()
+}
+
+/// Other systems have one tree and no drive letters.
+#[cfg(not(windows))]
+pub fn local_drives() -> Vec<LocalDrive> {
+    Vec::new()
+}
+
 /// One step of the path bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crumb {
@@ -286,6 +375,26 @@ mod tests {
         assert_eq!(default_local_dir(env(&[("USERPROFILE", r"C:\Users\me"), ("HOME", "/home/me")]), "cwd"), r"C:\Users\me");
         assert_eq!(default_local_dir(env(&[("HOME", "/home/me")]), "cwd"), "/home/me");
         assert_eq!(default_local_dir(env(&[("USERPROFILE", " ")]), "cwd"), "cwd");
+    }
+
+    #[test]
+    fn drives_are_the_letters_of_the_mask() {
+        assert_eq!(drive_letters(0), Vec::<char>::new());
+        assert_eq!(drive_letters(0b1100), ['C', 'D']);
+        assert_eq!(drive_letters(1 | 1 << 25), ['A', 'Z']);
+        assert_eq!([2, 3, 4, 5, 0].map(DriveKind::of), [DriveKind::Removable, DriveKind::Disk, DriveKind::Network, DriveKind::Disc, DriveKind::Other]);
+        let d = LocalDrive { letter: 'D', kind: DriveKind::Disk };
+        assert_eq!(d.root(), r"D:\");
+        assert!(d.holds(r"d:\work") && d.holds(r"D:\"));
+        assert!(!d.holds(r"C:\D") && !d.holds("/D") && !d.holds(r"\\d\share") && !d.holds(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_drive_is_listed() {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        let drives = local_drives();
+        assert!(drives.iter().any(|d| d.holds(&system) && d.kind == DriveKind::Disk), "{drives:?}");
     }
 
     // test/widgets/path_crumbs_test.dart

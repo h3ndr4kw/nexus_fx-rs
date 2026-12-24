@@ -1,5 +1,5 @@
-//! The node picker: this computer, the saved SSH sessions, or a custom
-//! host (`file_explorer_node_picker_dialog.dart`). It is drawn as the
+//! The node picker: this computer, its drives, the saved SSH sessions, or a
+//! custom host (`file_explorer_node_picker_dialog.dart`). It is drawn as the
 //! command palette is.
 
 use std::rc::Rc;
@@ -10,7 +10,7 @@ use gpui::{
     div, point, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use nexus_core::files::NodeTarget;
+use nexus_core::files::{LocalDrive, NodeTarget, local_drives};
 use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
@@ -27,18 +27,68 @@ const WIDTH: f32 = 620.0;
 const MAX_BODY_HEIGHT: f32 = 380.0;
 const TOP_MARGIN: f32 = 60.0;
 
-/// The nodes whose label or host holds `query`, whatever the case.
-pub fn matching(nodes: &[NodeTarget], query: &str) -> Vec<usize> {
+/// A row of the picker: a node, or a drive of this computer.
+#[derive(Clone)]
+pub struct Choice {
+    node: NodeTarget,
+    drive: Option<LocalDrive>,
+}
+
+impl Choice {
+    fn title(&self) -> String {
+        match self.drive {
+            // As the source selector then names it (`source_label`).
+            Some(d) => format!("Local Drive ({})", d.letter),
+            None => node_title(&self.node).to_string(),
+        }
+    }
+
+    fn subtitle(&self) -> String {
+        match self.drive {
+            Some(d) => format!("{} · {}", d.root(), d.kind.label()),
+            None => node_subtitle(&self.node),
+        }
+    }
+}
+
+/// The rows: each drive comes under this computer, before the sessions.
+pub fn choices(nodes: Vec<NodeTarget>, drives: &[LocalDrive]) -> Vec<Choice> {
+    let mut rows = Vec::new();
+    for node in nodes {
+        let local = node.is_local();
+        rows.push(Choice { node, drive: None });
+        if local {
+            rows.extend(drives.iter().map(|&d| Choice { node: NodeTarget::Local, drive: Some(d) }));
+        }
+    }
+    rows
+}
+
+/// The rows whose title, host or drive root holds `query`, whatever the case.
+pub fn matching(rows: &[Choice], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
-    nodes
-        .iter()
+    rows.iter()
         .enumerate()
-        .filter(|(_, node)| {
+        .filter(|(_, row)| {
             query.is_empty()
-                || node_title(node).to_lowercase().contains(&query)
-                || node.endpoint().is_some_and(|e| e.host.to_lowercase().contains(&query))
+                || row.title().to_lowercase().contains(&query)
+                || row.drive.is_some_and(|d| d.root().to_lowercase().contains(&query))
+                || row.node.endpoint().is_some_and(|e| e.host.to_lowercase().contains(&query))
         })
         .map(|(i, _)| i)
+        .collect()
+}
+
+/// The rows marked `ACTIVE` for a pane on `current` in the folder `dir`: on
+/// this computer its drive, or `Local Filesystem` when no drive holds it.
+pub fn active_rows(rows: &[Choice], current: &NodeTarget, dir: &str) -> Vec<bool> {
+    let on_drive = |row: &Choice| current.is_local() && row.drive.is_some_and(|d| d.holds(dir));
+    let any = rows.iter().any(on_drive);
+    rows.iter()
+        .map(|row| match row.drive {
+            Some(_) => on_drive(row),
+            None => is_current(&row.node, current) && !(any && row.node.is_local()),
+        })
         .collect()
 }
 
@@ -72,12 +122,13 @@ pub fn empty_text(query: &str, saved_sessions: usize) -> String {
     }
 }
 
-type OnSelect = Rc<dyn Fn(NodeTarget, &mut Window, &mut App)>;
+/// The node, and the folder to start in when it is not the node's own.
+type OnSelect = Rc<dyn Fn(NodeTarget, Option<String>, &mut Window, &mut App)>;
 
 pub struct NodePicker {
     workspace: Workspace,
-    nodes: Vec<NodeTarget>,
-    current: NodeTarget,
+    rows: Vec<Choice>,
+    active: Vec<bool>,
     shown: Vec<usize>,
     selected: usize,
     input: Entity<InputState>,
@@ -87,7 +138,8 @@ pub struct NodePicker {
 }
 
 impl NodePicker {
-    /// Opens the picker for a pane that is on `current`. A choice closes
+    /// Opens the picker for a pane that is on `current` in the folder `dir`
+    /// (empty for a pane that is not there yet). A choice closes
     /// it and calls `on_select`; Escape, Cancel or a click outside closes
     /// it without.
     pub fn open(
@@ -95,15 +147,17 @@ impl NodePicker {
         cx: &mut App,
         workspace: Workspace,
         current: NodeTarget,
-        on_select: impl Fn(NodeTarget, &mut Window, &mut App) + 'static,
+        dir: &str,
+        on_select: impl Fn(NodeTarget, Option<String>, &mut Window, &mut App) + 'static,
     ) {
-        let nodes = workspace.explorer_nodes();
+        let rows = choices(workspace.explorer_nodes(), &local_drives());
+        let active = active_rows(&rows, &current, dir);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search nodes..."));
         let focus = input.read(cx).focus_handle(cx);
         let picker = cx.new(|cx| {
             let changes = cx.subscribe_in(&input, window, |this: &mut NodePicker, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.shown = matching(&this.nodes, &input.read(cx).value());
+                    this.shown = matching(&this.rows, &input.read(cx).value());
                     this.selected = 0;
                     this.scroll.scroll_to_item(0);
                     cx.notify();
@@ -111,9 +165,9 @@ impl NodePicker {
             });
             NodePicker {
                 workspace,
-                shown: matching(&nodes, ""),
-                nodes,
-                current,
+                shown: matching(&rows, ""),
+                rows,
+                active,
                 selected: 0,
                 input: input.clone(),
                 scroll: ScrollHandle::new(),
@@ -130,28 +184,32 @@ impl NodePicker {
         close_modal_view(window, cx, &view);
     }
 
-    fn choose(&mut self, node: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&mut self, node: NodeTarget, start: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close(window, cx);
-        (self.on_select)(node, window, cx);
+        (self.on_select)(node, start, window, cx);
+    }
+
+    fn choose_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Choice { node, drive } = self.rows[index].clone();
+        self.choose(node, drive.map(LocalDrive::root), window, cx);
     }
 
     fn choose_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(&i) = self.shown.get(self.selected) {
-            let node = self.nodes[i].clone();
-            self.choose(node, window, cx);
+            self.choose_row(i, window, cx);
         }
     }
 
     /// Other credentials for a saved session, for this choice only.
     fn edit_credentials(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let node = self.nodes[index].clone();
+        let node = self.rows[index].node.clone();
         let Some(endpoint) = node.endpoint() else { return };
         let this = cx.entity().downgrade();
         let username = endpoint.username.clone();
         let password = stored_password(&node);
         CredentialsDialog::open(window, cx, format!("Credentials: {}", node.label()), "Save & Select", username, password, move |username, password, window, cx| {
             let node = node.with_credentials(&username, &password);
-            let _ = this.update(cx, |this, cx| this.choose(node, window, cx));
+            let _ = this.update(cx, |this, cx| this.choose(node, None, window, cx));
         });
     }
 
@@ -160,7 +218,7 @@ impl NodePicker {
         CustomSshDialog::open(window, cx, move |host, port, username, password, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 let node = this.workspace.custom_node(&host, Some(port), &username, &password);
-                this.choose(node, window, cx);
+                this.choose(node, None, window, cx);
             });
         });
     }
@@ -183,11 +241,12 @@ impl NodePicker {
     }
 
     fn render_row(&self, row: usize, index: usize, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let node = &self.nodes[index];
+        let choice = &self.rows[index];
+        let node = &choice.node;
         let selected = row == self.selected;
         let accent = p.primary;
         let (glyph, tag, tag_color) = if node.is_local() {
-            (IconName::Computer, "LOCAL", p.adaptive(Rgba8::hex(0x64B5F6)))
+            (if choice.drive.is_some() { IconName::StorageRounded } else { IconName::Computer }, "LOCAL", p.adaptive(Rgba8::hex(0x64B5F6)))
         } else if node.session_id().is_some() {
             (IconName::CloudQueue, "SSH", p.adaptive(Rgba8::hex(0xFF7043)))
         } else {
@@ -223,8 +282,7 @@ impl NodePicker {
             .cursor_pointer()
             .when(selected, |d| d.bg(accent.with_alpha(0.08).hsla()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let node = this.nodes[index].clone();
-                this.choose(node, window, cx);
+                this.choose_row(index, window, cx);
             }))
             .child(div().w(px(3.0)).h_full().flex_shrink_0().when(selected, |d| d.bg(accent.hsla())))
             .child(
@@ -264,7 +322,7 @@ impl NodePicker {
                                     .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(p.primary_text().hsla())
-                                    .child(node_title(node).to_string()),
+                                    .child(choice.title()),
                             )
                             .child(
                                 div()
@@ -272,11 +330,11 @@ impl NodePicker {
                                     .truncate()
                                     .text_size(px(11.0))
                                     .text_color(if selected { accent } else { p.muted() }.hsla())
-                                    .child(node_subtitle(node)),
+                                    .child(choice.subtitle()),
                             ),
                     )
                     .children(key)
-                    .when(is_current(node, &self.current), |d| d.child(div().ml(px(8.0)).child(badge("ACTIVE", p.accent))))
+                    .when(self.active[index], |d| d.child(div().ml(px(8.0)).child(badge("ACTIVE", p.accent))))
                     .child(div().ml(px(8.0)).child(badge(tag, tag_color))),
             )
             .child(div().absolute().bottom_0().left_0().right_0().h(px(1.0)).bg(p.input_border.hsla()))
@@ -289,7 +347,7 @@ impl Render for NodePicker {
         let p = cx.global::<Theme>().palette();
         let body = if self.shown.is_empty() {
             let query = self.input.read(cx).value();
-            let saved = self.nodes.iter().filter(|n| !n.is_local()).count();
+            let saved = self.rows.iter().filter(|r| !r.node.is_local()).count();
             div()
                 .debug_selector(|| "fe-node-empty".to_string())
                 .p(px(24.0))
@@ -393,6 +451,7 @@ impl Render for NodePicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_core::files::DriveKind;
     use std::path::Path;
 
     fn nodes() -> Vec<NodeTarget> {
@@ -405,13 +464,32 @@ mod tests {
 
     #[test]
     fn a_query_matches_the_label_or_the_host_whatever_the_case() {
-        let nodes = nodes();
+        let nodes = choices(nodes(), &[]);
         assert_eq!(matching(&nodes, ""), vec![0, 1, 2]);
         assert_eq!(matching(&nodes, "  "), vec![0, 1, 2]);
         assert_eq!(matching(&nodes, "LOCAL"), vec![0]);
         assert_eq!(matching(&nodes, "F5.LAB"), vec![2]);
         assert_eq!(matching(&nodes, "ssh ("), vec![1, 2]);
         assert_eq!(matching(&nodes, "nothing"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn each_drive_is_a_row_under_this_computer() {
+        let drives = [LocalDrive { letter: 'C', kind: DriveKind::Disk }, LocalDrive { letter: 'D', kind: DriveKind::Network }];
+        let rows = choices(nodes(), &drives);
+        let titles: Vec<String> = rows.iter().map(Choice::title).collect();
+        assert_eq!(titles, ["Local Filesystem", "Local Drive (C)", "Local Drive (D)", "SSH (10.0.0.5)", "SSH (f5.lab.example)"]);
+        assert_eq!(rows[2].subtitle(), r"D:\ · Network drive");
+        assert_eq!(matching(&rows, "d:"), vec![2]);
+        assert_eq!(matching(&rows, "local"), vec![0, 1, 2]);
+        // One row is the pane's own.
+        let active = |node: &NodeTarget, dir: &str| -> Vec<usize> {
+            active_rows(&rows, node, dir).iter().enumerate().filter(|(_, a)| **a).map(|(i, _)| i).collect()
+        };
+        assert_eq!(active(&NodeTarget::Local, r"d:\work"), [2]);
+        assert_eq!(active(&NodeTarget::Local, r"\\server\share"), [0]);
+        assert_eq!(active(&NodeTarget::Local, ""), [0]);
+        assert_eq!(active(&rows[3].node, "/D:"), [3]);
     }
 
     #[test]

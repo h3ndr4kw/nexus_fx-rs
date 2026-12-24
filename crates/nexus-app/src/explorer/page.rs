@@ -209,13 +209,22 @@ impl ExplorerPage {
     /// A new tab: this computer on the left and `right` on the right, both
     /// panes shown. It becomes the tab in front.
     pub fn add_tab(&mut self, right: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab_at(right, None, window, cx);
+    }
+
+    /// [`Self::add_tab`] with the right pane in the folder `start`: a drive
+    /// that was picked. That pane is then the active one.
+    fn add_tab_at(&mut self, right: NodeTarget, start: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_tab;
         self.next_tab += 1;
-        let active = if right.is_local() { Side::Left } else { Side::Right };
-        let panes = [
+        let active = if right.is_local() && start.is_none() { Side::Left } else { Side::Right };
+        let mut panes = [
             self.new_pane(id, Side::Left, NodeTarget::Local, window, cx),
             self.new_pane(id, Side::Right, right.clone(), window, cx),
         ];
+        if let Some(start) = start {
+            panes[1].path = start;
+        }
         self.tabs.push(Tab { id, panes, active, dual: true, share: 0.5, named_for: right, cli: crate::explorer::cli::Cli::new() });
         self.active = self.tabs.len() - 1;
         if self.started {
@@ -564,8 +573,15 @@ impl ExplorerPage {
 
     /// The pane on another node, as new: its start folder, no list, no
     /// filter. The tab is named after the node, whichever pane took it.
+    #[cfg(test)]
     pub fn switch_node(&mut self, tab: u64, side: Side, target: NodeTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let start = target.start_dir(&self.workspace.default_local_dir());
+        self.switch_node_at(tab, side, target, None, window, cx);
+    }
+
+    /// [`Self::switch_node`] into the folder `start` when there is one: a
+    /// drive that was picked.
+    fn switch_node_at(&mut self, tab: u64, side: Side, target: NodeTarget, start: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let start = start.unwrap_or_else(|| target.start_dir(&self.workspace.default_local_dir()));
         let Some(t) = self.tab_by_id(tab) else { return };
         t.named_for = target.clone();
         let pane = t.pane_mut(side);
@@ -998,8 +1014,8 @@ impl ExplorerPage {
         let workspace = self.workspace.clone();
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            NodePicker::open(window, cx, workspace, NodeTarget::Local, move |target, window, cx| {
-                let _ = this.update(cx, |this, cx| this.add_tab(target, window, cx));
+            NodePicker::open(window, cx, workspace, NodeTarget::Local, "", move |target, start, window, cx| {
+                let _ = this.update(cx, |this, cx| this.add_tab_at(target, start, window, cx));
             });
         });
     }
@@ -1009,11 +1025,12 @@ impl ExplorerPage {
         self.activate(side, cx);
         let workspace = self.workspace.clone();
         let tab = self.tab().id;
-        let current = self.tab().pane(side).target.clone();
+        let pane = self.tab().pane(side);
+        let (current, dir) = (pane.target.clone(), pane.path.clone());
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            NodePicker::open(window, cx, workspace, current, move |target, window, cx| {
-                let _ = this.update(cx, |this, cx| this.switch_node(tab, side, target, window, cx));
+            NodePicker::open(window, cx, workspace, current, &dir, move |target, start, window, cx| {
+                let _ = this.update(cx, |this, cx| this.switch_node_at(tab, side, target, start, window, cx));
             });
         });
     }
