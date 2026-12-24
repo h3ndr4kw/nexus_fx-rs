@@ -4,7 +4,9 @@
 //! (`src/<category>/<name>/<style>/24px.svg`, Apache-2.0, see
 //! `assets/icons/LICENSE`). `sidebar_left_on/off.svg` are not Material icons:
 //! they redraw the geometry of Dart's `SidebarIconPainter`, and `split_screen.svg`
-//! that of `_SplitIconPainter` (`nexus_screen.dart`).
+//! that of `_SplitIconPainter` (`nexus_screen.dart`). `fullscreen.svg`,
+//! `fullscreen_exit.svg` and `terminal_prompt.svg` are drawn for this app, in the
+//! line weight of the sidebar icons.
 
 use std::borrow::Cow;
 
@@ -90,6 +92,7 @@ icons! {
     CropSquare => "crop_square.svg",
     FilterNoneOutlined => "filter_none_outlined.svg",
     FolderOpen => "folder_open.svg",
+    TerminalPrompt => "terminal_prompt.svg",
     Fullscreen => "fullscreen.svg",
     FullscreenExit => "fullscreen_exit.svg",
     LightModeOutlined => "light_mode_outlined.svg",

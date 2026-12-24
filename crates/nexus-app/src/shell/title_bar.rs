@@ -89,6 +89,8 @@ pub struct TitleBarState {
     pub runbook: Option<bool>,
     /// The page shown: its button is in the primary colour.
     pub page: Page,
+    /// The mode switcher names its pages ([`mode_labels_shown`]).
+    pub mode_labels: bool,
 }
 
 /// The common hover button: transparent, `ink` at 0.1 on hover, radius 4;
@@ -171,19 +173,84 @@ fn tint(of: Page, shown: Page, p: &AppPalette) -> Rgba8 {
     if of == shown { p.primary } else { p.text }
 }
 
-/// A page's button beside the app's name.
-fn page_button(
+/// Below this window width the mode switcher shows icons only, so that the
+/// bar keeps room to drag the window by.
+const MODE_LABELS_MIN_WIDTH: f32 = 900.0;
+
+pub fn mode_labels_shown(window_width: f32) -> bool {
+    window_width >= MODE_LABELS_MIN_WIDTH
+}
+
+/// One of the main pages in the mode switcher.
+struct Mode {
     id: &'static str,
     icon: IconName,
+    label: &'static str,
     tooltip: &'static str,
     page: Page,
-    shown: Page,
-    p: &AppPalette,
-    cx: &mut Context<Root>,
-) -> gpui::Stateful<gpui::Div> {
-    hover_button(id, p, 32.0, icon, 16.0, tint(page, shown, p), tooltip)
+}
+
+const MODES: [Mode; 2] = [
+    Mode { id: "title-terminal", icon: IconName::TerminalPrompt, label: "Terminal", tooltip: "Terminal (Alt+2)", page: Page::Nexus },
+    Mode { id: "title-explorer", icon: IconName::FolderOutlined, label: "Explorer", tooltip: "File Explorer (Alt+3)", page: Page::FileExplorer },
+];
+
+/// The mode switcher beside the app's name: the main pages in one pill, the
+/// shown one filled. Off both of them (Settings) none is. Not in the Dart
+/// app (owner, 2026-12-24).
+fn mode_switcher(shown: Page, labels: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let ink = p.ink();
+    let segments = MODES.map(|Mode { id, icon, label, tooltip, page }| {
+        let active = page == shown;
+        // The label is neutral: not every theme's primary is readable as text.
+        let color = if active { p.primary_text() } else { p.text };
+        div()
+            .debug_selector(move || id.to_string())
+            .id(id)
+            .group(id)
+            .h(px(22.0))
+            .px(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(4.0))
+            .text_size(px(12.0))
+            .text_color(color.hsla())
+            .map(|d| {
+                if active {
+                    d.bg(p.primary.with_alpha(0.16).hsla())
+                } else {
+                    d.hover(|s| s.bg(ink.with_alpha(0.1).hsla()).text_color(ink.hsla()))
+                }
+            })
+            .tooltip(dart_tooltip(tooltip))
+            .tooltip_show_delay(TOOLTIP_WAIT)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_page(page, cx)))
+            .child(
+                svg()
+                    .path(icon.path())
+                    .size(px(14.0))
+                    .flex_shrink_0()
+                    .text_color(tint(page, shown, p).hsla())
+                    .when(!active, |s| s.group_hover(id, |s| s.text_color(ink.hsla()))),
+            )
+            .when(labels, |d| d.child(div().whitespace_nowrap().child(label)))
+    });
+    div()
+        .debug_selector(|| "title-modes".to_string())
         .flex_shrink_0()
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_page(page, cx)))
+        .h(px(28.0))
+        .px(px(2.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(p.input_border.with_alpha(0.7).hsla())
+        .bg(p.surface.hsla())
+        .children(segments)
 }
 
 pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
@@ -230,8 +297,8 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
         .bg(p.background.hsla())
         .pr(px(12.0))
         .child(brand(state.title, p, cx))
-        .child(page_button("title-terminal", IconName::Terminal, "Terminal (Alt+2)", Page::Nexus, state.page, p, cx))
-        .child(page_button("title-explorer", IconName::FolderOpen, "File Explorer (Alt+3)", Page::FileExplorer, state.page, p, cx))
+        .child(divider(p.input_border.with_alpha(0.7)).flex_shrink_0().ml(px(4.0)).mr(px(10.0)))
+        .child(mode_switcher(state.page, state.mode_labels, p, cx))
         // Drag area: the empty space up to the buttons, like a native
         // caption bar. The platform moves the window and toggles maximize
         // on double-click.
@@ -257,7 +324,7 @@ pub fn render_title_bar(state: TitleBarState, p: &AppPalette, cx: &mut Context<R
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    hover_button("title-fullscreen", p, 32.0, fs_icon, 18.0, text, fs_tip)
+                    hover_button("title-fullscreen", p, 32.0, fs_icon, 16.0, text, fs_tip)
                         .on_click(|_, window, _| window.toggle_fullscreen()),
                 )
                 .child(divider(p.input_border.with_alpha(0.7)))
