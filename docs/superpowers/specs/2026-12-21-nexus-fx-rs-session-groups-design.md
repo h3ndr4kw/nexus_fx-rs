@@ -158,6 +158,11 @@ File Explorer
 
 - Yang terpilih satu dari: `Terminal` (awal), satu grup, atau `Lainnya`. Barisnya tersorot seperti
   item sidebar terpilih. Pilihan diingat selama aplikasi berjalan (tidak disimpan).
+- **Yang tersorot hanya baris yang terakhir dipilih (diputuskan pemilik, 2026-12-22 dan 2026-12-24).**
+  Memilih atau membuka sebuah tab (di sidebar, tab strip, atau dengan pintasan) memindahkan sorotan
+  dari baris grup ke tab itu; mengklik nama grup mengembalikannya. Tab strip dan target broadcast
+  tetap mengikuti grupnya. *(Keputusan Claude.)* Grup yang dilipat tersorot mewakili tabnya yang tidak
+  terlihat, dan selama semua tab tampil `Terminal` tetap tersorot di samping tab itu.
 - Tab strip (panel kiri dan kanan saat split) hanya menampilkan tab yang lolos pilihan: `Terminal`
   semua tab, grup tab anggotanya, `Lainnya` tab tanpa grup. Urutan, judul, dan tombolnya tidak
   berubah; tab yang tersembunyi tetap tersambung dan tetap tampil di bawah grupnya di sidebar.
@@ -212,6 +217,7 @@ Satu dialog untuk `New Group` dan `Edit Group`:
 | Menu klik kanan tab (tab strip) | `Add to group ▸` daftar grup (yang sudah memuat sesi itu bercentang, klik = tambah/keluarkan) + `New group…` (dialog dengan sesi itu tercentang) |
 | Session Manager, menu klik kanan sesi (juga multi-pilihan) | `Add to group ▸` sama seperti di atas, berlaku untuk semua sesi terpilih; `New group…` |
 | Sidebar, klik kanan grup | `Open all`, `Rename…`, `Edit sessions…`, `Delete…` |
+| Sidebar, klik kanan `Lainnya` | `Save as group…`: dialog dengan sesi tab tanpa grup sudah tercentang |
 | Sidebar, klik kanan tab di bawah grup | `Remove from group` (mengeluarkan sesinya dari grup itu, tab tetap terbuka) |
 
 - `Delete…` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).

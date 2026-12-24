@@ -59,6 +59,25 @@ pub enum TabFilter {
     Others,
 }
 
+/// What was picked last, in the sidebar or the tab strip: the sidebar lights
+/// that row and not the group around it (owner, 2026-12-22 and 2026-12-24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SidebarPick {
+    /// The row of the tab filter: `Terminal`, a group or `Lainnya`.
+    #[default]
+    Filter,
+    /// The tab in front.
+    Tab,
+    /// A member with no tab yet: its group and session, by id.
+    Member { group: String, profile: String },
+}
+
+/// The sessions of `tabs`, each once, in strip order.
+pub fn tab_sessions(tabs: &[TabRow]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tabs.iter().filter(|t| seen.insert(t.profile_id.as_str())).map(|t| t.profile_id.clone()).collect()
+}
+
 /// The tabs of any of the groups `ids`, in strip order, each tab once.
 pub fn group_tabs(ids: &BTreeSet<String>, groups: &[&Group], strip: &[TabRow]) -> Vec<SessionId> {
     let picked: Vec<&&Group> = groups.iter().filter(|g| ids.contains(&g.id)).collect();

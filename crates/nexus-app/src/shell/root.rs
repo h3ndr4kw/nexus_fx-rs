@@ -176,8 +176,6 @@ pub struct Root {
     /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Lainnya`);
     /// kept while the app runs, never saved.
     group_collapsed: HashSet<String>,
-    /// A group member with no tab, selected by one click: (group, profile).
-    selected_member: Option<(String, String)>,
 }
 
 impl Root {
@@ -232,7 +230,6 @@ impl Root {
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
             group_collapsed: HashSet::new(),
-            selected_member: None,
             focus,
             sidebar_focus: cx.focus_handle(),
             sidebar_index: 0,
@@ -512,15 +509,6 @@ impl Root {
     /// The title bar's button and Ctrl+Shift+B.
     pub(crate) fn toggle_runbook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nexus_page.update(cx, |n, cx| n.toggle_runbook(window, cx));
-        cx.notify();
-    }
-
-    pub(crate) fn selected_member(&self) -> Option<&(String, String)> {
-        self.selected_member.as_ref()
-    }
-
-    pub(crate) fn select_member(&mut self, member: Option<(String, String)>, cx: &mut Context<Self>) {
-        self.selected_member = member;
         cx.notify();
     }
 
@@ -1148,7 +1136,7 @@ impl Render for Root {
                     self.sidebar_width,
                     // A selected member is then the only selection (owner, 2026-12-22).
                     page == Page::Nexus
-                        && self.selected_member.is_none()
+                        && !matches!(self.nexus_page.read(cx).sidebar_pick(), crate::groups::model::SidebarPick::Member { .. })
                         && *self.nexus_page.read(cx).filter() == crate::groups::model::TabFilter::All,
                     self.sidebar_focus.is_focused(window).then_some(self.sidebar_index),
                     &self.sidebar_focus,
