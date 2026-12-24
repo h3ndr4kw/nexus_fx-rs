@@ -558,11 +558,11 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
     show_menu(at, items, window, cx);
 }
 
-/// Right-click on `Lainnya`: `Save as group…`, with the `sessions` of its
-/// tabs ticked. It is no group itself: nothing to rename, edit or delete.
+/// Right-click on `Lainnya`: `New group…`, with the `sessions` of its tabs
+/// ticked. It is no group itself: nothing to rename, edit or delete.
 fn others_menu(sessions: Vec<String>, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
-    let save = on_root(cx, dialog(GroupDialogMode::New { preset: sessions }));
-    show_menu(at, vec![action("Save as group…", IconName::Save, !blocked, false, save)], window, cx);
+    let new = on_root(cx, dialog(GroupDialogMode::New { preset: sessions }));
+    show_menu(at, vec![action("New group…", IconName::Add, !blocked, false, new)], window, cx);
 }
 
 fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>) {
