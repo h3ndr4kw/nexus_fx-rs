@@ -15,7 +15,7 @@ use nexus_core::files::archive::ArchiveFormat;
 use nexus_core::files::{Density, ExplorerFont, IconTheme, StatusBarStyle, validate_typed_path};
 
 use crate::assets::IconName;
-use crate::explorer::model::Prefs;
+use crate::explorer::model::{Prefs, columns};
 use crate::explorer::page::ExplorerPage;
 use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
 use crate::explorer::view::{text_in, tick_size};
@@ -555,7 +555,15 @@ impl AppearanceDialog {
                 .child(svg().path(glyph.path()).size(px(density.icon_size())).flex_shrink_0().mr(px(6.0)).text_color(tint.hsla()))
                 .child(text_in(prefs.font, density.font_size()).flex_1().min_w_0().truncate().text_color(paint.name.hsla()).child(name))
                 .child(column("Oct 21 00:04"))
-                .child(text_in(prefs.font, density.font_size()).flex_shrink_0().ml(px(20.0)).text_color(paint.columns_hovered.hsla()).child(size))
+                .child(
+                    text_in(prefs.font, density.font_size())
+                        .w(px(columns(density, 0.0).size))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .text_color(paint.columns_hovered.hsla())
+                        .child(size),
+                )
         };
         let (glyph, tint) =
             if prefs.icons == IconTheme::Smart { (IconName::Tune, p.warning) } else { (IconName::InsertDriveFileOutlined, p.text) };
