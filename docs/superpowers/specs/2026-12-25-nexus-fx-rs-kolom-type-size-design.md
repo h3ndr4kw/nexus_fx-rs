@@ -15,7 +15,8 @@ ChartLib.dll                  Nov 15 09:12    Application extension    180 KB
 
 - **Urutan** seperti contoh: Name, Modified, Type, Size. Modified dan Type rata kiri, Size rata kanan di tepi.
 - **Type**: nama jenis dari Windows, dicari dari ekstensinya saja, jadi berlaku juga untuk file di server.
-  Folder ditulis `Folder`. Tanpa ekstensi, termasuk nama seperti `.gitignore`: `File`.
+  Folder ditulis `Folder`. Tanpa ekstensi, termasuk nama seperti `.gitignore`: `File`. Bila Windows hanya
+  punya nama internal (`sh_auto_file`), dipakai ekstensinya: `SH File` *(Keputusan Claude)*.
 - **Size** memakai ukuran huruf nama file dan warna yang lebih terang dari tanggal, seperti di contoh. Satu
   desimal di bawah 10, selebihnya bulat: `4.1 MB`, `38 MB`, `96 B`.
 - **Folder** menampilkan jumlah ukuran isinya, bukan `[DIR]`.

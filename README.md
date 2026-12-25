@@ -258,11 +258,12 @@ Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 |---|---|
 | Tabs | `Ctrl+T` (or `+`) asks for a node and opens it on the right, this computer on the left. `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Close All`, and a menu on the tab. |
 | Panes | `Tab` or `Ctrl+H` / `Ctrl+L` picks the pane; `Ctrl+D` shows one or two; the handle between them is dragged (two clicks: half each). |
+| Columns | Name, Modified, Type, Size (in Dart Name, Size, Modified). The type is the name Windows has for the extension, also for files on a node; elsewhere it is the extension. The size of a folder is what it holds, where Dart writes `[DIR]`: it is counted in the background (`…` until then), only for the folders in sight, or all of them when sorted by size. `Refresh`, an operation in the folder, and opening it again after a minute count it again. Folders on a node or a network drive are not counted (`–`). A narrow pane has no Type column. |
 | Node of a pane | `F2`, `Ctrl+Space` or the source button in the pane's header. Under this computer each of its drives has a row (not in Dart); it opens at the root. Other credentials can be given for one choice; they are not saved. |
 | Moving | `Up`/`k`, `Down`/`j`, `PageUp`, `PageDown`, `Home`, `End`; `Enter`/`Right`/`l` enters a folder; `Backspace`/`Left`/`h` goes up; a crumb of the path or the typed path (the pencil) goes anywhere. The wheel moves the cursor. |
 | Marking | `Space`, `Shift` with the moving keys, `Ctrl+A`, `Ctrl+click`, `Shift+click`, the cell at the left of a row. `Esc` lets go. |
 | Filter | `/` filters the list as it is typed; `Esc` closes it. |
-| Order | A click on Name, Size or Modified; a second click turns it round. Kept in `settings.yaml`, for every pane. |
+| Order | A click on the head of a column; a second click turns it round. Kept in `settings.yaml`, for every pane. |
 | Look | `Ctrl+Shift+S` (or the button in the status bar): density, font (of the whole page, sizes and dates too; in Dart only of names and paths), icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
 | Delete | `d` or `Delete`: the marked rows, or the row of the cursor. It asks first (`Cancel` has the focus; `y` / `n`) and cannot be undone: nothing goes to the Recycle Bin. |
 | Rename, new | `r` renames one item; `n` makes a file, `Shift+N` a folder. A name that is taken is refused. |

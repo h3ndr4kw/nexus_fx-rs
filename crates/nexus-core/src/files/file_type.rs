@@ -30,9 +30,18 @@ pub fn type_name(entry: &FileEntry) -> Arc<str> {
     if let Some(name) = known.get(&extension) {
         return name.clone();
     }
-    let name: Arc<str> = system_name(&extension).unwrap_or_else(|| format!("{} File", extension.to_uppercase())).into();
+    let name: Arc<str> = system_name(&extension)
+        .filter(|name| !is_an_id(name))
+        .unwrap_or_else(|| format!("{} File", extension.to_uppercase()))
+        .into();
     known.insert(extension, name.clone());
     name
+}
+
+/// Whether `name` is what programs call a type and not a name for people:
+/// `txtfile`, `sh_auto_file`. Windows gives it when a type has no name.
+fn is_an_id(name: &str) -> bool {
+    name.ends_with("file") && !name.contains(' ')
 }
 
 /// What Windows Explorer writes in its Type column.
@@ -93,6 +102,12 @@ mod tests {
         assert_eq!(of("a.zzqq1"), "ZZQQ1 File");
         assert_eq!(of("b.ZzQQ1"), "ZZQQ1 File");
         assert_eq!(of("backup.tar.zzqq1"), "ZZQQ1 File");
+    }
+
+    #[test]
+    fn a_name_for_programs_is_not_shown() {
+        assert!(is_an_id("txtfile") && is_an_id("sh_auto_file"));
+        assert!(!["Text Document", "PNG File", "Wireshark capture file", "Application", "Datei"].into_iter().any(is_an_id));
     }
 
     #[cfg(windows)]

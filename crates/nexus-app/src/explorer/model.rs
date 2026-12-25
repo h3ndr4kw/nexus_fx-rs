@@ -266,8 +266,9 @@ pub fn columns(density: Density, pane_width: f32) -> Columns {
     /// The edges of the pane and of a row, the tick and the icon.
     const BESIDE: f32 = 72.0;
     const LEAST_NAME: f32 = 150.0;
-    let (size, modified) = if density == Density::Large { (95.0, 130.0) } else { (80.0, 110.0) };
-    let kind = (pane_width * 0.2).clamp(110.0, 180.0);
+    // `1023 KB` is the longest size; Dart's column is 80 (95) wide.
+    let (size, modified) = if density == Density::Large { (80.0, 130.0) } else { (68.0, 110.0) };
+    let kind = (pane_width * 0.22).clamp(110.0, 180.0);
     let name = pane_width - BESIDE - modified - size - kind;
     Columns { modified, kind: (name >= LEAST_NAME).then_some(kind), size }
 }
@@ -357,17 +358,18 @@ mod tests {
             let c = columns(density, 1000.0);
             (c.size, c.modified)
         };
-        assert_eq!(widths(Density::Compact), (80.0, 110.0));
-        assert_eq!(widths(Density::Standard), (80.0, 110.0));
-        assert_eq!(widths(Density::Large), (95.0, 130.0));
+        assert_eq!(widths(Density::Compact), (68.0, 110.0));
+        assert_eq!(widths(Density::Standard), (68.0, 110.0));
+        assert_eq!(widths(Density::Large), (80.0, 130.0));
     }
 
     #[test]
     fn the_type_goes_when_the_name_would_have_too_little_room() {
-        let kind = |width| columns(Density::Standard, width).kind;
-        // Two panes in a window 1166 wide, and in one that fills a screen.
-        assert_eq!(kind(567.0), Some(113.4));
-        assert_eq!(kind(760.0), Some(152.0));
+        let kind = |width| columns(Density::Standard, width).kind.map(f32::round);
+        // Two panes in a window 1166 wide, and in one that fills a screen:
+        // there "Application extension" fits in the monospace font (159).
+        assert_eq!(kind(567.0), Some(125.0));
+        assert_eq!(kind(760.0), Some(167.0));
         assert_eq!(kind(2000.0), Some(180.0), "no wider than the longest names need");
         // The least a pane may have.
         assert_eq!(kind(420.0), None);
