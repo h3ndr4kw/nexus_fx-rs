@@ -1,18 +1,25 @@
 //! The Agents panel at the bottom of the sidebar: every tab with an agent,
-//! by what the agent is doing (design §6.3).
+//! by what the agent is doing or by group (design §6.3).
+
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
-    relative,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, Window, div, px, relative, svg,
 };
-use nexus_core::agents::AgentState;
+use nexus_core::settings::SettingsStore;
 
-use crate::agents::look::{agent_icon, agent_label, agent_look, agent_status, agent_tooltip, state_label, time_text};
-use crate::agents::model::{AgentRow, sections};
-use crate::groups::sidebar::row_base;
+use crate::agents::look::{agent_icon, agent_label, agent_look, agent_status, agent_tooltip, time_text};
+use crate::agents::model::{AgentRow, by_group, by_state};
+use crate::assets::IconName;
+use crate::groups::model::sidebar_model;
+use crate::groups::sidebar::{on_root, row_base, show_menu};
 use crate::shell::root::Root;
+use crate::shell::sidebar::heading_color;
 use crate::shell::title_bar::dart_tooltip;
+use crate::shell::toast::ToastKind;
 use crate::theme::palette::AppPalette;
+use crate::widgets::menu::MenuItem;
 
 /// The part of the sidebar the panel may take before it scrolls.
 const MAX_SHARE: f32 = 0.45;
@@ -26,17 +33,21 @@ pub fn render_agents_panel(root: &Root, p: &AppPalette, cx: &mut Context<Root>) 
     if rows.is_empty() {
         return None;
     }
-    let header = counted("Agents", rows.len(), p)
-        .pt(px(8.0))
-        .pb(px(4.0))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.primary_text().hsla());
+    let grouped = grouped(root);
+    let sections = if grouped {
+        let (groups, strip) = (root.workspace().groups(), root.nexus().read(cx).strip_tabs());
+        let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
+        by_group(&rows, &sidebar_model(&groups.groups(), &strip))
+    } else {
+        by_state(&rows)
+    };
+    let header = heading(rows.len(), grouped, p, cx);
     let mut list = div().id("agents-list").flex_shrink_1().min_h_0().overflow_y_scroll().pb(px(6.0));
-    for section in sections(rows) {
+    for section in sections {
+        let selector = format!("agents-section-{}", section.id);
         list = list.child(
-            counted(state_label(section.state), section.rows.len(), p)
-                .debug_selector(move || section_selector(section.state).to_string())
+            counted(section.label, section.rows.len(), p)
+                .debug_selector(move || selector.clone())
                 .py(px(3.0))
                 .text_size(px(11.0))
                 .text_color(p.dim_text(0.6).hsla()),
@@ -60,23 +71,102 @@ pub fn render_agents_panel(root: &Root, p: &AppPalette, cx: &mut Context<Root>) 
     )
 }
 
-fn section_selector(state: AgentState) -> &'static str {
-    match state {
-        AgentState::Waiting => "agents-section-waiting",
-        AgentState::Working => "agents-section-working",
-        AgentState::Idle => "agents-section-idle",
-    }
+/// Whether the person has the panel by group.
+fn grouped(root: &Root) -> bool {
+    root.workspace().settings().lock().unwrap_or_else(|e| e.into_inner()).get().agents_by_group
+}
+
+/// The names of the two orders, by state first.
+const ORDERS: [&str; 2] = ["Priority", "By group"];
+
+/// `Agents`, how many there are, and at the right end the button for their
+/// order: grey like `Sessions`, laid out as in herdr-app (owner, 2026-12-25).
+fn heading(count: usize, by_group: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+    let (grey, hover) = (heading_color(p), p.text.with_alpha(0.08));
+    let sort = div()
+        .id("agents-sort")
+        .debug_selector(|| "agents-sort".into())
+        .size(px(20.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover.hsla()))
+        .tooltip(dart_tooltip(format!("Sort agents: {}", ORDERS[usize::from(by_group)])))
+        .tooltip_show_delay(Duration::from_millis(300))
+        .child(
+            svg()
+                .path(if by_group { IconName::LayersOutlined.path() } else { IconName::Schedule.path() })
+                .size(px(14.0))
+                .text_color(grey.hsla()),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                sort_menu(grouped(this), e.position, window, cx);
+            }),
+        );
+    div()
+        .debug_selector(|| "agents-heading".into())
+        .flex_none()
+        .pt(px(6.0))
+        .pb(px(2.0))
+        .pl(px(16.0))
+        .pr(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.0))
+        .text_color(grey.hsla())
+        .child("Agents")
+        .child(div().flex_1().text_color(p.text.with_alpha(0.5).hsla()).child(count.to_string()))
+        .child(sort)
+}
+
+/// The two orders, the present one ticked.
+fn sort_menu(grouped: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Root>) {
+    let items = [false, true]
+        .map(|by_group| MenuItem::Action {
+            label: ORDERS[usize::from(by_group)].into(),
+            icon: (by_group == grouped).then(|| IconName::Check.file_path()),
+            shortcut: None,
+            enabled: true,
+            danger: false,
+            on_click: on_root(cx, move |root, _, cx| set_order(root, by_group, cx)),
+        })
+        .to_vec();
+    show_menu(at, items, window, cx);
+}
+
+fn set_order(root: &Root, by_group: bool, cx: &mut Context<Root>) {
+    let store = root.workspace().settings();
+    cx.spawn(async move |this, cx| {
+        let write = async move { SettingsStore::update_blocking(&store, move |s| s.agents_by_group = by_group) };
+        let written = cx.background_executor().spawn(write).await;
+        let _ = this.update(cx, |root, cx| {
+            if let Err(e) = written {
+                root.show_toast(e.to_string().into(), ToastKind::Error, Duration::from_secs(4), cx);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// A line with `label` at its left end and `count` at its right.
-fn counted(label: &'static str, count: usize, p: &AppPalette) -> gpui::Div {
+fn counted(label: String, count: usize, p: &AppPalette) -> gpui::Div {
     div()
         .flex_none()
         .px(px(16.0))
         .flex()
         .flex_row()
         .justify_between()
-        .child(label)
+        .gap(px(6.0))
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .child(div().text_color(p.dim_text(0.6).hsla()).child(count.to_string()))
 }
 
@@ -103,7 +193,7 @@ fn agent_row(row: AgentRow, step: u8, p: &AppPalette, cx: &mut Context<Root>) ->
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use nexus_core::agents::{AgentInfo, AgentKind};
+    use nexus_core::agents::{AgentInfo, AgentKind, AgentState};
     use nexus_core::connection::ConnectionStatus;
     use nexus_core::groups::GroupOp;
     use nexus_core::sessions::model::{SessionProfile, SessionProtocol};
@@ -252,6 +342,51 @@ mod tests {
         done(&view, cx);
     }
 
+    /// The owner, 2026-12-25: grey like `Sessions`, with herdr's clock at the
+    /// right end; as there the clock is the button for the order.
+    #[gpui::test]
+    fn the_clock_in_the_heading_lists_the_agents_by_group(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let id = open(&view, LOCAL, cx);
+        let ops = [GroupOp::Create { name: "app".into(), sessions: vec![LOCAL.into()] }];
+        let group = ws.apply_group_ops(&ops).unwrap()[0].clone();
+        ws.pin_agent(id, agent(AgentState::Idle));
+        let (heading, clock) = (bounds("agents-heading", cx).expect("the heading"), bounds("agents-sort", cx).expect("the clock"));
+        let plus = bounds("group-new", cx).expect("the plus");
+        assert!(heading.contains(&clock.origin));
+        assert_eq!((clock.size, clock.right()), (plus.size, plus.right()), "under the plus of Sessions");
+
+        // No tooltip comes over its menu.
+        let covered = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| dart_tooltip("Sort")(window, cx).downcast::<gpui::EmptyView>().is_ok())
+        };
+        assert!(!covered(cx));
+        cx.simulate_mouse_down(clock.center(), gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(covered(cx));
+        cx.simulate_keystrokes("escape");
+
+        // The second row of the menu, then the first.
+        let choose = |downs: usize, cx: &mut VisualTestContext| {
+            let clock = bounds("agents-sort", cx).expect("the clock");
+            cx.simulate_mouse_down(clock.center(), gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            for _ in 0..downs {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        let by_group = |cx: &mut VisualTestContext| shown(&format!("agents-section-{group}"), cx);
+        assert!(shown("agents-section-idle", cx) && !by_group(cx));
+        choose(2, cx);
+        assert!(by_group(cx) && !shown("agents-section-idle", cx));
+        assert!(ws.settings().lock().unwrap().get().agents_by_group, "kept for the next start");
+        choose(1, cx);
+        assert!(shown("agents-section-idle", cx) && !by_group(cx));
+        done(&view, cx);
+    }
+
     #[gpui::test]
     fn many_agents_leave_the_groups_in_view(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
@@ -270,9 +405,9 @@ mod tests {
         assert!(panel.size.height <= sidebar.size.height * 0.45 + px(1.0), "{panel:?} in {sidebar:?}");
         assert!(panel.size.height >= sidebar.size.height * 0.4, "it uses the room it has: {panel:?} in {sidebar:?}");
         assert!(panel.bottom() <= sidebar.bottom(), "{panel:?} in {sidebar:?}");
-        let terminal = bounds("Terminal", cx).expect("the Terminal row");
-        assert_eq!(f32::from(terminal.size.height), 36.0);
-        assert!(terminal.bottom() < panel.top());
+        let heading = bounds("sessions-heading", cx).expect("the heading");
+        assert_eq!(f32::from(heading.size.height), 36.0);
+        assert!(heading.bottom() < panel.top());
         done(&view, cx);
     }
 

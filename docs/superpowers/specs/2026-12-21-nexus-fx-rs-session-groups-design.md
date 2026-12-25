@@ -67,11 +67,15 @@ milik pemilik: OneDrive `Documents\NexusFX\Sessions`).
   "format": "nxgroups",
   "version": 1,
   "groups": [
-    { "id": "grp_1766300000000000", "name": "kng1-app", "sessions": ["sess_…", "sess_…"] }
+    { "id": "grp_1766300000000000", "name": "kng1-app", "color": "cyan", "sessions": ["sess_…", "sess_…"] }
   ]
 }
 ```
 
+- `color` *(diminta pemilik 2026-12-25)*: warna kotak grup di sidebar, satu dari `cyan`, `yellow`, `blue`,
+  `magenta`, `green`, `red`. Aturannya dari herdr: grup baru mendapat warna yang paling jarang dipakai, lalu
+  warna itu tetap miliknya. Grup tanpa warna mendapatkannya saat dibaca, dan baru ditulis pada perubahan grup
+  berikutnya. Nilai lain dibiarkan di file.
 - Kunci yang tidak dikenal (di akar dan di tiap grup) disimpan apa adanya saat menulis ulang,
   seperti `extra` pada `.nxsh`.
 - Menulis: ke file sementara di folder yang sama lalu rename, seperti penyimpanan `.nxsh`.
@@ -125,18 +129,19 @@ milik pemilik: OneDrive `Documents\NexusFX\Sessions`).
 
 ```
 Terminal                 +
-  ▾ kng1-app        3
+  ■ kng1-app        3
       kng1-app01
       kng1-app02
       kng1-app02 #2
-  ▸ prod-db         0
-  ▾ Lainnya         2
+  ■ prod-db         0
+  ■ Lainnya         2
       LOCAL
       web-01
 File Explorer
 ```
 
-- Tiap grup: segitiga buka/tutup, nama, dan `terbuka/total`: anggota yang punya tab dari anggota
+- Tiap grup: kotak berwarna seperti di herdr (§4.2; klik = buka/tutup; pengganti segitiga, diminta pemilik
+  2026-12-25; `Lainnya` abu-abu), nama, dan `terbuka/total`: anggota yang punya tab dari anggota
   yang dikenal PC ini (dua tab satu sesi dihitung sekali). **Diminta pemilik (2026-12-21): grup yang
   belum dibuka tidak boleh terlihat kosong.** Sebelumnya: jumlah tab terbuka anggotanya. Status buka/tutup diingat
   selama aplikasi berjalan (tidak disimpan).
@@ -146,7 +151,7 @@ File Explorer
   sesinya sebagai tab. Tab terbuka diberi titik status sambungan.
 - `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
-- Baris `Terminal` hanya ikon, namanya di tooltip *(diminta pemilik, 2026-12-25)*. `+` di ujung kanannya, sejajar dengan jumlah tab grup: dialog `New Group`; klik kanan: `New group…` dan
+- **Judul `Sessions` di atas grup adalah teks biasa, bukan tombol (diputuskan pemilik, 2026-12-25)**: abu-abu redup, tidak bisa diklik atau tersorot. Hanya `+` di ujung kanannya yang tombol, berwarna sama, sejajar dengan jumlah tab grup: dialog `New Group`; klik kanan: `New group…` dan
   `Save open tabs as group…`. `Create` membuka sesi terpilih yang belum punya tab (lebih dari
   sepuluh ditanya dulu). *(Diminta pemilik saat mencoba tahap B.)*
 - Klik segitiga: buka/tutup daftarnya. Klik nama grup: memilih grup itu (§5.1). **Klik ganda** grup: buka semua sesi anggota yang belum
@@ -156,17 +161,17 @@ File Explorer
 
 ### 5.1 Grup terpilih dan tab strip
 
-- Yang terpilih satu dari: `Terminal` (awal), satu grup, atau `Lainnya`. Barisnya tersorot seperti
+- Yang terpilih satu dari: `Terminal` (awal, semua tab; tanpa baris di sidebar sejak 2026-12-25), satu grup, atau `Lainnya`. Barisnya tersorot seperti
   item sidebar terpilih. Pilihan diingat selama aplikasi berjalan (tidak disimpan).
 - **Yang tersorot hanya baris yang terakhir dipilih (diputuskan pemilik, 2026-12-22 dan 2026-12-24).**
   Memilih atau membuka sebuah tab (di sidebar, tab strip, atau dengan pintasan) memindahkan sorotan
   dari baris grup ke tab itu; mengklik nama grup mengembalikannya. Tab strip dan target broadcast
   tetap mengikuti grupnya. *(Keputusan Claude.)* Grup yang dilipat tersorot mewakili tabnya yang tidak
-  terlihat, dan selama semua tab tampil `Terminal` tetap tersorot di samping tab itu.
+  terlihat, dan selama semua tab tampil hanya tab itu yang tersorot.
 - Tab strip (panel kiri dan kanan saat split) hanya menampilkan tab yang lolos pilihan: `Terminal`
   semua tab, grup tab anggotanya, `Lainnya` tab tanpa grup. Urutan, judul, dan tombolnya tidak
   berubah; tab yang tersembunyi tetap tersambung dan tetap tampil di bawah grupnya di sidebar.
-- Memilih: klik baris `Terminal`, klik nama grup atau `Lainnya`, atau klik tab di bawah grup di
+- Memilih: klik `Terminal` di title bar saat halamannya sudah tampil *(keputusan Claude; `Alt+2` tidak, karena target broadcast ikut berubah)*, klik nama grup atau `Lainnya`, atau klik tab di bawah grup di
   sidebar *(keputusan Claude: memilih grup tempat baris itu, lalu pindah ke tabnya)*.
 - Bila tab aktif sebuah panel tersembunyi, tab pertama yang tampil di panel itu menjadi aktif.
 - Grup terpilih tanpa tab terbuka: tab strip kosong dengan tulisan

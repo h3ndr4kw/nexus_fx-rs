@@ -486,15 +486,6 @@ impl NexusView {
         &self.tabs
     }
 
-    /// Whether this page has the terminal of `session` on it now: in one of
-    /// the halves, or alone in fullscreen.
-    pub(crate) fn has_in_view(&self, session: SessionId) -> bool {
-        if let Some(full) = &self.fullscreen {
-            return full.session == session;
-        }
-        [Pane::Left, Pane::Right].into_iter().any(|pane| self.tabs.shown_tab(pane).is_some_and(|t| t.session == session))
-    }
-
     /// The session in front (Ctrl+W, a Runbook's `Active Tab`): never one
     /// the filter hides.
     pub(crate) fn front_session(&self) -> Option<SessionId> {
@@ -1666,37 +1657,6 @@ mod tests {
         assert_eq!(step(2, cx), 2);
         view.update(cx, |v, cx| v.close_tab(id, cx));
         assert_eq!(step(1, cx), 0);
-        cleanup(&root, cx);
-    }
-
-    /// An agent that finishes there does so in silence.
-    #[gpui::test]
-    fn a_session_is_looked_at_only_when_it_is_before_the_user(cx: &mut TestAppContext) {
-        let (root, cx) = root_window(cx);
-        let view = nexus(&root, cx);
-        let [a, b, c] = [(); 3].map(|_| view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap());
-        let seen = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            root.update_in(cx, |r, window, cx| [a, b, c].map(|id| r.is_looked_at(id, window, cx)))
-        };
-        cx.update(|window, _| window.activate_window());
-        assert_eq!(seen(cx), [false, false, true], "the tab in front");
-        view.update(cx, |v, cx| {
-            v.toggle_split(cx);
-            v.tabs.move_tab(c, Pane::Right, 0);
-        });
-        let both = seen(cx);
-        assert_eq!(both.iter().filter(|s| **s).count(), 2, "both halves: {both:?}");
-        view.update_in(cx, |v, window, cx| v.toggle_session_fullscreen(Some(b), window, cx));
-        assert_eq!(seen(cx), [false, true, false], "fullscreen hides the rest");
-        view.update_in(cx, |v, window, cx| v.exit_fullscreen(window, cx));
-        assert_eq!(seen(cx), both);
-        root.update(cx, |r, cx| r.select_page(crate::shell::root::Page::Settings, cx));
-        assert_eq!(seen(cx), [false; 3], "another page");
-        root.update(cx, |r, cx| r.select_page(crate::shell::root::Page::Nexus, cx));
-        assert_eq!(seen(cx), both);
-        cx.deactivate_window();
-        assert_eq!(seen(cx), [false; 3], "another program");
         cleanup(&root, cx);
     }
 

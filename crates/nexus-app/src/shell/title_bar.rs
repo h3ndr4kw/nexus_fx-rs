@@ -52,6 +52,11 @@ pub fn sidebar_toggle_tooltip(visible: bool) -> &'static str {
 pub fn dart_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
     move |window, cx| {
+        // The click that opened a menu can come before the tooltip is due,
+        // which would then cover the menu.
+        if window.root::<Root>().flatten().is_some_and(|root| root.read(cx).menu_open()) {
+            return gpui::AppContext::new(cx, |_| gpui::EmptyView).into();
+        }
         let light = cx.global::<Theme>().palette().is_light;
         let (bg, fg) = if light {
             (Rgba8::hex(0x616161).with_alpha(0.9), Rgba8::WHITE)
@@ -226,7 +231,14 @@ fn mode_switcher(shown: Page, labels: bool, p: &AppPalette, cx: &mut Context<Roo
             })
             .tooltip(dart_tooltip(tooltip))
             .tooltip_show_delay(TOOLTIP_WAIT)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_page(page, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // Terminal again while it is shown: out of the picked group.
+                // Alt+2 does not, as the broadcast target changes with it.
+                if active && page == Page::Nexus {
+                    this.show_every_tab(cx);
+                }
+                this.select_page(page, cx)
+            }))
             .child(
                 svg()
                     .path(icon.path())

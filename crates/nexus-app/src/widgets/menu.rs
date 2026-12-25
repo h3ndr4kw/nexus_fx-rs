@@ -266,6 +266,11 @@ impl Render for MenuHost {
     }
 }
 
+/// Whether this modal is a menu of [`show_popup_menu`].
+pub(crate) fn is_menu(modal: &AnyView) -> bool {
+    modal.clone().downcast::<MenuHost>().is_ok()
+}
+
 /// Shows a menu with its top-left corner at `position` (window coordinates),
 /// focused for the keyboard. A click outside or Escape closes it.
 pub fn show_popup_menu(window: &mut Window, cx: &mut App, position: Point<Pixels>, items: Vec<MenuItem>) {

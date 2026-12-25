@@ -1,4 +1,4 @@
-//! The session groups under `Terminal` in the sidebar (design §5).
+//! The session groups under `Sessions` in the sidebar (design §5).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use crate::groups::report;
 use crate::sessions::dialog::open_many_prompt;
 use crate::nexus::tab_strip::status_dot_color;
 use crate::shell::root::Root;
-use crate::shell::sidebar::nav_item_look;
+use crate::shell::sidebar::{heading_color, nav_item_look};
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::palette::{AppPalette, Rgba8};
@@ -29,10 +29,10 @@ use crate::widgets::menu::{MenuItem, show_popup_menu};
 /// The id `Lainnya` is folded under.
 pub const OTHERS_ID: &str = "__others";
 
-const OTHERS_LABEL: &str = "Lainnya";
+pub(crate) const OTHERS_LABEL: &str = "Lainnya";
 
 /// What the sidebar shows of the groups: the `+` at the right end of the
-/// `Terminal` row (none while groups are off) and the section under it.
+/// `Sessions` heading (none while groups are off) and the section under it.
 pub struct GroupSection {
     pub add: Option<AnyElement>,
     pub body: AnyElement,
@@ -80,20 +80,20 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         section = section.child(group_block(root, group, members.get(&group.id), active, blocked, p, cx));
     }
     if !model.others.is_empty() {
-        let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), tabs: model.others.clone() };
+        let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), color: None, tabs: model.others.clone() };
         section = section.child(group_block(root, &others, None, active, blocked, p, cx));
     }
     GroupSection { add: Some(add_button(blocked, p, cx)), body: section.into_any_element() }
 }
 
-/// The `+` in the `Terminal` row: a click opens `New Group`, a right-click
-/// offers `Save open tabs as group…` too. Neither reaches the row.
+/// The `+` in the `Sessions` heading, in the colour of its text: a click opens
+/// `New Group`, a right-click offers `Save open tabs as group…` too.
 fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyElement {
     let hover = p.text.with_alpha(0.08);
     div()
         .id("group-new")
         .debug_selector(|| "group-new".into())
-        .size(px(18.0))
+        .size(px(20.0))
         .flex_none()
         .flex()
         .items_center()
@@ -108,7 +108,7 @@ fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyEleme
                 .debug_selector(|| "group-new-icon".into())
                 .path(IconName::Add.path())
                 .size(px(12.0))
-                .text_color(p.primary.hsla()),
+                .text_color(heading_color(p).hsla()),
         )
         .on_mouse_down(
             MouseButton::Left,
@@ -161,9 +161,12 @@ fn group_block(
     let fold_selector = format!("group-fold-{}", group.id);
     let selector = format!("group-row-{}", group.id);
     let count_selector = format!("group-count-{}", group.id);
+    let mark_selector = format!("group-mark-{}", group.id);
+    let mark = group.color.map_or(heading_color(p), |c| p.group_color(c));
     let header = row_base(selector.clone(), 14.0, picked, p)
         .when(picked, |d| d.text_color(p.primary.hsla()))
-        // The chevron alone folds and unfolds.
+        // herdr's coloured square in place of a chevron (owner, 2026-12-25).
+        // It alone folds and unfolds.
         .child(
             div()
                 .id(gpui::ElementId::Name(fold_selector.clone().into()))
@@ -182,11 +185,13 @@ fn group_block(
                         this.toggle_group(&fold_id, cx);
                     }),
                 )
+                .tooltip(dart_tooltip(if folded { "Expand" } else { "Collapse" }))
                 .child(
-                    svg()
-                        .path(if folded { IconName::ChevronRight.path() } else { IconName::ExpandMore.path() })
-                        .size(px(14.0))
-                        .text_color(p.dim_text(0.8).hsla()),
+                    div()
+                        .debug_selector(move || mark_selector.clone())
+                        .size(px(10.0))
+                        .rounded(px(3.0))
+                        .bg(mark.hsla()),
                 ),
         )
         .child(row_name(selector, picked, group.name.clone()))
@@ -414,19 +419,19 @@ pub fn add_to_group_entry(workspace: &Workspace, sessions: Vec<String>, position
 
 type Click = Rc<dyn Fn(&mut Window, &mut App)>;
 
-fn action(label: &str, icon: IconName, enabled: bool, danger: bool, on_click: Click) -> MenuItem {
+pub(crate) fn action(label: &str, icon: IconName, enabled: bool, danger: bool, on_click: Click) -> MenuItem {
     MenuItem::Action { label: SharedString::from(label.to_string()), icon: Some(icon.file_path()), shortcut: None, enabled, danger, on_click }
 }
 
 /// A menu click that runs `f` on the root.
-fn on_root(cx: &mut Context<Root>, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> Click {
+pub(crate) fn on_root(cx: &mut Context<Root>, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> Click {
     let root: WeakEntity<Root> = cx.entity().downgrade();
     Rc::new(move |window, cx| {
         let _ = root.update(cx, |r, cx| f(r, window, cx));
     })
 }
 
-fn show_menu(position: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, cx: &mut Context<Root>) {
+pub(crate) fn show_menu(position: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, cx: &mut Context<Root>) {
     window.defer(cx, move |window, cx| show_popup_menu(window, cx, position, items));
 }
 
@@ -805,6 +810,17 @@ mod tests {
         assert!(!shown("group-new".into(), cx));
     }
 
+    #[gpui::test]
+    fn the_item_of_the_compact_sidebar_gives_back_every_tab(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let id = group(&ws, "app", &[&session(&ws, "a1")]);
+        view.update(cx, |v, cx| v.set_filter(TabFilter::Group(id), cx));
+        root.update(cx, |r, cx| r.set_sidebar_width(50.0, cx));
+        assert!(!shown("sessions-heading".into(), cx));
+        click("sidebar-compact-item".into(), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::All);
+    }
+
     fn right_click(selector: String, cx: &mut VisualTestContext) {
         shown(selector.clone(), cx);
         let at = cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("{selector} is on screen")).center();
@@ -906,7 +922,6 @@ mod tests {
         assert!(shown(format!("group-member-{kng}-{k1}"), cx));
         click(format!("group-member-{kng}-{k1}"), cx);
         assert!(!shown(format!("group-row-{kng}-picked"), cx), "its group is not selected");
-        assert!(!shown("Terminal-selected".into(), cx));
         click(format!("group-row-{kng}"), cx);
         assert!(shown(format!("group-row-{kng}-picked"), cx));
         click(format!("group-member-{dps}-{d1}"), cx);
@@ -915,16 +930,19 @@ mod tests {
         click(format!("group-row-{dps}"), cx);
         assert!(shown(format!("group-row-{dps}-picked"), cx), "a group click selects the group again");
         click(format!("group-member-{dps}-{d1}"), cx);
-        click("Terminal".into(), cx);
-        assert!(shown("Terminal-selected".into(), cx), "Terminal is the selection again");
+        click("title-terminal".into(), cx);
+        assert!(!shown(format!("group-member-{dps}-{d1}-picked"), cx), "every tab: no row is selected");
+        assert_eq!(pick_of(&view, cx), SidebarPick::Filter);
         done(&view, cx);
     }
 
-    /// The rows drawn as the pick: of `rows`, and `Terminal` before them.
+    /// The ones of `rows` drawn as the pick.
     fn lit(rows: &[String], cx: &mut VisualTestContext) -> Vec<String> {
-        let terminal = shown("Terminal-selected".into(), cx).then(|| "Terminal".to_string());
-        let rows: Vec<String> = rows.iter().filter(|r| shown(format!("{r}-picked"), cx)).cloned().collect();
-        terminal.into_iter().chain(rows).collect()
+        rows.iter().filter(|r| shown(format!("{r}-picked"), cx)).cloned().collect()
+    }
+
+    fn pick_of(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> SidebarPick {
+        view.read_with(cx, |v, _| v.sidebar_pick().clone())
     }
 
     /// Two tabs in no group: the row of `Lainnya`, then the rows of the tabs.
@@ -1021,7 +1039,7 @@ mod tests {
         assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[2]));
         // The strip takes the highlight from a member as from a group.
         click("nexus-tab-0".into(), cx);
-        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[1].clone()]);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[1]));
         done(&view, cx);
     }
 
@@ -1041,33 +1059,33 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_picked_member_that_leaves_the_sidebar_gives_the_highlight_back(cx: &mut TestAppContext) {
-        let (_root, ws, _view, cx) = setup(cx);
+    fn a_picked_member_that_leaves_the_sidebar_is_no_longer_the_pick(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
         let (s1, s2) = (session(&ws, "a1"), session(&ws, "a2"));
         let id = group(&ws, "app", &[&s1, &s2]);
         let (member1, member2) = (format!("group-member-{id}-{s1}"), format!("group-member-{id}-{s2}"));
         assert!(shown(member2.clone(), cx));
         click(member2.clone(), cx);
-        assert!(lit(&[], cx).is_empty());
+        assert!(matches!(pick_of(&view, cx), SidebarPick::Member { .. }));
         ws.apply_group_ops(&[GroupOp::RemoveMembers { id, sessions: vec![s2] }]).unwrap();
         assert!(!shown(member2, cx));
-        assert_eq!(lit(&[], cx), ["Terminal"], "taken out of its group");
+        assert_eq!(pick_of(&view, cx), SidebarPick::Filter, "taken out of its group");
         click(member1.clone(), cx);
-        assert!(lit(&[], cx).is_empty());
+        assert!(matches!(pick_of(&view, cx), SidebarPick::Member { .. }));
         ws.sessions().lock().unwrap().delete_session(&s1).unwrap();
         assert!(!shown(member1, cx));
-        assert_eq!(lit(&[], cx), ["Terminal"], "its session is deleted");
+        assert_eq!(pick_of(&view, cx), SidebarPick::Filter, "its session is deleted");
     }
 
     #[gpui::test]
-    fn terminal_stays_lit_beside_the_tab_in_front_while_every_tab_shows(cx: &mut TestAppContext) {
+    fn the_tab_in_front_is_lit_alone_while_every_tab_shows(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let rows = two_in_lainnya(&ws, &view, cx);
-        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[2].clone()]);
-        click("Terminal".into(), cx);
-        assert_eq!(lit(&rows, cx), ["Terminal"]);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[2]));
+        click("title-terminal".into(), cx);
+        assert!(lit(&rows, cx).is_empty());
         click("nexus-tab-0".into(), cx);
-        assert_eq!(lit(&rows, cx), ["Terminal".to_string(), rows[1].clone()]);
+        assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[1]));
         done(&view, cx);
     }
 
@@ -1104,11 +1122,11 @@ mod tests {
     fn a_group_that_lights_up_does_not_shift(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let rows = two_in_lainnya(&ws, &view, cx);
-        let chevron = |cx: &mut VisualTestContext| cx.debug_bounds("group-fold-__others").expect("the chevron").left();
-        let before = chevron(cx);
+        let square = |cx: &mut VisualTestContext| cx.debug_bounds("group-mark-__others").expect("the square").left();
+        let before = square(cx);
         click(rows[0].clone(), cx);
         assert!(shown(format!("{}-picked", rows[0]), cx));
-        assert_eq!(chevron(cx), before);
+        assert_eq!(square(cx), before);
         done(&view, cx);
     }
 
@@ -1254,9 +1272,9 @@ mod tests {
     fn clicking_new_group_opens_the_dialog(cx: &mut TestAppContext) {
         let (root, ws, _view, cx) = setup(cx);
         assert!(shown("group-new".into(), cx));
-        let terminal = cx.debug_bounds("Terminal").expect("the Terminal row");
+        let heading = cx.debug_bounds("sessions-heading").expect("the heading");
         let plus = cx.debug_bounds("group-new").expect("the + button");
-        assert!(terminal.contains(&plus.origin) && terminal.contains(&plus.bottom_right()), "+ sits in the Terminal row");
+        assert!(heading.contains(&plus.origin) && heading.contains(&plus.bottom_right()), "+ sits in the heading");
         assert!(plus.size.width < px(30.0), "only the + icon");
         // The owner, 2026-12-25: a small + at the right end, in line with the
         // open/total counts of the groups under it.
@@ -1265,9 +1283,10 @@ mod tests {
         let id = group(&ws, "app", &[]);
         assert!(shown(format!("group-row-{id}"), cx));
         let count = cx.debug_bounds(Box::leak(format!("group-count-{id}").into_boxed_str())).expect("the count");
-        // The plus fills 5..19 of its 24 px view box.
+        // The plus fills 5..19 of its 24 px view box; a digit ends 1 to 3 px
+        // before its box does.
         let drawn_right = f32::from(glyph.right()) - 12.0 * 5.0 / 24.0;
-        assert!((drawn_right - f32::from(count.right())).abs() <= 1.0, "+ ends at {drawn_right}, the count at {:?}", count.right());
+        assert!((1.0..=3.0).contains(&(f32::from(count.right()) - drawn_right)), "+ ends at {drawn_right}, the count at {:?}", count.right());
         click("group-new".into(), cx);
         assert!(crate::shell::root::test_support::top_modal::<GroupDialog>(&root, cx).is_some());
     }
@@ -1334,18 +1353,25 @@ mod tests {
         let (t1, t2) = (open(&view, &s1, cx), open(&view, &s2, cx));
         let id = group(&ws, "app", &[&s1]);
         assert!(shown(format!("group-row-{id}"), cx));
-        assert!(shown("Terminal-selected".into(), cx), "every tab: Terminal is the pick");
         click(format!("group-row-{id}"), cx);
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
-        assert!(!shown("Terminal-selected".into(), cx), "the group is the pick, not Terminal");
         assert!(view.read_with(cx, |v, _| v.tabs().is_hidden(t2)), "b1 leaves the strip");
         assert!(shown(format!("group-tab-{id}-{}", t1.0), cx));
         click(format!("group-fold-{id}"), cx);
         assert!(!shown(format!("group-tab-{id}-{}", t1.0), cx), "folded");
         assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()), "folding does not pick");
-        click("Terminal".into(), cx);
+        // The owner, 2026-12-25: `Sessions` is a heading, not a button.
+        click("sessions-heading".into(), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()), "the heading picks nothing");
+        cx.simulate_keystrokes("alt-2");
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()), "the shortcut only shows the page");
+        // Back from another page the group is still the pick; then every tab.
+        click("title-settings".into(), cx);
+        click("title-terminal".into(), cx);
+        assert_eq!(filter_of(&view, cx), TabFilter::Group(id.clone()));
+        click("title-terminal".into(), cx);
         assert_eq!(filter_of(&view, cx), TabFilter::All);
-        assert!(shown("Terminal-selected".into(), cx));
+        assert!(!shown(format!("group-row-{id}-picked"), cx));
         assert!(!view.read_with(cx, |v, _| v.tabs().is_hidden(t2)));
         done(&view, cx);
     }

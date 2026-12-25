@@ -1234,7 +1234,7 @@ impl SettingsPage {
             "settings_agent_sounds",
             self.stored.agent_sounds,
             "Sounds from agents",
-            "When an agent needs your answer, and when one finishes while you are not looking at it.",
+            "When an agent needs your answer, and when one finishes.",
             Self::toggle_agent_sounds,
             cx,
         )

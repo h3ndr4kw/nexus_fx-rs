@@ -12,6 +12,7 @@
 
 use std::sync::OnceLock;
 
+use nexus_core::groups::GroupColor;
 use nexus_core::settings::AppTheme;
 use nexus_core::terminal::frame::Rgb;
 use nexus_core::terminal::theme::{TerminalColors, builtin_colors};
@@ -364,6 +365,13 @@ impl AppPalette {
         if self.is_light { Rgba8::hex(0x111827) } else { Rgba8::WHITE }
     }
 
+    /// How the square of a group looks.
+    pub fn group_color(&self, color: GroupColor) -> Rgba8 {
+        let colours = if self.is_light { GROUP_COLOURS_LIGHT } else { GROUP_COLOURS };
+        let i = GroupColor::ALL.iter().position(|c| *c == color).expect("GroupColor::ALL lists every colour");
+        Rgba8::hex(colours[i])
+    }
+
     /// A colour picked for a dark UI, carried over to this palette.
     pub fn adaptive(&self, c: Rgba8) -> Rgba8 {
         if self.is_light { adapt_to_light(c, self.background) } else { c }
@@ -373,7 +381,7 @@ impl AppPalette {
 
 /// Base colours: background, surface, primary, accent, text, title,
 /// input border, error, success, warning (`_palettes` in `app_theme.dart`).
-const BASE_COLOURS: [(AppTheme, [u32; 10]); 19] = [
+const BASE_COLOURS: [(AppTheme, [u32; 10]); 20] = [
     (AppTheme::Antigravity, [0x0D0E12, 0x16181F, 0x60A5FA, 0x34D399, 0x9AA0A6, 0xE2E4E9, 0x232630, 0xF87171, 0x34D399, 0xFBBF24]),
     (AppTheme::CatppuccinMocha, [0x1E1E2E, 0x2A2B3D, 0x89B4FA, 0xF9E2AF, 0xCDD6F4, 0xCBA6F7, 0x45475A, 0xF38BA8, 0xA6E3A1, 0xFAB387]),
     (AppTheme::CatppuccinMacchiato, [0x24273A, 0x303446, 0x8AADF4, 0xEED49F, 0xCAD3F5, 0xC6A0F6, 0x494D64, 0xED8796, 0xA6DA95, 0xF5A97F]),
@@ -399,7 +407,16 @@ const BASE_COLOURS: [(AppTheme, [u32; 10]); 19] = [
     // text darkened to WCAG AA on the panel (#EBEBEC).
     (AppTheme::ZedOneLight, [0xFAFAFA, 0xEBEBEC, 0x3C5DDC, 0x316D9A, 0x58585A, 0x242529, 0xC9C9CA, 0xB8402F, 0x4A7340, 0x7C6713]),
     (AppTheme::ZedOneDark, [0x282C33, 0x2F343E, 0x74ADE8, 0x6EB4BF, 0xA9AFBC, 0xDCE0E5, 0x464B57, 0xD8898D, 0xA1C181, 0xDEC184]),
+    // Not in Dart: "graphite", the default dark theme of herdr-app 0.1.21
+    // (Apache-2.0): chrome, surface, accent, ansi6, muted, foreground, input
+    // (over the surface), blocked, ansi2, working.
+    (AppTheme::Herdr, [0x101114, 0x17191D, 0x96B2D7, 0x8CBDC3, 0x98999B, 0xEEEEEF, 0x383A3D, 0xF0705F, 0xA6BD91, 0xE5C07B]),
 ];
+
+/// The squares of the groups in the order of `GroupColor::ALL`: the terminal
+/// colours of herdr's "graphite", and of its light theme "paper".
+const GROUP_COLOURS: [u32; 6] = [0x8CBDC3, 0xD8BE87, 0x96B2D7, 0xB5A2CE, 0xA6BD91, 0xDC8C95];
+const GROUP_COLOURS_LIGHT: [u32; 6] = [0x0F6F74, 0x8F5D00, 0x1F62D0, 0x7A45C8, 0x1A7F37, 0xC62A2A];
 
 fn base_colours(theme: AppTheme) -> [u32; 10] {
     BASE_COLOURS.iter().find(|(t, _)| *t == theme).map(|(_, b)| *b).expect("every theme has a palette")
@@ -407,10 +424,12 @@ fn base_colours(theme: AppTheme) -> [u32; 10] {
 
 fn build(theme: AppTheme) -> AppPalette {
     let c = base_colours(theme).map(Rgba8::hex);
-    // Hand-picked values that Dart overrides instead of deriving.
+    // Hand-picked values instead of derived ones: Dart's, and herdr's.
     let (surface_secondary, muted, primary_text) = match theme {
         AppTheme::Antigravity => (Some(0x13151B), Some(0x7B828E), Some(0xE2E4E9)),
         AppTheme::Light => (Some(0xF9FAFB), None, None),
+        // herdr's canvas and foreground.
+        AppTheme::Herdr => (Some(0x131518), None, Some(0xEEEEEF)),
         _ => (None, None, None),
     };
     AppPalette {
@@ -450,6 +469,24 @@ pub fn follow_app_terminal_colors(p: &AppPalette) -> TerminalColors {
     }
     let rgb = |c: Rgba8| c.rgb_triple();
     let hx = |v: u32| rgb(Rgba8::hex(v));
+    // herdr's own: its terminals are lighter than the window around them.
+    if p.theme == AppTheme::Herdr {
+        return TerminalColors {
+            foreground: hx(0xD2D4D9),
+            background: hx(0x17191D),
+            cursor: hx(0xD2D4D9),
+            selection: rgb(p.primary),
+            // As near as an overlay comes to its #394454.
+            selection_alpha: 0.28,
+            search_hit: rgb(p.accent),
+            search_current: rgb(p.warning),
+            ansi: [
+                0x45484F, 0xDC8C95, 0xA6BD91, 0xD8BE87, 0x96B2D7, 0xB5A2CE, 0x8CBDC3, 0xD2D4D9, 0x818793, 0xF0A5AD, 0xBAD5A2,
+                0xEAD2A1, 0xB0CBEF, 0xCBB7E6, 0xA4D5DB, 0xF0F0F2,
+            ]
+            .map(hx),
+        };
+    }
     if p.is_light {
         return TerminalColors {
             foreground: rgb(p.title),
@@ -564,9 +601,35 @@ mod tests {
     }
 
     #[test]
+    fn herdr_uses_the_colours_of_herdrs_graphite() {
+        let p = palette(AppTheme::Herdr);
+        let got = [p.background, p.surface, p.primary, p.accent, p.text, p.title, p.input_border, p.error, p.success, p.warning];
+        let want = [0x101114, 0x17191D, 0x96B2D7, 0x8CBDC3, 0x98999B, 0xEEEEEF, 0x383A3D, 0xF0705F, 0xA6BD91, 0xE5C07B];
+        assert_eq!(got, want.map(Rgba8::hex));
+        assert_eq!((p.surface_secondary(), p.primary_text()), (Rgba8::hex(0x131518), Rgba8::hex(0xEEEEEF)));
+        assert!(!p.is_light);
+        // Its terminals have colours of their own.
+        let t = follow_app_terminal_colors(p);
+        assert_eq!((t.background, t.foreground), (Rgba8::hex(0x17191D).rgb_triple(), Rgba8::hex(0xD2D4D9).rgb_triple()));
+        assert_eq!(t.ansi[6], Rgba8::hex(0x8CBDC3).rgb_triple());
+    }
+
+    #[test]
+    fn the_squares_of_the_groups_stand_out_on_every_theme() {
+        for (theme, p) in all() {
+            let squares = GroupColor::ALL.map(|c| p.group_color(c));
+            for (i, square) in squares.iter().enumerate() {
+                let r = ratio(*square, p.surface_secondary());
+                assert!(r >= NON_TEXT_MINIMUM, "{}: square {i} is {r:.2}:1", theme.dart_name());
+                assert!(!squares[..i].contains(square), "{}: square {i} twice", theme.dart_name());
+            }
+        }
+    }
+
+    #[test]
     fn every_theme_matches_dart_base_colours() {
-        // Every Dart theme, and Zed One Dark and One Light (Rust only).
-        assert_eq!(AppTheme::ALL.len(), DART_BASE.len() + 2);
+        // Every Dart theme, and Zed One Dark, Zed One Light and Herdr (Rust only).
+        assert_eq!(AppTheme::ALL.len(), DART_BASE.len() + 3);
         for (theme, expect) in DART_BASE {
             let p = palette(theme);
             let got = [

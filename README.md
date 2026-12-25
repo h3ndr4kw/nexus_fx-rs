@@ -135,19 +135,20 @@ Not there yet, though the Dart app's screen has them:
   (match case, regular expression; no look-around or back-references); `Enter`/`F3` go to older output, with `Shift`
   to newer, `Esc` closes.
 - **Layout (the owner's, not Dart's):** the title bar has Terminal and File Explorer buttons beside the app's name,
-  and Settings right of the full screen button; the left sidebar lists only `Terminal` (with its groups), and the
-  File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there are two themes
-  Dart lacks: `Zed One Dark` and `Zed One Light` (Zed's default themes). The exe carries the app icon (`crates/nexus-app/assets/app.ico`,
+  and Settings right of the full screen button; the left sidebar lists only `Sessions` (a heading, with the groups under it), and the
+  File Explorer page has no sidebar. Session tabs start as `Attached` (Dart: `Pill`), and there are three themes
+  Dart lacks: `Zed One Dark` and `Zed One Light` (Zed's default themes) and `Herdr` (herdr-app's default dark theme, its
+  terminal colours included). The exe carries the app icon (`crates/nexus-app/assets/app.ico`,
   the Dart app's own icon, 16 to 256 px; `app-icon.png` is its 512 px source) and its version, both put in by `crates/nexus-app/build.rs`. The title bar's sidebar button is not shown
   on the File Explorer page.
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
-  sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its open
+  sessions folder (so OneDrive carries them to other PCs). Under `Sessions` the sidebar lists each group with its open
   tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total; the
   right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (it has the
   menu of a group: a name or other sessions make a new group of it, and `Delete` closes its tabs); the `+` in the
-  `Terminal` row makes one (its sessions open), the chevron folds a group, a double-click opens a group's sessions, and
+  `Sessions` heading makes one (its sessions open), the coloured square before its name folds a group (each group keeps its colour, one of six), a double-click opens a group's sessions, and
   a right-click renames, edits or deletes it. Picking a group (or `Lainnya`) shows only its tabs in the strip and makes
-  it the broadcast target; `Terminal` shows every tab and targets all. The row picked last is the one highlighted: a tab
+  it the broadcast target; a click on `Terminal` in the title bar while it is shown gives back every tab and targets all. The row picked last is the one highlighted: a tab
   or a member takes the highlight from its group, which stays the filter and the target. The Command Pane's node picker
   can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu
   of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
@@ -157,8 +158,9 @@ Not there yet, though the Dart app's screen has them:
   while the agent works, and a dot is there while it waits for an answer. A line above the terminal has the agent's
   name, the session's name and the same mark at its right end. The `Agents` panel at the bottom of the `Terminal`
   sidebar lists every agent under `Waiting`, `Working` and `Idle` with the time it has been so (`<1m`, `11m`, `2h`,
-  `3d`), those in tabs the picked group hides too; a click goes to the tab. One sound tells that an agent needs an
-  answer, another that one finished while its terminal was not before you (Settings, `Agents`; Windows only).
+  `3d`), those in tabs the picked group hides too; a click goes to the tab. The clock in its heading lists them by group
+  instead. One sound tells that an agent needs an
+  answer, another that one finished (Settings, `Agents`; Windows only).
   Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code

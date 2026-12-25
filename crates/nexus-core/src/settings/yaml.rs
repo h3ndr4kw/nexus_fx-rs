@@ -36,6 +36,7 @@ const KNOWN_KEYS: &[&str] = &[
     "auto_download_updates",
     "transfer_notifications",
     "agent_sounds",
+    "agents_by_group",
     "reduce_motion",
     "show_session_dialog_at_startup",
     "update_remote_path",
@@ -257,6 +258,7 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     flag(m, "auto_download_updates", &mut s.auto_download_updates);
     flag(m, "transfer_notifications", &mut s.transfer_notifications);
     flag(m, "agent_sounds", &mut s.agent_sounds);
+    flag(m, "agents_by_group", &mut s.agents_by_group);
     flag(m, "reduce_motion", &mut s.reduce_motion);
     flag(m, "show_session_dialog_at_startup", &mut s.show_session_dialog_at_startup);
     if let Some(v) = text(m, "update_remote_path") {
@@ -457,9 +459,12 @@ pub fn render_settings(s: &Settings) -> String {
     line!("auto_check_updates: {}", s.auto_check_updates);
     line!("auto_download_updates: {}", s.auto_download_updates);
     line!("transfer_notifications: {}", s.transfer_notifications);
-    // Not a key of Dart: a file without a change stays as Dart writes it.
+    // Not keys of Dart: a file without a change stays as Dart writes it.
     if !s.agent_sounds {
         line!("agent_sounds: false");
+    }
+    if s.agents_by_group {
+        line!("agents_by_group: true");
     }
     line!("reduce_motion: {}", s.reduce_motion);
     line!("show_session_dialog_at_startup: {}", s.show_session_dialog_at_startup);
@@ -529,6 +534,17 @@ mod tests {
         let read = parse_settings(&off).unwrap();
         assert!(!read.agent_sounds && read.unknown_blocks.is_empty());
         assert!(!render_settings(&Settings { agent_sounds: true, ..read }).contains("agent_sounds"));
+    }
+
+    /// As the sounds: Dart does not know this key either.
+    #[test]
+    fn the_order_of_the_agents_is_written_only_when_by_group() {
+        assert!(!parse_settings("").unwrap().agents_by_group);
+        assert!(!render_settings(&Settings::default()).contains("agents_by_group"));
+        let on = render_settings(&Settings { agents_by_group: true, ..Default::default() });
+        assert_eq!(on.matches("agents_by_group: true\n").count(), 1, "{on}");
+        let read = parse_settings(&on).unwrap();
+        assert!(read.agents_by_group && read.unknown_blocks.is_empty());
     }
 
     #[test]

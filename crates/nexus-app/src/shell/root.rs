@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AnyView, AppContext, FocusHandle, Focusable, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyView, AppContext, FocusHandle, Focusable, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, prelude::FluentBuilder, px,
 };
@@ -221,11 +221,8 @@ impl Root {
             cx.new(|cx| TransferNotifier::new(workspace, system_toaster(), window, cx))
         };
         let agent_sounds = {
-            let (workspace, root) = (workspace.clone(), cx.weak_entity());
-            let looked_at = move |session, window: &Window, cx: &App| {
-                root.upgrade().is_some_and(|root| root.read(cx).is_looked_at(session, window, cx))
-            };
-            cx.new(|cx| AgentSounds::new(workspace, system_player(), Box::new(looked_at), window, cx))
+            let workspace = workspace.clone();
+            cx.new(|cx| AgentSounds::new(workspace, system_player(), cx))
         };
         // Alt+F4 and the system menu ask like the close button does.
         window.on_window_should_close(cx, |window, cx| {
@@ -556,9 +553,15 @@ impl Root {
         cx.notify();
     }
 
-    /// Whether the user has the terminal of this session before them.
-    pub(crate) fn is_looked_at(&self, session: SessionId, window: &Window, cx: &App) -> bool {
-        window.is_window_active() && self.nav.page == Page::Nexus && self.nexus_page.read(cx).has_in_view(session)
+    /// No group is picked any more: the strip shows every tab, and the
+    /// broadcast goes to all (groups design §5.1).
+    pub(crate) fn show_every_tab(&mut self, cx: &mut Context<Self>) {
+        self.nexus_page.update(cx, |view, cx| view.set_filter(crate::groups::model::TabFilter::All, cx));
+    }
+
+    /// Whether a menu is open above everything else.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.modals.top().is_some_and(|(view, _)| crate::widgets::menu::is_menu(view))
     }
 
     /// The window's key focus holder: global shortcuts are caught on its
@@ -1501,7 +1504,7 @@ mod shortcut_tests {
         cx.simulate_keystrokes("ctrl-b");
         cx.run_until_parked();
         assert!(cx.debug_bounds("sidebar-settings").is_none());
-        assert!(cx.debug_bounds("Terminal").is_some(), "the renamed item");
+        assert!(cx.debug_bounds("sessions-heading").is_some());
         click("title-explorer", cx);
         assert_eq!(page(&root, cx), Page::FileExplorer);
         click("title-settings", cx);
@@ -1545,7 +1548,7 @@ mod shortcut_tests {
         let (root, cx) = root_window(cx);
         cx.simulate_keystrokes("ctrl-b");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("Terminal").is_some());
+        assert!(cx.debug_bounds("sessions-heading").is_some());
         assert!(cx.debug_bounds("File Explorer").is_none(), "the title bar opens it");
         click("title-explorer", cx);
         cx.run_until_parked();

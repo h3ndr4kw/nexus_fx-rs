@@ -6,7 +6,7 @@ use std::path::Path;
 
 use std::collections::{BTreeSet, HashSet};
 
-use nexus_core::groups::{GROUPS_FILE, Group, GroupOp, Groups, GroupsError, edit_ops};
+use nexus_core::groups::{GROUPS_FILE, Group, GroupColor, GroupOp, Groups, GroupsError, edit_ops};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -308,4 +308,44 @@ fn no_ops_write_nothing() {
     write(d.path(), text);
     g.apply(&[]).unwrap();
     assert_eq!(fs::read_to_string(d.path().join(GROUPS_FILE)).unwrap(), text, "not rewritten");
+}
+
+fn colors(g: &Groups) -> Vec<(String, GroupColor)> {
+    g.groups().iter().map(|g| (g.name.clone(), g.color)).collect()
+}
+
+#[test]
+fn a_new_group_gets_the_colour_the_fewest_have_and_keeps_it() {
+    use GroupColor::*;
+    let d = folder();
+    let mut g = Groups::load(d.path());
+    let ids = g.apply(&["a", "b", "c", "d", "e", "f", "g"].map(|n| create(n, &[]))).unwrap();
+    let all = |g: &Groups| colors(g).into_iter().map(|(_, c)| c).collect::<Vec<_>>();
+    assert_eq!(all(&g), [Cyan, Yellow, Blue, Magenta, Green, Red, Cyan]);
+    // Neither a rename nor a deletion moves the colours of the others.
+    g.apply(&[GroupOp::Delete { id: ids[1].clone() }, GroupOp::Rename { id: ids[0].clone(), name: "z".into() }]).unwrap();
+    assert_eq!(all(&g), [Blue, Magenta, Green, Red, Cyan, Cyan], "c d e f g z");
+    assert_eq!(all(&Groups::load(d.path())), all(&g), "they are in the file");
+    g.apply(&[create("h", &[])]).unwrap();
+    assert_eq!(colors(&g).into_iter().find(|(n, _)| n == "h").unwrap().1, Yellow, "the one that came free");
+}
+
+#[test]
+fn groups_from_before_the_colours_get_theirs() {
+    use GroupColor::*;
+    let d = folder();
+    let text = r##"{"format":"nxgroups","version":1,"groups":[
+        {"id":"1","name":"a","sessions":[]},
+        {"id":"2","name":"b","color":"cyan","sessions":[]},
+        {"id":"3","name":"c","color":"#123456","sessions":[]}]}"##;
+    write(d.path(), text);
+    let mut g = Groups::load(d.path());
+    let want = [("a".into(), Yellow), ("b".into(), Cyan), ("c".into(), Blue)];
+    assert_eq!(colors(&g), want);
+    assert_eq!(fs::read_to_string(d.path().join(GROUPS_FILE)).unwrap(), text, "reading writes nothing");
+    g.apply(&[GroupOp::AddMembers { id: "2".into(), sessions: strings(&["s"]) }]).unwrap();
+    assert_eq!(colors(&g), want);
+    let v = on_disk(d.path());
+    let kept: Vec<_> = (0..3).map(|i| v["groups"][i]["color"].as_str().unwrap()).collect();
+    assert_eq!(kept, ["yellow", "cyan", "#123456"], "a colour of another app stays");
 }

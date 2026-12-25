@@ -173,7 +173,7 @@ memakai nama sesi, karena nama itulah yang menunjukkan servernya.
 ### 6.3 Panel Agents
 
 ```
-Agents              3
+Agents 3            ◷
 Waiting 1
   ✳ Perbaiki login  2m •
 Working 1
@@ -186,6 +186,10 @@ Idle 1
   Tingginya paling banyak 45% sidebar, lalu bisa digulir. Tanpa agent, panel tidak ada.
 - Urutan status: Waiting, Working, Idle; status tanpa agent tidak ditulis. Di dalam satu status urut
   seperti tab strip (kiri lalu kanan). Ikon, tanda status, dan tooltip sama dengan di tab.
+- Judulnya abu-abu seperti `Sessions`, dengan jumlah agent di sampingnya dan ikon jam di ujung kanan, seperti
+  herdr-app *(diminta pemilik 2026-12-25)*. Seperti di herdr, jam itu tombol urutan: `Priority` (per status, awalnya
+  ini) atau `By group` (per grup sesuai urutan sidebar, `Lainnya` terakhir; di dalam grup per status; agent di dua
+  grup hanya di grup pertama). Kuncinya `agents_by_group`, hanya ditulis saat `By group`.
 - Tiap baris menampilkan sudah berapa lama agent berada di statusnya: `<1m`, `11m`, `2h`, `3d`, dibulatkan
   ke bawah. Sama dengan herdr-app 0.1.21 *(diminta pemilik 2026-12-25)*, kecuali waktunya tidak disimpan
   setelah aplikasi ditutup, karena sesinya ikut berakhir. Selama ada agent, waktunya digambar ulang tiap
@@ -201,16 +205,15 @@ tidak ada yang Working. Tidak ada pengaturan untuk mematikannya.
 
 ### 6.5 Suara
 
-Aturan herdr, disetujui pemilik 2026-12-25:
+Aturan herdr, disetujui pemilik 2026-12-25, dengan satu perbedaan: "selesai" berbunyi juga saat agent sedang
+dilihat. Di herdr ia diam saat itu; pemilik melaporkannya sebagai galat pada hari yang sama.
 
 | Perubahan status | Suara |
 |---|---|
-| apa pun → Waiting | "butuh jawaban", langsung, juga saat agent sedang dilihat |
-| Working atau Waiting → Idle | "selesai", setelah 1 detik tetap Idle, hanya bila agent tidak dilihat |
+| apa pun → Waiting | "butuh jawaban", langsung |
+| Working atau Waiting → Idle | "selesai", setelah 1 detik tetap Idle |
 | lainnya, termasuk agent keluar atau koneksi putus | tidak ada |
 
-- "Dilihat": jendela NexusFX di depan, halaman Terminal terbuka, dan sesinya tampil di salah satu belahan
-  (atau sendirian di layar penuh). Dilihat saat ia berhenti atau 1 detik sesudahnya sudah cukup untuk diam.
 - Satu kotak di Settings, bagian `Agents`: `Sounds from agents`, awalnya aktif. Kuncinya `agent_sounds`, bukan
   kunci Dart, jadi hanya ditulis ke file saat dimatikan.
 - Suaranya dua berkas herdr (Apache-2.0), diubah dari MP3 ke WAV agar Windows memutarnya dari memori.

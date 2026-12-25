@@ -1,4 +1,4 @@
-//! Left sidebar: the Terminal item and its groups (File Explorer and Settings are in the
+//! Left sidebar: `Sessions` and the groups under it (File Explorer and Settings are in the
 //! title bar), resizable by its sash (`main_screen.dart`).
 
 use std::time::Duration;
@@ -67,13 +67,22 @@ pub fn nav_item_look(selected: bool, hovered: bool, focused: bool, p: &AppPalett
     }
 }
 
+/// The colour of the `Sessions` line and its `+`: a quiet heading, about
+/// #696A6D on the default theme (owner, 2026-12-25). On purpose fainter than
+/// `AppPalette::dim_text` goes.
+pub fn heading_color(p: &AppPalette) -> Rgba8 {
+    p.text.with_alpha(0.62)
+}
+
+const SESSIONS: &str = "Sessions";
+
 /// How long the pointer rests on an icon-only item before its name shows.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 
 /// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
 /// `focused` is the keyboard-focused item while the sidebar has focus.
-/// `terminal_selected`: the Terminal item is the pick (its page, every tab
-/// shown); a picked group is drawn as the pick instead.
+/// `terminal_selected`: the Terminal page with every tab is shown, which the
+/// compact sidebar's item is lit for.
 /// `agents`: the Agents panel, at the bottom.
 #[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
@@ -109,8 +118,12 @@ pub fn render_sidebar(
         .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .child(nav_item(Page::Nexus, "Terminal", IconName::Terminal, compact, terminal_selected, focused == Some(0), p, add, cx))
-        // The session groups under Terminal (2026-12-21 session groups
+        .child(if compact {
+            compact_item(terminal_selected, focused == Some(0), p, cx).into_any_element()
+        } else {
+            sessions_heading(add, p).into_any_element()
+        })
+        // The session groups under it (2026-12-21 session groups
         // design §5): they scroll inside the sidebar when long.
         .when_some(groups, |d, groups| {
             d.child(div().id("sidebar-groups").flex_shrink_1().min_h_0().overflow_y_scroll().child(groups))
@@ -120,38 +133,52 @@ pub fn render_sidebar(
         // is no sidebar (owner, 2026-12-21).
 }
 
-/// One sidebar item, which selects `page`: its icon, with `label` as the
-/// tooltip (owner, 2026-12-25: no text, the title bar's switcher names the
-/// page). `trailing` sits at its right end.
-#[allow(clippy::too_many_arguments)]
-fn nav_item(
-    page: Page,
-    label: &'static str,
-    icon: IconName,
-    compact: bool,
-    selected: bool,
-    focused: bool,
-    p: &AppPalette,
-    trailing: Option<AnyElement>,
-    cx: &mut Context<Root>,
-) -> impl IntoElement + use<> {
+/// `Sessions` over the groups: a heading, not a button (owner, 2026-12-25).
+/// Its `+` (`add`) is one, and ends where the counts of the groups end.
+fn sessions_heading(add: Option<AnyElement>, p: &AppPalette) -> impl IntoElement + use<> {
+    div()
+        .debug_selector(|| "sessions-heading".to_string())
+        .h(px(36.0))
+        .flex_none()
+        .mx(px(8.0))
+        .my(px(2.0))
+        .pl(px(12.0))
+        .pr(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .text_color(heading_color(p).hsla())
+                .child(SESSIONS),
+        )
+        .children(add)
+}
+
+/// The one item of the compact sidebar, which has no room for the groups:
+/// it shows the Terminal page with every tab.
+fn compact_item(selected: bool, focused: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
     let fg = if selected { p.primary } else { p.text };
     let look = nav_item_look(selected, false, focused, p);
     let hovered = nav_item_look(selected, true, focused, p);
-    let item = div()
-        .debug_selector(move || label.to_string())
-        .id(label)
+    div()
+        .debug_selector(|| "sidebar-compact-item".to_string())
+        .id("sidebar-compact-item")
         .h(px(36.0))
         .flex_none()
-        .mx(px(if compact { 6.0 } else { 8.0 }))
+        .mx(px(6.0))
         .my(px(2.0))
-        .px(px(if compact { 0.0 } else { 11.0 }))
-        // The `+` ends where the counts of the groups under it end.
-        .when(!compact && trailing.is_some(), |d| d.pr(px(2.0)))
         .py(px(7.0))
         .flex()
         .flex_row()
         .items_center()
+        .justify_center()
         .rounded(px(6.0))
         .border_1()
         .border_color(look.border.hsla())
@@ -167,30 +194,13 @@ fn nav_item(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                this.select_page(page, cx);
-                // `Terminal` itself is the choice of every tab (groups design §5.1).
-                if page == Page::Nexus {
-                    this.nexus().clone().update(cx, |view, cx| view.set_filter(crate::groups::model::TabFilter::All, cx));
-                }
+                this.select_page(Page::Nexus, cx);
+                this.show_every_tab(cx);
             }),
         )
-        .when(compact, |d| d.tooltip(dart_tooltip(label)).tooltip_show_delay(TOOLTIP_DELAY));
-    if compact {
-        item.justify_center().child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
-    } else {
-        // The tooltip is not on the whole row: `trailing` has its own.
-        item.child(
-            div()
-                .id("nav-item-icon")
-                .flex_1()
-                .min_w_0()
-                .when(selected, |d| d.debug_selector(move || format!("{label}-selected")))
-                .tooltip(dart_tooltip(label))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .child(svg().path(icon.path()).size(px(16.0)).text_color(fg.hsla())),
-        )
-        .children(trailing)
-    }
+        .tooltip(dart_tooltip(SESSIONS))
+        .tooltip_show_delay(TOOLTIP_DELAY)
+        .child(svg().path(IconName::Terminal.path()).size(px(18.0)).text_color(fg.hsla()))
 }
 
 #[cfg(test)]
@@ -245,6 +255,18 @@ mod tests {
         }
         // Hover wins over keyboard focus.
         assert_eq!(nav_item_look(false, true, true, p), hovered);
+    }
+
+    // The owner, 2026-12-25: the grey of a heading they gave as the reference.
+    #[test]
+    fn the_sessions_line_is_the_reference_grey_on_the_default_theme() {
+        use crate::theme::palette::{Cf, palette};
+        use nexus_core::settings::AppTheme;
+        let p = palette(AppTheme::Antigravity);
+        let drawn = Cf::from(heading_color(p)).over(p.surface_secondary().into()).to_rgba8();
+        for (got, want) in [(drawn.r, 0x69), (drawn.g, 0x6A), (drawn.b, 0x6D)] {
+            assert!(u8::abs_diff(got, want) <= 5, "{drawn:?}");
+        }
     }
 
     #[test]

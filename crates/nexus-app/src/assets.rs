@@ -69,6 +69,7 @@ icons! {
     Pause => "pause.svg",
     PauseCircle => "pause_circle.svg",
     Schedule => "schedule.svg",
+    LayersOutlined => "layers_outlined.svg",
     SwapHoriz => "swap_horiz.svg",
     OpenInNew => "open_in_new.svg",
     EditNote => "edit_note.svg",

@@ -1,12 +1,12 @@
 //! The sounds of the agents: one when an agent needs an answer, one when it
-//! finishes while nobody looks at it. Which change is worth one is
-//! `nexus_core::agents::sound_of`.
+//! finishes, also when its terminal is on the screen (owner, 2026-12-25; herdr
+//! is silent then). Which change is worth one is `nexus_core::agents::sound_of`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Context, Task, Window};
+use gpui::{Context, Task};
 use nexus_core::agents::{AgentSound, AgentState, sound_of};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
@@ -66,34 +66,30 @@ fn play_wave(wave: &'static [u8]) -> bool {
     unsafe { PlaySoundW(PCWSTR(wave.as_ptr().cast()), None, SND_MEMORY | SND_NODEFAULT | SND_SYNC) }.as_bool()
 }
 
-/// Whether the user has the terminal of this session before them.
-type LookedAt = Box<dyn Fn(SessionId, &Window, &App) -> bool>;
-
 pub struct AgentSounds {
     workspace: Workspace,
     player: Arc<dyn Player>,
-    looked_at: LookedAt,
     states: HashMap<SessionId, AgentState>,
-    /// The agents that came to rest a moment ago, unseen.
+    /// The agents that came to rest a moment ago.
     at_rest: HashMap<SessionId, Task<()>>,
     _events: Task<()>,
 }
 
 impl AgentSounds {
-    pub fn new(workspace: Workspace, player: Arc<dyn Player>, looked_at: LookedAt, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: Workspace, player: Arc<dyn Player>, cx: &mut Context<Self>) -> Self {
         let mut events = workspace.subscribe();
-        let events = cx.spawn_in(window, async move |this, cx| {
+        let events = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 let (WorkspaceEvent::AgentChanged { id } | WorkspaceEvent::Closed { id }) = event else { continue };
-                if this.update_in(cx, |this, window, cx| this.on_agent(id, window, cx)).is_err() {
+                if this.update(cx, |this, cx| this.on_agent(id, cx)).is_err() {
                     break;
                 }
             }
         });
-        AgentSounds { workspace, player, looked_at, states: HashMap::new(), at_rest: HashMap::new(), _events: events }
+        AgentSounds { workspace, player, states: HashMap::new(), at_rest: HashMap::new(), _events: events }
     }
 
-    fn on_agent(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
         let now = self.state(id);
         let before = match now {
             Some(state) => self.states.insert(id, state),
@@ -106,11 +102,11 @@ impl AgentSounds {
         self.at_rest.remove(&id);
         match sound_of(before, now) {
             Some(AgentSound::NeedsYou) => self.play(AgentSound::NeedsYou),
-            Some(AgentSound::Finished) if !(self.looked_at)(id, window, cx) => {
-                let rest = cx.spawn_in(window, async move |this, cx| {
+            Some(AgentSound::Finished) => {
+                let rest = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(AT_REST).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if this.state(id) == Some(AgentState::Idle) && !(this.looked_at)(id, window, cx) {
+                    let _ = this.update(cx, |this, _| {
+                        if this.state(id) == Some(AgentState::Idle) {
                             this.play(AgentSound::Finished);
                         }
                         this.at_rest.remove(&id);
@@ -118,7 +114,7 @@ impl AgentSounds {
                 });
                 self.at_rest.insert(id, rest);
             }
-            _ => {}
+            None => {}
         }
     }
 
@@ -138,14 +134,13 @@ impl AgentSounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext, Window};
     use nexus_core::agents::AgentState::{Idle, Waiting, Working};
     use nexus_core::agents::{AgentInfo, AgentKind};
     use nexus_core::paths::AppPaths;
     use nexus_core::settings::SettingsStore;
     use nexus_core::workspace::WorkspaceConfig;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     impl gpui::Render for AgentSounds {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -165,7 +160,6 @@ mod tests {
     struct Rig {
         _sounds: Entity<AgentSounds>,
         player: Arc<Fake>,
-        looked_at: Arc<AtomicBool>,
         workspace: Workspace,
         id: SessionId,
     }
@@ -184,6 +178,8 @@ mod tests {
     }
 
     fn rig(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+        // The workspace has threads of its own.
+        cx.executor().allow_parking();
         let home = std::env::temp_dir().join(format!("nexus-sounds-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         let workspace = Workspace::start(WorkspaceConfig {
             paths: AppPaths::with_roots(&home, &home.join("Documents")),
@@ -191,12 +187,10 @@ mod tests {
             runtime: None,
         });
         let id = workspace.open_session("sess_local_default", (80, 24)).unwrap();
-        let (player, looked_at) = (Arc::new(Fake::default()), Arc::new(AtomicBool::new(false)));
-        let (ws, p, l) = (workspace.clone(), player.clone(), looked_at.clone());
-        let (sounds, cx) = cx.add_window_view(move |window, cx| {
-            AgentSounds::new(ws, p, Box::new(move |_, _, _| l.load(Ordering::SeqCst)), window, cx)
-        });
-        (Rig { _sounds: sounds, player, looked_at, workspace, id }, cx)
+        let player = Arc::new(Fake::default());
+        let (ws, p) = (workspace.clone(), player.clone());
+        let (sounds, cx) = cx.add_window_view(move |_, cx| AgentSounds::new(ws, p, cx));
+        (Rig { _sounds: sounds, player, workspace, id }, cx)
     }
 
     fn wait(by: Duration, cx: &mut VisualTestContext) {
@@ -205,9 +199,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_question_is_heard_at_once_even_when_the_user_looks(cx: &mut TestAppContext) {
+    fn a_question_is_heard_at_once(cx: &mut TestAppContext) {
         let (rig, cx) = rig(cx);
-        rig.looked_at.store(true, Ordering::SeqCst);
         rig.agent(Some(Working), cx);
         assert_eq!(rig.heard(), []);
         rig.agent(Some(Waiting), cx);
@@ -216,7 +209,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_unseen_agent_is_heard_once_it_stays_at_rest(cx: &mut TestAppContext) {
+    fn an_agent_is_heard_once_it_stays_at_rest(cx: &mut TestAppContext) {
         let (rig, cx) = rig(cx);
         rig.agent(Some(Working), cx);
         rig.agent(Some(Idle), cx);
@@ -231,24 +224,6 @@ mod tests {
         assert_eq!(rig.heard(), [AgentSound::Finished]);
         wait(AT_REST * 5, cx);
         assert_eq!(rig.heard(), [], "once");
-        rig.workspace.close_session(rig.id);
-    }
-
-    #[gpui::test]
-    fn a_seen_agent_finishes_in_silence(cx: &mut TestAppContext) {
-        let (rig, cx) = rig(cx);
-        let finish = |before: bool, after: bool, cx: &mut VisualTestContext| {
-            rig.agent(Some(Working), cx);
-            rig.looked_at.store(before, Ordering::SeqCst);
-            rig.agent(Some(Idle), cx);
-            rig.looked_at.store(after, Ordering::SeqCst);
-            wait(AT_REST, cx);
-            rig.heard()
-        };
-        assert_eq!(finish(true, true, cx), []);
-        assert_eq!(finish(true, false, cx), [], "seen before the user went elsewhere");
-        assert_eq!(finish(false, true, cx), [], "the user came to it");
-        assert_eq!(finish(false, false, cx), [AgentSound::Finished]);
         rig.workspace.close_session(rig.id);
     }
 

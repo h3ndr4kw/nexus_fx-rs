@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use nexus_core::groups::{Group, GroupOp, Groups, availability};
+use nexus_core::groups::{Group, GroupColor, GroupOp, Groups, availability};
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::SessionProtocol;
 use nexus_core::workspace::SessionId;
@@ -20,6 +20,8 @@ pub struct TabRow {
 pub struct GroupRow {
     pub id: String,
     pub name: String,
+    /// `None` for `Lainnya`.
+    pub color: Option<GroupColor>,
     pub tabs: Vec<TabRow>,
 }
 
@@ -36,6 +38,7 @@ pub fn sidebar_model(groups: &[&Group], strip: &[TabRow]) -> SidebarModel {
         .map(|g| GroupRow {
             id: g.id.clone(),
             name: g.name.clone(),
+            color: Some(g.color),
             tabs: strip.iter().filter(|t| g.sessions.contains(&t.profile_id)).cloned().collect(),
         })
         .collect();

@@ -39,6 +39,7 @@ dart_enum!(AppTheme {
     Dracula => "dracula", "",
     MonokaiPro => "monokaiPro", "",
     GruvboxDark => "gruvboxDark", "",
+    Herdr => "herdr", "",
 });
 
 dart_enum!(TerminalThemeMode {
@@ -214,6 +215,8 @@ pub struct Settings {
     pub transfer_notifications: bool,
     /// The sounds of the agents in the tabs. Not in Dart.
     pub agent_sounds: bool,
+    /// The Agents panel lists by group instead of by state. Not in Dart.
+    pub agents_by_group: bool,
     pub reduce_motion: bool,
     pub show_session_dialog_at_startup: bool,
     pub update_remote_path: String,
@@ -294,6 +297,7 @@ impl std::fmt::Debug for Settings {
             .field("auto_download_updates", &self.auto_download_updates)
             .field("transfer_notifications", &self.transfer_notifications)
             .field("agent_sounds", &self.agent_sounds)
+            .field("agents_by_group", &self.agents_by_group)
             .field("reduce_motion", &self.reduce_motion)
             .field("show_session_dialog_at_startup", &self.show_session_dialog_at_startup)
             .field("update_remote_path", &self.update_remote_path)
@@ -369,6 +373,7 @@ impl Default for Settings {
             auto_download_updates: false,
             transfer_notifications: true,
             agent_sounds: true,
+            agents_by_group: false,
             reduce_motion: false,
             show_session_dialog_at_startup: true,
             update_remote_path: String::new(),

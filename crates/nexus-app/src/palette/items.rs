@@ -39,6 +39,7 @@ pub fn theme_name(theme: AppTheme) -> &'static str {
         AppTheme::GruvboxDark => "Gruvbox Dark",
         AppTheme::ZedOneDark => "Zed One Dark",
         AppTheme::ZedOneLight => "Zed One Light",
+        AppTheme::Herdr => "Herdr",
         AppTheme::Light => "Light (White)",
     }
 }
@@ -191,7 +192,7 @@ mod tests {
     #[test]
     fn the_full_palette_lists_sessions_then_commands_then_one_theme_each() {
         let entries = all_entries(&sessions(), false);
-        assert_eq!(entries.len(), 4 + 3 + 19);
+        assert_eq!(entries.len(), 4 + 3 + 20);
         assert_eq!(entries[4], PaletteEntry::ShowKeyboardShortcuts);
         assert_eq!(entries[4].label(), "Show Keyboard Shortcuts");
         assert_eq!(entries[4].subtitle(), "All shortcuts for navigation, terminals, sessions and explorer (F1)");
@@ -235,7 +236,7 @@ mod tests {
         let entries = all_entries(&[], false);
         assert_eq!(labels(&entries, &filter(&entries, "tokyo")), ["Set Theme: Tokyo Night", "Set Theme: Tokyo Night Storm"]);
         assert_eq!(labels(&entries, &filter(&entries, "light application")), ["Set Theme: Light (White)", "Set Theme: Light 2026", "Set Theme: Light Modern", "Set Theme: Zed One Light"]);
-        assert_eq!(filter(&entries, "set theme").len(), 19);
+        assert_eq!(filter(&entries, "set theme").len(), 20);
         assert_eq!(labels(&entries, &filter(&entries, "zed")), ["Set Theme: Zed One Light", "Set Theme: Zed One Dark"]);
         assert_eq!(entries[2].icon(), IconName::VerticalSplitOutlined);
     }
@@ -245,6 +246,6 @@ mod tests {
         let mut names: Vec<_> = AppTheme::ALL.iter().map(|t| theme_name(*t)).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
     }
 }

@@ -18,10 +18,51 @@ pub const GROUPS_FILE: &str = "groups.nxgroups";
 const FORMAT: &str = "nxgroups";
 const VERSION: u64 = 1;
 
+/// The colour of a group's square in the sidebar; the theme says how each one
+/// looks. The names, their order and [`GroupColor::next`] are herdr's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupColor {
+    Cyan,
+    Yellow,
+    Blue,
+    Magenta,
+    Green,
+    Red,
+}
+
+impl GroupColor {
+    pub const ALL: [GroupColor; 6] =
+        [GroupColor::Cyan, GroupColor::Yellow, GroupColor::Blue, GroupColor::Magenta, GroupColor::Green, GroupColor::Red];
+
+    /// As the file has it.
+    fn name(self) -> &'static str {
+        match self {
+            GroupColor::Cyan => "cyan",
+            GroupColor::Yellow => "yellow",
+            GroupColor::Blue => "blue",
+            GroupColor::Magenta => "magenta",
+            GroupColor::Green => "green",
+            GroupColor::Red => "red",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<GroupColor> {
+        GroupColor::ALL.into_iter().find(|c| c.name() == name)
+    }
+
+    /// The colour the fewest of `used` have, the first of those in `ALL`.
+    fn next(used: &[GroupColor]) -> GroupColor {
+        let uses = |c: &GroupColor| used.iter().filter(|u| *u == c).count();
+        GroupColor::ALL.into_iter().min_by_key(uses).expect("there are colours")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub id: String,
     pub name: String,
+    /// Kept for the group's life, so no change to another group moves it.
+    pub color: GroupColor,
     /// Session ids, in the order they were added; ids of sessions this PC
     /// does not know are kept.
     pub sessions: Vec<String>,
@@ -31,7 +72,7 @@ pub struct Group {
 
 impl Group {
     pub fn new(id: String, name: String, sessions: Vec<String>) -> Group {
-        Group { id, name, sessions, extra: Map::new() }
+        Group { id, name, color: GroupColor::Cyan, sessions, extra: Map::new() }
     }
 }
 
@@ -259,7 +300,8 @@ impl Groups {
                     let id = free_id(&groups);
                     let mut members = Vec::new();
                     add(&mut members, sessions);
-                    groups.push(Group::new(id.clone(), name.trim().to_string(), members));
+                    let color = GroupColor::next(&groups.iter().map(|g| g.color).collect::<Vec<_>>());
+                    groups.push(Group { color, ..Group::new(id.clone(), name.trim().to_string(), members) });
                     created.push(id);
                 }
                 GroupOp::Rename { id, name } => {
@@ -299,6 +341,7 @@ impl Groups {
                 let mut m = Map::new();
                 m.insert("id".into(), g.id.clone().into());
                 m.insert("name".into(), g.name.clone().into());
+                m.insert("color".into(), g.color.name().into());
                 m.insert("sessions".into(), g.sessions.clone().into());
                 m.extend(g.extra.clone());
                 Value::Object(m)
@@ -363,17 +406,30 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
     }
     let Some(Value::Array(list)) = root.remove("groups") else { return Err("no list of groups".into()) };
     let mut groups: Vec<Group> = Vec::with_capacity(list.len());
+    let mut colors: Vec<Option<GroupColor>> = Vec::with_capacity(list.len());
     for item in list {
-        let group = parse_group(item)?;
+        let (group, color) = parse_group(item)?;
         if groups.iter().any(|g| g.id == group.id) {
             return Err(format!("the id {} is used twice", group.id));
         }
         groups.push(group);
+        colors.push(color);
+    }
+    // Groups from before there were colours get theirs in file order; the
+    // next change of any group writes them down.
+    let mut used: Vec<GroupColor> = colors.iter().flatten().copied().collect();
+    for (group, color) in groups.iter_mut().zip(colors) {
+        group.color = color.unwrap_or_else(|| {
+            let next = GroupColor::next(&used);
+            used.push(next);
+            next
+        });
     }
     Ok((groups, root))
 }
 
-fn parse_group(item: Value) -> Result<Group, String> {
+/// The group and the colour it has in the file, if that is one of ours.
+fn parse_group(item: Value) -> Result<(Group, Option<GroupColor>), String> {
     let Value::Object(mut map) = item else { return Err("a group is not an object".into()) };
     let id = match map.remove("id") {
         Some(Value::String(id)) if !id.is_empty() => id,
@@ -393,5 +449,10 @@ fn parse_group(item: Value) -> Result<Group, String> {
             sessions.push(s);
         }
     }
-    Ok(Group { id, name, sessions, extra: map })
+    // Another colour stays among the unknown keys, and so in the file.
+    let color = map.get("color").and_then(Value::as_str).and_then(GroupColor::from_name);
+    if color.is_some() {
+        map.remove("color");
+    }
+    Ok((Group { extra: map, ..Group::new(id, name, sessions) }, color))
 }
