@@ -12,15 +12,15 @@ use gpui::{
     Styled, Window, div, px,
 };
 use nexus_core::files::transfer::TransferRequest;
-use nexus_core::files::{FileEntry, NodeTarget};
+use nexus_core::files::{ExplorerFont, FileEntry, NodeTarget};
 
 use crate::assets::IconName;
 use crate::explorer::dialogs::display_title;
 use crate::explorer::icons::entry_icon;
-use crate::explorer::model::Side;
+use crate::explorer::model::{Prefs, Side};
 use crate::explorer::ops::same_dir;
 use crate::explorer::page::ExplorerPage;
-use crate::explorer::view::MONO;
+use crate::explorer::view::text_in;
 use crate::theme::Theme;
 use crate::widgets::app_dialog::{AppDialogSpec, ConfirmSpec, app_button, app_confirm, app_dialog, dialog_layer};
 use crate::widgets::dialog::{ModalOptions, close_modal_view, open_modal_with};
@@ -59,6 +59,7 @@ pub struct DragChip {
     pub name: String,
     pub count: usize,
     pub icon: IconName,
+    pub font: ExplorerFont,
 }
 
 impl Render for DragChip {
@@ -78,18 +79,18 @@ impl Render for DragChip {
             .bg(p.surface.hsla())
             .shadow_md()
             .child(gpui::svg().path(self.icon.path()).size(px(16.0)).text_color(p.text.hsla()))
-            .child(div().font_family(MONO).text_size(px(12.0)).font_weight(FontWeight::BOLD).text_color(p.primary_text().hsla()).child(text))
+            .child(text_in(self.font, 12.0).font_weight(FontWeight::BOLD).text_color(p.primary_text().hsla()).child(text))
     }
 }
 
 impl FileDrag {
     /// The chip for this drag: the name of the row under the pointer.
-    pub fn chip(&self, cx: &mut App, icons: nexus_core::files::IconTheme) -> gpui::Entity<DragChip> {
+    pub fn chip(&self, cx: &mut App, prefs: Prefs) -> gpui::Entity<DragChip> {
         let first = self.items.first();
-        let icon = first.map(|e| entry_icon(e, icons).0).unwrap_or(IconName::FolderRounded);
+        let icon = first.map(|e| entry_icon(e, prefs.icons).0).unwrap_or(IconName::FolderRounded);
         let name = first.map(|e| e.name.clone()).unwrap_or_default();
         let count = self.items.len();
-        cx.new(|_| DragChip { name, count, icon })
+        cx.new(|_| DragChip { name, count, icon, font: prefs.font })
     }
 }
 

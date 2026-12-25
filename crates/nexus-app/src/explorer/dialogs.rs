@@ -17,7 +17,8 @@ use nexus_core::files::{Density, ExplorerFont, IconTheme, StatusBarStyle, valida
 use crate::assets::IconName;
 use crate::explorer::model::Prefs;
 use crate::explorer::page::ExplorerPage;
-use crate::explorer::view::{MONO, name_font};
+use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
+use crate::explorer::view::{text_in, tick_size};
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
@@ -522,57 +523,54 @@ impl AppearanceDialog {
         key_stop(id, tile).into_any_element()
     }
 
+    /// Two rows as the page draws them: one under the cursor, one marked.
     fn preview(&self, prefs: Prefs, p: &'static AppPalette) -> AnyElement {
         let density = prefs.density;
-        let family = name_font(prefs.font);
-        let text = |s: &'static str, color: Rgba8| {
-            div().when_some(family, |d, f| d.font_family(f)).text_size(px(density.font_size())).text_color(color.hsla()).child(s)
-        };
-        let mark = |s: &'static str, color: Rgba8, bold: bool| {
+        let look = Look::of(p);
+        let row = |marked: bool, glyph: IconName, tint: Rgba8, name: &'static str, size: &'static str| {
+            let paint = look.row(p, !marked, marked, !marked);
+            let column = |s: &'static str| text_in(prefs.font, density.font_size() - 1.0).flex_shrink_0().text_color(paint.columns.hsla()).child(s);
             div()
-                .w(px(20.0))
-                .flex_shrink_0()
-                .font_family(MONO)
-                .text_size(px(11.0))
-                .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                .text_color(color.hsla())
-                .child(s)
+                .h(px(density.row_height()))
+                .px(px(4.0))
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(1.0))
+                        .bottom(px(1.0))
+                        .rounded(px(row_radius(density)))
+                        .border_1()
+                        .border_color(paint.ring.map_or(gpui::transparent_black(), |c| c.hsla()))
+                        .when_some(paint.fill, |d, fill| d.bg(fill.hsla())),
+                )
+                .child(div().w(px(22.0)).flex_shrink_0().when(marked, |d| {
+                    d.child(svg().path(IconName::Check.path()).size(px(tick_size(density))).ml(px(3.0)).text_color(look.accent.hsla()))
+                }))
+                .child(svg().path(glyph.path()).size(px(density.icon_size())).flex_shrink_0().mr(px(6.0)).text_color(tint.hsla()))
+                .child(text_in(prefs.font, density.font_size()).flex_1().min_w_0().truncate().text_color(paint.name.hsla()).child(name))
+                .child(column(size))
+                .child(column("Oct 21 00:04").ml(px(20.0)))
         };
-        let glyph = |name: IconName, color: Rgba8| {
-            svg().path(name.path()).size(px(density.icon_size())).flex_shrink_0().mr(px(6.0)).text_color(color.hsla())
-        };
-        let row = || div().h(px(density.row_height())).px(px(4.0)).flex().flex_row().items_center();
-        let smart = prefs.icons == IconTheme::Smart;
+        let (glyph, tint) =
+            if prefs.icons == IconTheme::Smart { (IconName::Tune, p.warning) } else { (IconName::InsertDriveFileOutlined, p.text) };
         div()
             .debug_selector(|| "fe-appearance-preview".to_string())
             .px(px(8.0))
             .py(px(6.0))
             .flex()
             .flex_col()
-            .rounded(px(6.0))
+            .rounded(px(SHEET_RADIUS))
             .border_1()
-            .border_color(p.border_subtle().hsla())
-            .bg(if p.is_light { p.surface_secondary() } else { p.background }.hsla())
-            .child(
-                row()
-                    .child(mark("[ ]", p.text, false))
-                    .child(glyph(IconName::FolderRounded, p.warning))
-                    .child(text("my_project_folder", p.primary_text()).flex_1().min_w_0())
-                    .child(text("-", p.text))
-                    .child(text("Oct 21 00:04", p.text).ml(px(20.0))),
-            )
-            .child(
-                row()
-                    .bg(p.primary.with_alpha(if p.is_light { 0.10 } else { 0.16 }).hsla())
-                    .child(mark("[*]", p.success, true))
-                    .child(glyph(
-                        if smart { IconName::Tune } else { IconName::InsertDriveFileOutlined },
-                        if smart { p.warning } else { p.primary_text() },
-                    ))
-                    .child(text("server_config.yaml", p.primary_text()).font_weight(FontWeight::BOLD).flex_1().min_w_0())
-                    .child(text("4.2 KB", p.text))
-                    .child(text("Oct 21 00:04", p.text).ml(px(20.0))),
-            )
+            .border_color(look.edge.hsla())
+            .bg(look.sheet.hsla())
+            .child(row(false, IconName::FolderRounded, p.warning, "my_project_folder", "-"))
+            .child(row(true, glyph, tint, "server_config.yaml", "4.2 KB"))
             .into_any_element()
     }
 }

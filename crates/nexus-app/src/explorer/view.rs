@@ -1,5 +1,6 @@
 //! How the File Explorer page is drawn (`file_explorer_view.dart`,
-//! commit eec7d17; the sizes are Dart's).
+//! commit eec7d17; the sizes are Dart's). The colours are not: the panes are
+//! sheets on a desk, as `look.rs` works out (owner, 2026-12-25).
 
 use std::rc::Rc;
 
@@ -9,19 +10,21 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::Input;
-use nexus_core::files::{ExplorerFont, FileEntry, SortKey, crumbs};
+use nexus_core::files::{Density, ExplorerFont, FileEntry, SortKey, crumbs};
 use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
 use crate::explorer::drop::{FileDrag, can_drop_into};
 use crate::explorer::icons::entry_icon;
+use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
 use crate::explorer::model::{Body, DIVIDER_WIDTH, Pane, Side, column_widths, dual_widths, idle_status, source_label, tab_label, top_for};
 use crate::explorer::page::{ExplorerPage, Tone, loading_text};
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics, tab_width};
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::title_bar::dart_tooltip;
 use crate::terminal::view::WHEEL_PX_PER_LINE;
 use crate::theme::Theme;
-use crate::theme::palette::{AppPalette, Rgba8};
+use crate::theme::palette::{AppPalette, Cf, Rgba8};
 use crate::widgets::tab_strip::{TabSlot, close_all_button, new_tab_button, tab_frame, tab_slot};
 
 /// `TabStripMetrics` of the File Explorer.
@@ -29,8 +32,12 @@ pub const STRIP_HEIGHT: f32 = 38.0;
 const NEW_TAB_WIDTH: f32 = 34.0;
 /// Dart's `'monospace'`, as the rest of the app draws it.
 pub const MONO: &str = crate::theme::MONO;
-/// The height of the header's controls.
+/// The height of the header's controls, and the gap between its buttons.
 const CONTROL: f32 = 30.0;
+const CONTROL_GAP: f32 = 2.0;
+/// The room a terminal leaves to the edge of its sheet: its corners are square
+/// and would stand over the round ones.
+const CLI_INSET: f32 = 4.0;
 
 /// The font of names and paths: the chosen one; sans-serif is the
 /// interface's.
@@ -38,29 +45,64 @@ pub fn name_font(font: ExplorerFont) -> Option<&'static str> {
     (font == ExplorerFont::Monospace).then_some(MONO)
 }
 
-fn mono(size: f32) -> Div {
-    div().font_family(MONO).text_size(px(size))
+/// A text of the page, in the font chosen under Appearance.
+pub fn text_in(font: ExplorerFont, size: f32) -> Div {
+    div().when_some(name_font(font), |d, f| d.font_family(f)).text_size(px(size))
+}
+
+/// The tick of a marked row.
+pub fn tick_size(density: Density) -> f32 {
+    if density == Density::Compact { 12.0 } else { 14.0 }
 }
 
 fn icon(name: IconName, size: f32, color: Rgba8) -> gpui::Svg {
     svg().path(name.path()).size(px(size)).flex_shrink_0().text_color(color.hsla())
 }
 
-/// A bordered control of the header.
-fn control(id: impl Into<gpui::ElementId>, border: Rgba8, p: &AppPalette) -> Stateful<Div> {
+/// A button of the header: it lights up under the pointer.
+fn control(id: impl Into<gpui::ElementId>, look: &Look) -> Stateful<Div> {
+    let hover = look.hover;
     div()
         .id(id)
         .h(px(CONTROL))
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
         .rounded(px(6.0))
-        .border_1()
-        .border_color(border.hsla())
-        .bg(p.surface.hsla())
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover.hsla()))
 }
 
 impl ExplorerPage {
+    fn text(&self, size: f32) -> Div {
+        text_in(self.prefs.font, size)
+    }
+
+    /// The pane whose sheet has the accent edge: of two, the one with the
+    /// keyboard, which can be a terminal.
+    pub(super) fn lit_side(&self) -> Option<Side> {
+        let tab = self.tab();
+        tab.dual.then_some(if tab.cli.shown && self.cli_keyboard { tab.cli.side } else { tab.active })
+    }
+
+    /// A pane's sheet, `width` wide or as wide as there is room.
+    fn sheet(&self, side: Side, width: Option<f32>, look: &Look) -> Div {
+        let edge = if self.lit_side() == Some(side) { look.active_edge } else { look.edge };
+        div()
+            .h_full()
+            .map(|d| match width {
+                Some(width) => d.w(px(width)).flex_shrink_0(),
+                None => d.flex_1().min_w_0(),
+            })
+            .flex()
+            .flex_col()
+            .rounded(px(SHEET_RADIUS))
+            .border_1()
+            .border_color(edge.hsla())
+            .bg(look.sheet.hsla())
+    }
+
     fn tab_strip(&self, style: TabStyle, width_setting: i64, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let measured = self.strip_width.clone();
         let strip_width = measured.get();
@@ -87,7 +129,7 @@ impl ExplorerPage {
             .map(|(i, tab)| {
                 let (id, active) = (tab.id, i == self.active);
                 let remote = !tab.named_for.is_local();
-                let look = tab_metrics(style, active, self.hovered_tab == Some(id), p, p.background);
+                let look = tab_metrics(style, active, self.hovered_tab == Some(id), p, Look::of(p).desk);
                 let tint = match (active, remote) {
                     (true, true) => p.warning,
                     (true, false) => p.primary,
@@ -174,6 +216,7 @@ impl ExplorerPage {
     }
 
     fn header(&self, side: Side, pane: &Pane, active: bool, pane_width: f32, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(p);
         let accent = if pane.is_remote() { p.success } else { p.primary };
         let family = name_font(self.prefs.font);
         let lead = if pane.is_remote() { IconName::CloudOutlined } else { IconName::StorageRounded };
@@ -208,10 +251,17 @@ impl ExplorerPage {
         }
         // The deepest folder stays in sight.
         pane.crumb_scroll.scroll_to_item(trail.len().saturating_sub(1));
-        let path_bar = control(("fe-path", side.index()), if active { accent.with_alpha(0.4) } else { p.input_outline() }, p)
+        let path_bar = div()
+            .id(("fe-path", side.index()))
             .debug_selector(move || format!("fe-path-{}", side.name()))
+            .h(px(CONTROL))
             .flex_1()
             .min_w(px(84.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(px(6.0))
+            .bg(look.hover.hsla())
             .pl(px(10.0))
             .child(icon(lead, 16.0, if active { accent } else { p.muted() }))
             .child(
@@ -245,19 +295,19 @@ impl ExplorerPage {
                     .child(icon(IconName::EditOutlined, 14.0, p.muted())),
             );
         // The arrow and the CLI button are not drawn while a terminal is shown.
-        let buttons = if self.tab().cli.shown { 0.0 } else { 2.0 * (CONTROL + 6.0) };
-        let source = control(("fe-source", side.index()), accent.with_alpha(0.4), p)
+        let buttons = if self.tab().cli.shown { 0.0 } else { 2.0 * (CONTROL + CONTROL_GAP) };
+        // Green says that the files are a server's.
+        let source_ink = if pane.is_remote() { p.success } else { p.text };
+        let source = control(("fe-source", side.index()), &look)
             .debug_selector(move || format!("fe-source-{}", side.name()))
             .ml(px(6.0))
-            .flex_shrink_0()
             .max_w(px((pane_width - 84.0 - 90.0 - 24.0 - buttons).max(40.0)))
             .px(px(8.0))
-            .cursor_pointer()
             .tooltip(dart_tooltip("Change source (local or SSH host)"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_for_pane(side, window, cx)))
-            .child(icon(lead, 14.0, accent))
+            .child(icon(lead, 14.0, source_ink))
             .child(
-                mono(11.0)
+                self.text(11.0)
                     .ml(px(6.0))
                     .min_w_0()
                     .truncate()
@@ -266,13 +316,11 @@ impl ExplorerPage {
                     .child(source_label(&pane.target, &pane.path)),
             )
             .child(icon(IconName::ArrowDropDown, 16.0, p.muted()));
-        let refresh = control(("fe-refresh", side.index()), p.input_outline(), p)
+        let refresh = control(("fe-refresh", side.index()), &look)
             .debug_selector(move || format!("fe-refresh-{}", side.name()))
-            .ml(px(6.0))
+            .ml(px(CONTROL_GAP))
             .w(px(CONTROL))
-            .flex_shrink_0()
             .justify_center()
-            .cursor_pointer()
             .tooltip(dart_tooltip("Refresh"))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.activate(side, cx);
@@ -284,13 +332,11 @@ impl ExplorerPage {
             Side::Left => (IconName::ArrowForward, "fe-mirror-left"),
             Side::Right => (IconName::ArrowBack, "fe-mirror-right"),
         };
-        let mirror = control(("fe-mirror", side.index()), p.input_outline(), p)
+        let mirror = control(("fe-mirror", side.index()), &look)
             .debug_selector(move || arrow_id.to_string())
-            .ml(px(6.0))
+            .ml(px(CONTROL_GAP))
             .w(px(CONTROL))
-            .flex_shrink_0()
             .justify_center()
-            .cursor_pointer()
             .tooltip(dart_tooltip("Open this folder in the other pane"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.mirror_to_other_pane(side, window, cx)))
             .child(icon(arrow, 16.0, p.text));
@@ -298,13 +344,11 @@ impl ExplorerPage {
             Side::Left => "fe-cli-left",
             Side::Right => "fe-cli-right",
         };
-        let terminal = control(("fe-cli-button", side.index()), p.input_outline(), p)
+        let terminal = control(("fe-cli-button", side.index()), &look)
             .debug_selector(move || cli_id.to_string())
-            .ml(px(6.0))
+            .ml(px(CONTROL_GAP))
             .w(px(CONTROL))
-            .flex_shrink_0()
             .justify_center()
-            .cursor_pointer()
             .tooltip(dart_tooltip("CLI here, in the other pane's folder"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_cli(side, window, cx)))
             .child(icon(IconName::Terminal, 16.0, p.text));
@@ -330,13 +374,12 @@ impl ExplorerPage {
             .flex()
             .flex_row()
             .items_center()
-            .rounded(px(2.0))
+            .rounded(px(6.0))
             .border_1()
-            .border_color(p.success.hsla())
-            .bg(p.surface_secondary().hsla())
-            .child(mono(12.0).flex_shrink_0().font_weight(FontWeight::BOLD).text_color(p.success.hsla()).child("Filter: "))
+            .border_color(p.primary.hsla())
+            .child(self.text(12.0).flex_shrink_0().text_color(p.muted().hsla()).child("Filter: "))
             .child(
-                mono(12.0)
+                self.text(12.0)
                     .flex_1()
                     .min_w_0()
                     .text_color(p.primary_text().hsla())
@@ -369,9 +412,9 @@ impl ExplorerPage {
             } else {
                 format!("Sort by {name}")
             };
-            let color = if on { p.primary } else { p.muted() };
+            let color = if on { p.primary_text() } else { p.muted() };
             let arrow = on.then(|| icon(if descending { IconName::ArrowDownward } else { IconName::ArrowUpward }, 12.0, color));
-            let label = mono(size).font_weight(FontWeight::SEMIBOLD).text_color(color.hsla()).child(key.label());
+            let label = self.text(size).font_weight(FontWeight::SEMIBOLD).text_color(color.hsla()).child(key.label());
             let right = key != SortKey::Name;
             let cell = div()
                 .id(("fe-sort", side.index() * 3 + key as usize))
@@ -407,21 +450,12 @@ impl ExplorerPage {
         let density = self.prefs.density;
         let (size_w, modified_w) = column_widths(density);
         let small = density.font_size() - 1.0;
-        let family = name_font(self.prefs.font);
         let marked = pane.state.is_selected(entry);
         let cursor = active && pane.state.cursor() == Some(index);
-        let (fill, name_color, column_color) = if marked {
-            (Some(p.success.with_alpha(if p.is_light { 0.10 } else { 0.16 })), p.success, p.success)
-        } else if cursor {
-            (Some(p.primary.with_alpha(if p.is_light { 0.08 } else { 0.16 })), p.primary, p.primary)
-        } else if entry.is_parent() {
-            (None, p.primary, p.muted())
-        } else {
-            (None, if entry.is_dir { p.primary_text() } else { p.text }, p.muted())
-        };
+        let look = Look::of(p);
+        let paint = look.row(p, entry.is_dir, marked, cursor);
         let (glyph, tint) = entry_icon(entry, self.prefs.icons);
-        let glyph_color = if marked { p.success } else { tint.color(p) };
-        let icons = self.prefs.icons;
+        let prefs = self.prefs;
         let drag = self.drag_of(side, entry);
         // A folder takes what is dropped on it; `..` leads to its parent.
         let folder = entry.is_dir.then(|| {
@@ -432,16 +466,50 @@ impl ExplorerPage {
             let (dir, name) = (dir.clone(), name.clone());
             cx.listener(move |this, drag: &FileDrag, window, cx| this.dropped(drag, side, dir.clone(), name.clone(), window, cx))
         });
+        let takes = folder.map(|(dir, _, target)| {
+            move |any: &dyn std::any::Any, _: &mut Window, _: &mut gpui::App| {
+                any.downcast_ref::<FileDrag>().is_some_and(|drag| can_drop_into(drag, &target, &dir))
+            }
+        });
+        let group = SharedString::from(format!("fe-row-{}-{index}", side.name()));
+        // The highlight is a box of its own under the row's content: it stays
+        // clear of the rows beside it, and the whole row takes the click.
+        let highlight = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(1.0))
+            .bottom(px(1.0))
+            .rounded(px(row_radius(density)))
+            .border_1()
+            .border_color(paint.ring.map_or(gpui::transparent_black(), |c| c.hsla()))
+            .when(cursor, |d| d.debug_selector(move || format!("fe-ring-{}", side.name())))
+            .when_some(paint.fill, |d, fill| d.bg(fill.hsla()))
+            .group_hover(group.clone(), move |s| s.bg(paint.fill.unwrap_or(look.hover).hsla()))
+            .when_some(takes.clone(), |d, takes| {
+                d.can_drop(takes)
+                    .group_drag_over::<FileDrag>(group.clone(), move |s| s.bg(look.marked.hsla()).border_color(look.accent.hsla()))
+            });
+        // The size and the time, brighter while the row is lit up. A text
+        // takes the colour of a group's hover only in an element with an id.
+        let column = |id: &'static str, width: f32, text: String| {
+            self.text(small)
+                .id((id, side.index() * 1_000_000 + index))
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .whitespace_nowrap()
+                .text_color(paint.columns.hsla())
+                .group_hover(group.clone(), move |s| s.text_color(paint.columns_hovered.hsla()))
+                .child(text)
+        };
         div()
             .id(("fe-row", side.index() * 1_000_000 + index))
-            .when_some(drag, move |d, drag| d.on_drag(drag, move |drag, _, _, cx| drag.chip(cx, icons)))
-            .when_some(folder.zip(drop_on), move |d, ((dir, _, target), on_drop)| {
-                d.can_drop(move |any, _, _| any.downcast_ref::<FileDrag>().is_some_and(|drag| can_drop_into(drag, &target, &dir)))
-                    .drag_over::<FileDrag>(move |s, _, _, _| {
-                        s.bg(p.primary.with_alpha(0.2).hsla()).border_1().border_color(p.primary.hsla()).rounded(px(2.0))
-                    })
-                    .on_drop(on_drop)
-            })
+            .group(group.clone())
+            .relative()
+            .when_some(drag, move |d, drag| d.on_drag(drag, move |drag, _, _, cx| drag.chip(cx, prefs)))
+            .when_some(takes.zip(drop_on), |d, (takes, on_drop)| d.can_drop(takes).on_drop(on_drop))
             .debug_selector(move || format!("fe-row-{}-{index}", side.name()))
             .h(px(density.row_height()))
             .flex_shrink_0()
@@ -449,9 +517,6 @@ impl ExplorerPage {
             .flex()
             .flex_row()
             .items_center()
-            .border_b_1()
-            .border_color(p.border_subtle().with_alpha(0.45).hsla())
-            .when_some(fill, |d, c| d.bg(c.hsla()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -466,6 +531,7 @@ impl ExplorerPage {
                     this.row_menu(side, index, e.position, window, cx);
                 }),
             )
+            .child(highlight)
             .child(
                 div()
                     .id(("fe-mark", side.index() * 1_000_000 + index))
@@ -475,10 +541,6 @@ impl ExplorerPage {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .when_some(family, |d, f| d.font_family(f))
-                    .text_size(px(small))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.success.hsla())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -486,40 +548,26 @@ impl ExplorerPage {
                             this.mark_down(side, index, window, cx);
                         }),
                     )
-                    .when(marked, |d| d.child("[*]")),
+                    .when(marked, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("fe-tick-{}-{index}", side.name()))
+                                .ml(px(3.0))
+                                .child(icon(IconName::Check, tick_size(density), look.accent)),
+                        )
+                    }),
             )
-            .child(icon(glyph, density.icon_size(), glyph_color).mr(px(6.0)))
+            .child(icon(glyph, density.icon_size(), tint.color(p)).mr(px(6.0)))
             .child(
-                div()
+                self.text(density.font_size())
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when_some(family, |d, f| d.font_family(f))
-                    .text_size(px(density.font_size()))
-                    .when(cursor, |d| d.font_weight(FontWeight::BOLD))
-                    .text_color(name_color.hsla())
+                    .text_color(paint.name.hsla())
                     .child(SharedString::from(entry.name.clone())),
             )
-            .child(
-                mono(small)
-                    .w(px(size_w))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .whitespace_nowrap()
-                    .text_color(column_color.hsla())
-                    .child(if entry.is_parent() { String::new() } else { entry.size_text() }),
-            )
-            .child(
-                mono(small)
-                    .w(px(modified_w))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .whitespace_nowrap()
-                    .text_color(column_color.hsla())
-                    .child(entry.modified_shown()),
-            )
+            .child(column("fe-size", size_w, if entry.is_parent() { String::new() } else { entry.size_text() }))
+            .child(column("fe-time", modified_w, entry.modified_shown()))
             .into_any_element()
     }
 
@@ -572,7 +620,7 @@ impl ExplorerPage {
             return body
                 .items_center()
                 .justify_center()
-                .child(mono(12.0).text_color(p.muted().hsla()).child("(Empty folder)"))
+                .child(self.text(12.0).text_color(p.muted().hsla()).child("(Empty folder)"))
                 .into_any_element();
         }
         body.children((top..end).map(|i| self.row(side, i, &shown[i], pane, active, p, cx))).into_any_element()
@@ -587,8 +635,8 @@ impl ExplorerPage {
             .items_center()
             .justify_center()
             .child(icon(IconName::Sync, 20.0, p.primary))
-            .child(mono(12.0).mt(px(8.0)).font_weight(FontWeight::BOLD).text_color(p.primary.hsla()).child(loading_text(pane)))
-            .child(mono(10.0).mt(px(4.0)).text_color(p.muted().hsla()).child(SharedString::from(pane.path.clone())))
+            .child(self.text(12.0).mt(px(8.0)).font_weight(FontWeight::BOLD).text_color(p.primary.hsla()).child(loading_text(pane)))
+            .child(self.text(10.0).mt(px(4.0)).text_color(p.muted().hsla()).child(SharedString::from(pane.path.clone())))
             .into_any_element()
     }
 
@@ -608,7 +656,7 @@ impl ExplorerPage {
                 .bg(fill.hsla())
                 .cursor_pointer()
                 .child(icon(glyph, 14.0, ink))
-                .child(mono(11.0).ml(px(6.0)).text_color(ink.hsla()).child(label))
+                .child(self.text(11.0).ml(px(6.0)).text_color(ink.hsla()).child(label))
         };
         let retry = button("fe-retry", "Retry", IconName::Refresh, p.surface, p.primary_text())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(side, cx)));
@@ -627,7 +675,7 @@ impl ExplorerPage {
             .items_center()
             .justify_center()
             .child(icon(IconName::ErrorOutline, 36.0, p.error))
-            .child(mono(12.0).mt(px(12.0)).text_center().text_color(p.error.hsla()).child(text))
+            .child(self.text(12.0).mt(px(12.0)).text_center().text_color(p.error.hsla()).child(text))
             .child(div().mt(px(16.0)).flex().flex_row().child(retry).children(credentials))
             .into_any_element()
     }
@@ -643,15 +691,13 @@ impl ExplorerPage {
             .flex()
             .flex_row()
             .items_center()
-            .border_t_1()
-            .border_color(p.border_subtle().hsla())
             .child(icon(glyph, 13.0, ink))
-            .child(mono(11.0).ml(px(6.0)).flex_shrink_0().text_color(ink.hsla()).child(pane.state.selection_text()))
-            .child(mono(11.0).flex_shrink_0().whitespace_nowrap().text_color(p.border_subtle().hsla()).child("\u{a0}\u{a0}|\u{a0}\u{a0}"))
-            .child(mono(11.0).flex_1().min_w_0().truncate().text_color(p.muted().hsla()).child(pane.state.total_text()))
+            .child(self.text(11.0).ml(px(6.0)).flex_shrink_0().text_color(ink.hsla()).child(pane.state.selection_text()))
+            .child(self.text(11.0).flex_shrink_0().whitespace_nowrap().text_color(p.border_subtle().hsla()).child("\u{a0}\u{a0}|\u{a0}\u{a0}"))
+            .child(self.text(11.0).flex_1().min_w_0().truncate().text_color(p.muted().hsla()).child(pane.state.total_text()))
             .when(pane.is_remote(), |d| {
                 d.child(
-                    mono(11.0)
+                    self.text(11.0)
                         .ml(px(8.0))
                         .flex_shrink_0()
                         .text_color(p.muted().hsla())
@@ -664,30 +710,26 @@ impl ExplorerPage {
         let tab = self.tab();
         let pane = tab.pane(side);
         let active = tab.active == side;
+        let look = Look::of(p);
+        // The colour of a drop lies over the sheet, not in its place.
+        let drop_fill = Cf::from(p.primary.with_alpha(0.08)).over(look.sheet.into()).to_rgba8();
         let body = match pane.body() {
             Body::Loading => self.loading(pane, p),
             Body::Error => self.failed(side, pane, pane.error.clone().unwrap_or_default(), p, cx),
             Body::List => self.list(side, pane, active, p, cx),
         };
-        div()
+        self.sheet(side, width, &look)
             .id(("fe-pane", side.index()))
             .debug_selector(move || format!("fe-pane-{}", side.name()))
-            .h_full()
-            .map(|d| match width {
-                Some(width) => d.w(px(width)).flex_shrink_0(),
-                None => d.flex_1().min_w_0(),
-            })
             .px(px(8.0))
             .py(px(6.0))
-            .flex()
-            .flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.pane_pressed(side, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.pane_pressed(side, window, cx)))
             .can_drop({
                 let (target, dir) = (pane.target.clone(), pane.path.clone());
                 move |any, _, _| any.downcast_ref::<FileDrag>().is_some_and(|drag| drag.side != side || can_drop_into(drag, &target, &dir))
             })
-            .drag_over::<FileDrag>(move |s, _, _, _| s.bg(p.primary.with_alpha(0.08).hsla()).border_1().border_color(p.primary.with_alpha(0.6).hsla()))
+            .drag_over::<FileDrag>(move |s, _, _, _| s.bg(drop_fill.hsla()).border_color(look.active_edge.hsla()))
             .on_drop({
                 let dir = pane.path.clone();
                 cx.listener(move |this, drag: &FileDrag, window, cx| this.dropped(drag, side, dir.clone(), dir.clone(), window, cx))
@@ -726,16 +768,10 @@ impl ExplorerPage {
     fn cli_pane(&self, width: Option<f32>, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let cli = &self.tab().cli;
         let active = cli.tabs.get(cli.active).map(|t| t.view.clone());
-        div()
+        self.sheet(cli.side, width, &Look::of(p))
             .id(("fe-cli", cli.side.index()))
             .debug_selector(|| "fe-cli".to_string())
-            .h_full()
-            .map(|d| match width {
-                Some(width) => d.w(px(width)).flex_shrink_0(),
-                None => d.flex_1().min_w_0(),
-            })
-            .flex()
-            .flex_col()
+            .p(px(CLI_INSET))
             .child(self.cli_strip(p, cx))
             .child(div().flex_1().min_h_0().children(active))
             .into_any_element()
@@ -875,7 +911,6 @@ impl ExplorerPage {
                     this.divider_down(e, cx);
                 }),
             )
-            .child(div().w(px(1.5)).h_full().bg(p.border_subtle().hsla()))
             .when(lit, |d| {
                 d.child(
                     div()
@@ -909,20 +944,22 @@ impl ExplorerPage {
         let area = div()
             .debug_selector(|| "fe-panes".to_string())
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .relative()
             .flex()
             .flex_row()
             .child(sizer);
         let width = self.area_width.get();
-        if !self.tab().dual {
-            return area.child(self.slot(Side::Left, None, width, p, cx)).into_any_element();
-        }
-        let (total, _, left) = dual_widths(width, self.tab().share);
-        area.child(self.slot(Side::Left, Some(left), left, p, cx))
-            .child(self.divider(p, cx))
-            .child(self.slot(Side::Right, None, total - left, p, cx))
-            .into_any_element()
+        let area = if self.tab().dual {
+            let (total, _, left) = dual_widths(width, self.tab().share);
+            area.child(self.slot(Side::Left, Some(left), left, p, cx))
+                .child(self.divider(p, cx))
+                .child(self.slot(Side::Right, None, total - left, p, cx))
+        } else {
+            area.child(self.slot(Side::Left, None, width, p, cx))
+        };
+        // The gap of the app's panels, around the sheets too.
+        div().flex_1().min_h_0().flex().flex_row().px(px(PANEL_GAP)).pt(px(PANEL_GAP)).child(area).into_any_element()
     }
 
     /// The status bar line of a running compress or extract
@@ -955,7 +992,7 @@ impl ExplorerPage {
                     .child(div().debug_selector(|| "fe-archive-bar".to_string()).h_full().w(px(filled)).bg(p.primary.hsla())),
             )
             .child(
-                mono(11.0)
+                self.text(11.0)
                     .debug_selector(|| "fe-archive-text".to_string())
                     .flex_shrink(1.0)
                     .min_w_0()
@@ -963,7 +1000,7 @@ impl ExplorerPage {
                     .text_color(p.primary_text().hsla())
                     .child(text),
             )
-            .when(!current.is_empty(), |row| row.child(mono(11.0).flex_1().min_w_0().truncate().text_color(p.muted().hsla()).child(current)))
+            .when(!current.is_empty(), |row| row.child(self.text(11.0).flex_1().min_w_0().truncate().text_color(p.muted().hsla()).child(current)))
             .into_any_element()
     }
 
@@ -1005,13 +1042,11 @@ impl ExplorerPage {
             .flex()
             .flex_row()
             .items_center()
-            .border_t_1()
-            .border_color(p.border_subtle().hsla())
-            .bg(p.surface_secondary().hsla())
             .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(if failed { p.error } else { p.success }.hsla()))
             .child(match &self.archive {
                 Some(run) => self.archive_row(run, p),
-                None => mono(11.0)
+                None => self
+                    .text(11.0)
                     .debug_selector(|| "fe-status-text".to_string())
                     .mx(px(8.0))
                     .flex_1()
@@ -1068,7 +1103,9 @@ impl Render for ExplorerPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.background.hsla())
+            // Inside the round corners of the page's frame.
+            .rounded_b(px(7.0))
+            .bg(Look::of(p).desk.hsla())
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 this.drag_moved(f32::from(e.position.x), e.pressed_button == Some(MouseButton::Left), cx)
             }))

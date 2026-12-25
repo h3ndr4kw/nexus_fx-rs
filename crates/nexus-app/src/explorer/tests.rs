@@ -10,6 +10,7 @@ use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDia
 use crate::explorer::model::{Body, Prefs, Side, stored_password};
 use crate::explorer::page::ExplorerPage;
 use crate::explorer::picker::NodePicker;
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::root::test_support::{modal_count, press_and_release, root_window_with, top_modal};
 use crate::shell::root::{Page, Root};
 
@@ -1846,4 +1847,89 @@ fn enter_on_the_cancel_of_a_prompt_cancels(cx: &mut TestAppContext) {
     press_and_release(cx, "enter");
     assert_eq!(modal_count(&root, cx), 0);
     assert!(got.borrow().is_empty());
+}
+
+// ---- the look (`look.rs`) ----
+
+#[gpui::test]
+fn a_marked_row_has_a_tick_and_the_cursor_a_ring(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let ring = |cx: &mut VisualTestContext| cx.debug_bounds("fe-ring-left").map(|b| f32::from(b.center().y));
+    let row = |cx: &mut VisualTestContext, selector: &'static str| f32::from(cx.debug_bounds(selector).unwrap().center().y);
+    cx.simulate_keystrokes("j");
+    cx.run_until_parked();
+    assert_eq!(ring(cx), Some(row(cx, "fe-row-left-1")));
+    assert!(cx.debug_bounds("fe-ring-right").is_none(), "the cursor shows in the active pane alone");
+    assert!(cx.debug_bounds("fe-tick-left-1").is_none());
+    // Marked, with the cursor on it: both show.
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-tick-left-1").is_some());
+    assert_eq!(ring(cx), Some(row(cx, "fe-row-left-1")));
+    // Two marked rows, the cursor on the last.
+    cx.simulate_keystrokes("shift-down");
+    cx.run_until_parked();
+    assert_eq!(ring(cx), Some(row(cx, "fe-row-left-2")));
+    assert!(cx.debug_bounds("fe-tick-left-1").is_some() && cx.debug_bounds("fe-tick-left-2").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-tick-left-1").is_none() && ring(cx).is_none());
+}
+
+#[gpui::test]
+fn the_highlight_leaves_a_gap_and_the_row_keeps_its_height(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let (row, ring) = (cx.debug_bounds("fe-row-left-0").unwrap(), cx.debug_bounds("fe-ring-left").unwrap());
+    assert_eq!((row.size.height, ring.size.height), (px(28.0), px(26.0)));
+    assert_eq!((ring.top() - row.top(), ring.size.width), (px(1.0), row.size.width));
+}
+
+#[gpui::test]
+fn a_click_at_the_very_edge_of_a_row_picks_it(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let row = cx.debug_bounds("fe-row-left-2").unwrap();
+    // Between two highlights.
+    cx.simulate_mouse_down(point(row.center().x, row.bottom() - px(0.5)), MouseButton::Left, Modifiers::default());
+    assert_eq!(cursor(&page, cx), Some(2));
+    cx.simulate_mouse_down(point(row.center().x, row.bottom() + px(0.5)), MouseButton::Left, Modifiers::default());
+    assert_eq!(cursor(&page, cx), Some(3));
+}
+
+#[gpui::test]
+fn the_panes_are_sheets_with_the_same_gap_around_them(cx: &mut TestAppContext) {
+    let (_root, _page, _home, cx) = open(cx, work);
+    let [frame, left, right] = ["body", "fe-pane-left", "fe-pane-right"].map(|s| cx.debug_bounds(s).unwrap());
+    // Inside the 1 px line of the page's frame.
+    assert_eq!(left.left() - frame.left(), px(PANEL_GAP + 1.0));
+    assert_eq!(frame.right() - right.right(), px(PANEL_GAP + 1.0));
+    assert_eq!(right.left() - left.right(), px(PANEL_GAP));
+    let strip_end = cx.debug_bounds("fe-new-tab").unwrap().bottom();
+    assert_eq!(left.top() - strip_end, px(PANEL_GAP));
+}
+
+#[gpui::test]
+fn the_accent_edge_is_where_the_keyboard_is(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    use_cmd(&root, cx);
+    in_work(&page, &home, cx);
+    let lit = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| p.lit_side())
+    };
+    assert_eq!(lit(cx), Some(Side::Left));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(lit(cx), Some(Side::Right));
+    cx.simulate_keystrokes("tab");
+    // A terminal in the other pane has the keyboard, then the files again.
+    click(cx, "fe-cli-right");
+    assert_eq!(lit(cx), Some(Side::Right));
+    click(cx, "fe-list-left");
+    assert_eq!(lit(cx), Some(Side::Left));
+    click(cx, "fe-cli-files");
+    // One pane: nothing to tell apart.
+    cx.simulate_keystrokes("ctrl-d");
+    assert_eq!(lit(cx), None);
 }
