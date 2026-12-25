@@ -1,0 +1,320 @@
+//! Adapted from herdr's agent-detection manifests (github.com/herdrdev/herdr,
+//! Apache-2.0, see LICENSE-herdr); shortened and changed for NexusFX.
+//!
+//! What an agent is doing, read from its terminal's title and live screen
+//! (design §5). An agent's rules are tried in order; the first that matches
+//! decides.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::{AgentKind, AgentState};
+
+/// What one look at an agent's terminal says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Seen {
+    State(AgentState),
+    /// The agent shows something that hides its state: keep the one known.
+    Unchanged,
+    /// No rule matched.
+    Nothing,
+}
+
+/// The part of the terminal a rule reads.
+enum Region {
+    Title,
+    /// The rows from the n-th filled one, counted from the bottom.
+    LastFilled(usize),
+    /// What is below the last horizontal line.
+    AfterLastLine,
+    /// What is between the last two horizontal lines; without two of them
+    /// the rule does not match.
+    PromptBox,
+    Screen,
+}
+
+struct Rule {
+    seen: Seen,
+    region: Region,
+    matches: fn(&str) -> bool,
+}
+
+const fn rule(seen: Seen, region: Region, matches: fn(&str) -> bool) -> Rule {
+    Rule { seen, region, matches }
+}
+
+macro_rules! patterns {
+    ($($name:ident = $pattern:expr;)*) => {
+        $(static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).expect("a valid pattern"));)*
+    };
+}
+
+patterns! {
+    // Braille turns up to Claude Code 2.1.227, half circles since.
+    TITLE_BUSY = r"^[\x{2800}-\x{28FF}\x{25D0}-\x{25D3}] ";
+    TITLE_IDLE = r"^✳(?: |$)";
+    ESC_INTERRUPT = r"^\s*[⏸⏵].*esc to interrupt(?:\s|·|$)";
+    SPINNER_LINE = r"^\s*[*·✢✳✶✻✽]\s+\S.*…(?:\s+\(\d+[smh](?:\s|·)|\s*$)";
+    BACKGROUND = r"^\s*[*·✢✶✻✽]\s+Waiting for [1-9]\d* background agents? to finish\s*$";
+    PROMPT = r"^\s*❯";
+    FORM_FOOTER = r"(?i)^\s*enter to (?:confirm|select)\b.*esc to cancel\s*$";
+    YES_LINE = r"(?i)^\s*❯?\s*(?:1\.\s*)?yes\b";
+    AGY_FOOTER = r"(?m)^\s*─{3,}\s*esc to cancel\b";
+    AGY_SPINNER = r"^\s*[\x{2801}-\x{28FF}]+\s+\S";
+}
+
+const WAITING: Seen = Seen::State(AgentState::Waiting);
+const WORKING: Seen = Seen::State(AgentState::Working);
+const IDLE: Seen = Seen::State(AgentState::Idle);
+
+/// Design §5.1, C1 to C8.
+static CLAUDE: &[Rule] = &[
+    rule(WORKING, Region::Title, |t| TITLE_BUSY.is_match(t)),
+    rule(Seen::Unchanged, Region::LastFilled(3), |t| has(t, "showing detailed transcript")),
+    rule(WAITING, Region::AfterLastLine, |t| {
+        has(t, "esc to cancel") && (has(t, "enter to confirm") || (has(t, "enter to select") && has(t, "to navigate")))
+    }),
+    rule(WORKING, Region::LastFilled(12), |t| {
+        a_line(t, &ESC_INTERRUPT) || a_line(t, &SPINNER_LINE) || a_line(t, &BACKGROUND)
+    }),
+    // Above the permission question: an answered one stays on the screen.
+    rule(IDLE, Region::PromptBox, |t| {
+        a_line(t, &PROMPT) && !has(t, "esc to cancel") && !has(t, "enter to select") && !has(t, "to navigate")
+    }),
+    // In a named session a form is followed by the line with the name.
+    rule(WAITING, Region::LastFilled(15), |t| a_line(t, &FORM_FOOTER)),
+    rule(WAITING, Region::Screen, |t| {
+        has(t, "do you want to proceed?")
+            && a_line(t, &YES_LINE)
+            && (has(t, "esc to cancel") || has(t, "tab to amend") || has(t, "ctrl+e to explain"))
+    }),
+    rule(IDLE, Region::Title, |t| TITLE_IDLE.is_match(t)),
+];
+
+/// Design §5.2, A1 to A5.
+static ANTIGRAVITY: &[Rule] = &[
+    rule(WAITING, Region::LastFilled(2), |t| has(t, "navigate") && has(t, "tab amend")),
+    rule(WAITING, Region::LastFilled(2), |t| has(t, "navigate") && has(t, "esc skip")),
+    rule(WAITING, Region::LastFilled(8), |t| {
+        has(t, "do you trust the contents of this project?") && has(t, "yes, i trust this folder") && has(t, "enter confirm")
+    }),
+    rule(WORKING, Region::LastFilled(2), |t| AGY_FOOTER.is_match(t)),
+    rule(WORKING, Region::LastFilled(12), |t| a_line(t, &AGY_SPINNER)),
+];
+
+fn rules(kind: AgentKind) -> &'static [Rule] {
+    match kind {
+        AgentKind::Claude => CLAUDE,
+        AgentKind::Antigravity => ANTIGRAVITY,
+    }
+}
+
+/// Whether `text` holds `needle` (written in small letters) in any case.
+fn has(text: &str, needle: &str) -> bool {
+    text.to_lowercase().contains(needle)
+}
+
+fn a_line(text: &str, pattern: &Regex) -> bool {
+    text.lines().any(|line| pattern.is_match(line))
+}
+
+/// A row drawn as a line across the screen, a name at its end included
+/// (`─── Release build ─`).
+fn is_line(row: &str) -> bool {
+    let row = row.trim();
+    let rest = row.trim_start_matches('─');
+    let drawn = row[..row.len() - rest.len()].chars().count();
+    drawn > 0 && (rest.trim().is_empty() || drawn >= 3)
+}
+
+fn region(region: &Region, title: &str, screen: &str) -> Option<String> {
+    let rows: Vec<&str> = screen.lines().collect();
+    let from = |at: usize| Some(rows[at..].join("\n"));
+    let mut lines = (0..rows.len()).rev().filter(|&i| is_line(rows[i]));
+    match region {
+        Region::Title => Some(title.to_string()),
+        Region::Screen => Some(screen.to_string()),
+        Region::LastFilled(n) => {
+            from((0..rows.len()).rev().filter(|&i| !rows[i].trim().is_empty()).take(*n).last().unwrap_or(rows.len()))
+        }
+        Region::AfterLastLine => from(lines.next().map_or(0, |i| i + 1)),
+        Region::PromptBox => {
+            let (bottom, top) = (lines.next()?, lines.next()?);
+            Some(rows[top + 1..bottom].join("\n"))
+        }
+    }
+}
+
+/// The title as the program set it: an elevated Windows shell adds a prefix.
+fn own_title(title: &str) -> &str {
+    title.strip_prefix("Administrator: ").unwrap_or(title)
+}
+
+/// What the agent `kind` is doing, from its terminal's title and the rows of
+/// its live screen.
+pub(crate) fn look(kind: AgentKind, title: &str, screen: &str) -> Seen {
+    let title = own_title(title);
+    rules(kind)
+        .iter()
+        .find(|rule| region(&rule.region, title, screen).is_some_and(|text| (rule.matches)(&text)))
+        .map_or(Seen::Nothing, |rule| rule.seen)
+}
+
+/// The agent a title tells of, where no process can be seen (design §4.2).
+/// Only the star starts one: Codex turns the same signs as a busy Claude.
+pub(crate) fn by_title(current: Option<AgentKind>, title: &str) -> Option<AgentKind> {
+    let title = own_title(title);
+    let claude = TITLE_IDLE.is_match(title) || (current == Some(AgentKind::Claude) && TITLE_BUSY.is_match(title));
+    claude.then_some(AgentKind::Claude)
+}
+
+/// What the agent says it works on. Antigravity's titles are not known, so
+/// they are not used.
+pub(crate) fn task_title(kind: AgentKind, title: &str) -> Option<String> {
+    let title = own_title(title);
+    if kind != AgentKind::Claude || !(TITLE_IDLE.is_match(title) || TITLE_BUSY.is_match(title)) {
+        return None;
+    }
+    let task: String = title.chars().skip(1).filter(|c| !c.is_control()).collect();
+    let task = task.trim();
+    (!task.is_empty() && task != kind.label()).then(|| task.to_string())
+}
+
+/// An agent's state over several looks.
+#[derive(Debug)]
+pub(crate) struct Tracker {
+    state: AgentState,
+    unsure: bool,
+}
+
+impl Tracker {
+    pub(crate) fn new() -> Tracker {
+        Tracker { state: AgentState::Idle, unsure: false }
+    }
+
+    /// The state after one more look. A screen that says nothing means idle,
+    /// but only when two looks in a row say so: the first may have come while
+    /// the agent was drawing.
+    pub(crate) fn next(&mut self, seen: Seen) -> AgentState {
+        let hold = seen == Seen::Nothing && self.state != AgentState::Idle && !self.unsure;
+        self.unsure = hold;
+        match seen {
+            Seen::State(state) => self.state = state,
+            Seen::Nothing if !hold => self.state = AgentState::Idle,
+            Seen::Nothing | Seen::Unchanged => {}
+        }
+        self.state
+    }
+
+    /// The last look left it open whether the agent is done: look again.
+    pub(crate) fn unsure(&self) -> bool {
+        self.unsure
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::AgentKind::{Antigravity, Claude};
+    use crate::agents::AgentState::{Idle, Waiting, Working};
+
+    /// Claude Code at its prompt, in a session with a name.
+    const PROMPT_SCREEN: &str = "● Done.\n\n──────────── Release build ─\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+    const FORM: &str = "────\n❯ 1. A\n  2. B\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+
+    #[test]
+    fn a_turning_title_is_working() {
+        assert_eq!(look(Claude, "⠋ Fix login", PROMPT_SCREEN), Seen::State(Working));
+        assert_eq!(look(Claude, "◐ Fix login", PROMPT_SCREEN), Seen::State(Working));
+        assert_eq!(look(Claude, "Administrator: ⠋ Fix login", PROMPT_SCREEN), Seen::State(Working));
+    }
+
+    #[test]
+    fn the_prompt_box_is_idle_even_with_old_questions_above() {
+        let screen = format!("Do you want to proceed?\n❯ 1. Yes\nEsc to cancel\n{PROMPT_SCREEN}");
+        assert_eq!(look(Claude, "✳ x", &screen), Seen::State(Idle));
+    }
+
+    #[test]
+    fn a_permission_question_is_waiting() {
+        let screen = "────────\nBash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend";
+        assert_eq!(look(Claude, "✳ x", screen), Seen::State(Waiting));
+    }
+
+    #[test]
+    fn a_choice_form_is_waiting_with_and_without_a_named_line_below() {
+        assert_eq!(look(Claude, "✳ x", FORM), Seen::State(Waiting));
+        assert_eq!(look(Claude, "✳ x", &format!("{FORM}\n──── Release build ─")), Seen::State(Waiting));
+    }
+
+    #[test]
+    fn a_spinner_line_is_working_without_a_title() {
+        let screen = PROMPT_SCREEN.replace("● Done.", "✻ Pondering… (12s · esc to interrupt)");
+        assert_eq!(look(Claude, "", &screen), Seen::State(Working));
+    }
+
+    #[test]
+    fn the_transcript_viewer_changes_nothing() {
+        let screen = PROMPT_SCREEN.replace("  ⏵⏵ auto mode on (shift+tab to cycle)", "  Showing detailed transcript · ctrl+o to toggle");
+        assert_eq!(look(Claude, "✳ x", &screen), Seen::Unchanged);
+    }
+
+    #[test]
+    fn antigravity_rows() {
+        let agy = |screen: &str| look(Antigravity, "", screen);
+        assert_eq!(agy("↑/↓ Navigate · tab Amend\nesc to cancel"), Seen::State(Waiting));
+        assert_eq!(agy("↑/↓ Navigate · enter Select · esc Skip\nesc to cancel"), Seen::State(Waiting));
+        let trust = "Do you trust the contents of this project?\n❯ Yes, I trust this folder\n  No\n↑/↓ Navigate · enter Confirm\nesc to cancel";
+        assert_eq!(agy(trust), Seen::State(Waiting));
+        assert_eq!(agy("────────\n esc to cancel"), Seen::State(Working));
+        assert_eq!(agy("⣾ Thinking\n────\n> \n────\n? for shortcuts"), Seen::State(Working));
+        assert_eq!(agy("────\n> \n────\n? for shortcuts"), Seen::Nothing);
+    }
+
+    #[test]
+    fn only_the_star_starts_claude_by_title() {
+        assert_eq!(by_title(None, "✳ x"), Some(Claude));
+        // Codex turns the same signs in its title.
+        assert_eq!(by_title(None, "⠋ x"), None);
+        assert_eq!(by_title(Some(Claude), "⠋ x"), Some(Claude));
+        assert_eq!(by_title(Some(Claude), "root@web: ~"), None);
+        assert_eq!(by_title(Some(Claude), ""), None);
+    }
+
+    #[test]
+    fn the_task_title_drops_the_mark() {
+        let task = |title: &str| task_title(Claude, title);
+        assert_eq!(task("✳ Release build").as_deref(), Some("Release build"));
+        assert_eq!(task("Administrator: ⠋ Release build").as_deref(), Some("Release build"));
+        assert_eq!(task("✳ Claude Code"), None);
+        assert_eq!(task("✳ "), None);
+        assert_eq!(task("C:\\Windows\\pwsh.exe"), None);
+        assert_eq!(task_title(Antigravity, "✳ Release build"), None);
+    }
+
+    #[test]
+    fn control_characters_leave_the_title() {
+        assert_eq!(task_title(Claude, "✳ a\u{1b}\u{7}b\nc").as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn leaving_work_needs_two_looks() {
+        let mut t = Tracker::new();
+        assert_eq!(t.next(Seen::Nothing), Idle);
+        assert!(!t.unsure());
+        assert_eq!(t.next(Seen::State(Working)), Working);
+        assert_eq!(t.next(Seen::Nothing), Working);
+        assert!(t.unsure());
+        assert_eq!(t.next(Seen::Nothing), Idle);
+        assert!(!t.unsure());
+        // The two looks follow each other: work in between starts over.
+        t.next(Seen::State(Working));
+        t.next(Seen::Nothing);
+        t.next(Seen::State(Working));
+        assert_eq!(t.next(Seen::Nothing), Working);
+        assert_eq!(t.next(Seen::State(Idle)), Idle);
+        t.next(Seen::State(Waiting));
+        assert_eq!(t.next(Seen::Unchanged), Waiting);
+    }
+}
