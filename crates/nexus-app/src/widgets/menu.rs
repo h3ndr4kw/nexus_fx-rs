@@ -579,8 +579,7 @@ mod tests {
         cx.simulate_keystrokes(keys);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let picked = picked.borrow().clone();
-        picked
+        picked.take()
     }
 
     #[gpui::test]

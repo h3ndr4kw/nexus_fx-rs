@@ -101,6 +101,9 @@ Tidak berlaku saat kolom filter berfokus, saat dialog terbuka, atau saat sidebar
 (aturan bagian 1). Dialog bantuan dan tabelnya ditambah empat baris ini dengan kata-kata Dart.
 
 ### 4.3 Menu klik kanan
+*Sejak 2026-12-25 menu baris diawali tombol Cut, Copy, Rename, Delete dan diakhiri dua item Windows:
+lihat `2026-12-25-nexus-fx-rs-menu-baris-ikon-design.md`. Urutan di bawah ini adalah yang lama.*
+
 Baris (bukan `..`), urutan Dart (V:2436-2469) untuk yang sudah ada:
 `Open` (folder) · `Copy Path{suffix}` · `Rename` (`R`, mati bila sasaran bukan 1) ·
 `Mark`/`Unmark` (`Space`) · `Delete{suffix}` (`Del`, teks merah) · pemisah · `New File` (`N`) ·

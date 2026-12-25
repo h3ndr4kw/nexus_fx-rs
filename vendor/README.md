@@ -13,7 +13,12 @@ The second is writing files to the clipboard: `write_to_clipboard` ignored an
 `ExternalPaths` entry; it now puts a `CF_HDROP` list on the clipboard
 (`write_files` in `src/clipboard.rs`, search for `NexusFX patch`), which
 Windows Explorer and other apps paste as files. Reading files and images
-was already there.
+was already there. Files that are cut have an empty string entry with the
+metadata `FILES_CUT` beside them: it is written as `Preferred DropEffect` =
+move, and read back from it, also when Windows Explorer did the cutting. The
+test of it needs a clipboard, so it moves its process to a window station of
+its own and is run alone:
+`cargo test -p gpui-pre-windows --lib -- --ignored nexusfx_tests`.
 
 The third is the progress bar on the taskbar button (`src/taskbar_progress.rs`,
 `set_taskbar_progress(hwnd, Option<progress>)`, through `ITaskbarList3`), which
