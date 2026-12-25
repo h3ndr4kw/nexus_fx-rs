@@ -272,6 +272,30 @@ mod tests {
         assert_eq!(agy("────\n> \n────\n? for shortcuts"), Seen::Nothing);
     }
 
+    /// Screens as Claude Code 2.1.358 drew them
+    /// (2026-12-25), blank rows left out.
+    #[test]
+    fn recorded_screens() {
+        let line = "─".repeat(110);
+        let trust = format!(
+            "{line}\n Trust this folder?\n\n C:\\work\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel"
+        );
+        assert_eq!(look(Claude, "claude", &trust), Seen::State(Waiting));
+
+        let dashes = "╌".repeat(110);
+        let permission = format!(
+            "❯ Run exactly this one Bash command\n\n  Pinging localhost 7 times, output suppressed\n  ⎿  $ ping -n 7 127.0.0.1 > /dev/null\n\n{line}\n Bash command\n Ping localhost 7 times, output suppressed\n\n{dashes}\n ping -n 7 127.0.0.1 > /dev/null\n{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don’t ask again for: ping *\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        );
+        assert_eq!(look(Claude, "✳ Ping localhost seven times", &permission), Seen::State(Waiting));
+
+        let done = format!(
+            "❯ Reply with the single word ok\n\n● ok\n\n✻ Sautéed for 1s · done 9:25 AM\n\n{line}\n❯ \n{line}\n  ⏸ manual mode on · ? for shortcuts · ← for agents"
+        );
+        assert_eq!(look(Claude, "✳ Single word reply", &done), Seen::State(Idle));
+        assert_eq!(look(Claude, "", &done), Seen::State(Idle));
+        assert_eq!(look(Claude, "◐ Single word reply", &done), Seen::State(Working));
+    }
+
     #[test]
     fn only_the_star_starts_claude_by_title() {
         assert_eq!(by_title(None, "✳ x"), Some(Claude));

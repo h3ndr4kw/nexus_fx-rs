@@ -32,6 +32,16 @@ macro_rules! icons {
             pub fn file_path(self) -> &'static str {
                 match self { $(IconName::$variant => concat!("icons/", $file)),* }
             }
+
+            /// The path of the icon turned clockwise. It is drawn turned:
+            /// turning the picture instead (gpui's `Transformation`) shows a
+            /// line of whatever lies beside it in the texture atlas.
+            pub fn turned_path(self, degrees: u16) -> SharedString {
+                match degrees % 360 {
+                    0 => self.path(),
+                    degrees => format!("{}{TURN}{degrees}", self.file_path()).into(),
+                }
+            }
         }
 
         fn icon_bytes(path: &str) -> Option<&'static [u8]> {
@@ -179,11 +189,26 @@ icons! {
     KeyboardArrowRight => "keyboard_arrow_right.svg",
 }
 
+/// Between an icon's path and its turn in degrees.
+const TURN: &str = "?turn=";
+
+/// `svg` turned clockwise around the middle of its viewBox.
+fn turned_svg(svg: &str, degrees: u16) -> Option<String> {
+    let view_box = svg.split_once("viewBox=\"")?.1.split_once('"')?.0;
+    let numbers: Vec<f32> = view_box.split_whitespace().map_while(|n| n.parse().ok()).collect();
+    let [x, y, width, height] = numbers[..] else { return None };
+    let (open, rest) = svg.split_at(svg.find('>')? + 1);
+    let (body, close) = rest.split_at(rest.rfind("</svg>")?);
+    Some(format!("{open}<g transform=\"rotate({degrees} {} {})\">{body}</g>{close}", x + width / 2.0, y + height / 2.0))
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(icon_bytes(path).map(Cow::Borrowed))
+        let Some((file, degrees)) = path.split_once(TURN) else { return Ok(icon_bytes(path).map(Cow::Borrowed)) };
+        let turned = || turned_svg(std::str::from_utf8(icon_bytes(file)?).ok()?, degrees.parse().ok()?);
+        Ok(turned().map(|svg| Cow::Owned(svg.into_bytes())))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
@@ -201,5 +226,20 @@ mod tests {
             let bytes = Assets.load(&icon.path()).unwrap().unwrap_or_else(|| panic!("{icon:?} missing"));
             assert!(std::str::from_utf8(&bytes).unwrap().starts_with("<svg"), "{icon:?}");
         }
+    }
+
+    #[test]
+    fn a_turned_icon_is_the_same_drawing_around_its_middle() {
+        let icon = IconName::AgentClaude;
+        assert_eq!(icon.turned_path(0), icon.path());
+        let load = |path: SharedString| String::from_utf8(Assets.load(&path).unwrap().expect("bundled").into_owned()).unwrap();
+        let (plain, turned) = (load(icon.path()), load(icon.turned_path(135)));
+        assert!(turned.starts_with("<svg") && turned.trim_end().ends_with("</g></svg>"), "{turned}");
+        assert_eq!(turned.replacen("<g transform=\"rotate(135 12 12)\">", "", 1).replacen("</g>", "", 1), plain);
+        // The middle comes from the viewBox (Material icons begin above 0).
+        assert_eq!(turned_svg("<svg viewBox=\"0 -960 960 960\"><path/></svg>", 45).unwrap(),
+            "<svg viewBox=\"0 -960 960 960\"><g transform=\"rotate(45 480 -480)\"><path/></g></svg>");
+        assert!(Assets.load("icons/none.svg?turn=45").unwrap().is_none());
+        assert!(Assets.load("icons/agent_claude.svg?turn=x").unwrap().is_none());
     }
 }

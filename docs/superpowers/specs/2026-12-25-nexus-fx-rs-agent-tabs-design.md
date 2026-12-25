@@ -59,7 +59,7 @@ dipertimbangkan saat menulis dokumen ini, tidak ditawarkan terpisah.
   miliknya. Judul lain, atau judul kosong, berarti Claude sudah keluar.
 - Simbol berputar saja tidak cukup untuk mengenali: Codex memakai simbol yang sama. Akibatnya
   `claude "tugas"` baru dikenali saat pertama kali idle.
-- Batas yang diketahui: tmux dengan `set-titles off` tidak meneruskan judul; dan bila shell di server
+- Batas yang diketahui: tmux hanya meneruskan judul dengan `set-titles on` dan `set-titles-string '#T'`; dan bila shell di server
   tidak pernah mengganti judul, tab bisa tetap bernama Claude setelah Claude keluar.
 
 ### 4.3 Kapan diperiksa

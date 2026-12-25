@@ -156,7 +156,8 @@ Not there yet, though the Dart app's screen has them:
   `Working` and `Idle`, those in tabs the picked group hides too; a click goes to the tab. Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code
-  is found, by the title it sets, from the first time it is idle; tmux passes that title on with `set-titles on` only.
+  is found, by the title it sets, from the first time it is idle; tmux passes that title on only with
+  `set -g set-titles on` and `set -g set-titles-string '#T'`.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** the only animation is the turning icon of a working agent; there is no setting for it.
 - Moving between the controls with Tab.

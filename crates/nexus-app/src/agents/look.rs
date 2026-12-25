@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, div, percentage, prelude::FluentBuilder, px, svg};
+use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, svg};
 use nexus_core::agents::{AgentInfo, AgentKind, AgentState};
 
 use crate::assets::IconName;
@@ -68,9 +68,13 @@ pub fn agent_look(info: &AgentInfo, p: &AppPalette) -> AgentLook {
     }
 }
 
-/// The icon, `step` steps into its turn when it turns.
+/// The drawing of the icon, `step` steps into its turn when it turns.
+fn icon_path(look: &AgentLook, step: u8) -> SharedString {
+    let step = if look.turning { step % SPIN_STEPS } else { 0 };
+    look.icon.turned_path(u16::from(step) * 360 / u16::from(SPIN_STEPS))
+}
+
 pub fn agent_icon(selector: String, look: &AgentLook, step: u8) -> AnyElement {
-    let turn = f32::from(step % SPIN_STEPS) / f32::from(SPIN_STEPS);
     div()
         .debug_selector(move || selector)
         .relative()
@@ -78,10 +82,9 @@ pub fn agent_icon(selector: String, look: &AgentLook, step: u8) -> AnyElement {
         .size(px(ICON_SIZE))
         .child(
             svg()
-                .path(look.icon.path())
+                .path(icon_path(look, step))
                 .size(px(ICON_SIZE))
-                .text_color(look.color.hsla())
-                .when(look.turning, |s| s.with_transformation(Transformation::rotate(percentage(turn)))),
+                .text_color(look.color.hsla()),
         )
         .when_some(look.badge, |d, color| {
             d.child(div().absolute().right(px(-1.0)).bottom(px(-1.0)).size(px(BADGE_SIZE)).rounded_full().bg(color.hsla()))
@@ -137,6 +140,10 @@ mod tests {
         assert_eq!(look(AgentKind::Claude, AgentState::Working), want);
         assert_eq!(look(AgentKind::Claude, AgentState::Waiting), AgentLook { turning: false, badge: Some(p().warning), ..want });
         assert_eq!(look(AgentKind::Claude, AgentState::Idle), AgentLook { turning: false, color: claude.with_alpha(0.6), ..want });
+        assert_eq!(icon_path(&want, 0), IconName::AgentClaude.path());
+        assert_eq!(icon_path(&want, 3), IconName::AgentClaude.turned_path(135));
+        assert_eq!(icon_path(&want, SPIN_STEPS), IconName::AgentClaude.path());
+        assert_eq!(icon_path(&look(AgentKind::Claude, AgentState::Idle), 3), IconName::AgentClaude.path());
         let agy = look(AgentKind::Antigravity, AgentState::Working);
         assert_eq!((agy.icon, agy.color), (IconName::AgentAntigravity, Rgba8::hex(0x4F8DF7)));
     }
