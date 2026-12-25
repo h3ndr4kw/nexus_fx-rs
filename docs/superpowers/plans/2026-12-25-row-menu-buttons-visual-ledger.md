@@ -26,3 +26,13 @@ server was not tried: the test sees the job that is put in the queue. `Alt+Enter
 - Show in Windows File Explorer and Properties, and the keys `Ctrl+X` and `Alt+Enter`, are not in Dart.
 - `Ctrl+V` moves files that were cut in Windows Explorer. Dart copies them.
 - The menus of the other pages, and the menu below the rows, are as they were.
+- Free up space, on files and folders of OneDrive, is not in Dart.
+
+## 3. Free up space
+
+Looked at in Herdr, in a cloud folder made for the picture and registered with Windows only while it was
+taken: the menu of the cloud's own folder, of a file that is here (the item is on), and of a file that is in
+the cloud only (the item is grey). A click marked the one file and no other, and the status bar said so.
+
+On a real OneDrive folder the marks were only read: the folder itself, 85 folders and 179 files in it were
+known for what they are. **Not tried:** freeing a real file there, so how soon OneDrive acts was not seen.
