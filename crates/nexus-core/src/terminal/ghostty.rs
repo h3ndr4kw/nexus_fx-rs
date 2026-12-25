@@ -330,7 +330,7 @@ impl TerminalEngine for GhosttyEngine {
         let mut frame = Frame {
             cols,
             rows,
-            title: self.term.title().unwrap_or_default().to_string(),
+            title: self.title(),
             output: self.output,
             alt_screen: matches!(self.term.active_screen(), Ok(Screen::Alternate)),
             mouse_reporting: self.term.is_mouse_tracking().unwrap_or(false),
@@ -601,6 +601,30 @@ impl TerminalEngine for GhosttyEngine {
                     .unwrap_or_default()
             }
         }
+    }
+
+    fn title(&self) -> String {
+        self.term.title().unwrap_or_default().to_string()
+    }
+
+    fn screen_text(&self) -> String {
+        let (cols, rows) = self.size();
+        let at = |x: u16, y: u16| self.term.grid_ref(Point::Active(PointCoordinate { x, y: u32::from(y) }));
+        let (Ok(start), Ok(end)) = (at(0, 0), at(cols - 1, rows - 1)) else {
+            return String::new();
+        };
+        let selection = Selection::new(start, end, false);
+        let options = FormatOptions::new()
+            .with_emit_format(Format::Plain)
+            .with_unwrap(false)
+            .with_trim(true)
+            .with_selection(&selection);
+        self.term
+            .format_selection_alloc(options)
+            .ok()
+            .flatten()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
     }
 
     fn search(&mut self, query: &SearchQuery) -> Found {

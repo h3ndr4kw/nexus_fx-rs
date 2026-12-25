@@ -43,6 +43,15 @@ type Tap = Arc<dyn Fn(&[u8]) + Send + Sync>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TapId(u64);
 
+/// What a terminal says besides its frames: read without showing it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Probe {
+    /// The title the program set last.
+    pub title: String,
+    /// The rows of the live screen, wherever the viewport is.
+    pub screen: String,
+}
+
 /// What waits to be written to the terminal, in the order it arrived.
 enum Chunk {
     /// Bytes for the engine; `true` when output taps see them.
@@ -76,11 +85,14 @@ enum Msg {
     VisibilityChanged,
     SelectionText(oneshot::Sender<Option<String>>),
     Text(TextScope, oneshot::Sender<String>),
+    Probe(oneshot::Sender<Probe>),
     Shutdown,
 }
 
 struct Shared {
     pending: AtomicUsize,
+    /// Counts the batches of output written to the engine.
+    activity: AtomicU64,
     closed: AtomicBool,
     visible: AtomicBool,
     /// Set when a frame is published, cleared when the UI reads it.
@@ -130,6 +142,7 @@ pub fn spawn_terminal(
     let rows = config.rows.max(1);
     let shared = Arc::new(Shared {
         pending: AtomicUsize::new(0),
+        activity: AtomicU64::new(0),
         closed: AtomicBool::new(false),
         visible: AtomicBool::new(true),
         unread: AtomicBool::new(false),
@@ -347,6 +360,23 @@ impl TerminalHandle {
         rx.await.unwrap_or_default()
     }
 
+    /// The title and the live screen, after the output queued ahead of the
+    /// call; also of a hidden terminal. `None` once the thread stopped.
+    pub async fn probe(&self) -> Option<Probe> {
+        let (tx, rx) = oneshot::channel();
+        if !self.send(Msg::Probe(tx)) {
+            return None;
+        }
+        rx.await.ok()
+    }
+
+    /// Grows with each batch of output or local text that was written. Read
+    /// it before [`probe`](Self::probe): the same number later means that the
+    /// answer still holds.
+    pub fn activity(&self) -> u64 {
+        self.shared.activity.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) {
         let _ = self.tx.send(Msg::Shutdown);
     }
@@ -365,6 +395,7 @@ enum Query {
     SelectionText(oneshot::Sender<Option<String>>),
     Text(TextScope, oneshot::Sender<String>),
     Search(SearchQuery, oneshot::Sender<Found>),
+    Probe(oneshot::Sender<Probe>),
 }
 
 impl Worker {
@@ -394,6 +425,7 @@ impl Worker {
                     Msg::SelectionText(tx) => queries.push((Query::SelectionText(tx), queued)),
                     Msg::Text(scope, tx) => queries.push((Query::Text(scope, tx), queued)),
                     Msg::Search(query, tx) => queries.push((Query::Search(query, tx), queued)),
+                    Msg::Probe(tx) => queries.push((Query::Probe(tx), queued)),
                     Msg::Shutdown => return,
                     other => controls.push(other),
                 }
@@ -436,6 +468,9 @@ impl Worker {
                 self.dirty = true;
             }
             queued -= processed;
+            if processed > 0 {
+                self.shared.activity.fetch_add(1, Ordering::AcqRel);
+            }
             self.forward_replies();
             self.publish();
             if processed > 0 {
@@ -463,6 +498,9 @@ impl Worker {
                     }
                     Query::Search(query, tx) => {
                         let _ = tx.send(self.engine.search(&query));
+                    }
+                    Query::Probe(tx) => {
+                        let _ = tx.send(Probe { title: self.engine.title(), screen: self.engine.screen_text() });
                     }
                 }
             }
@@ -536,7 +574,7 @@ impl Worker {
             Msg::Highlight(query) => self.engine.set_highlight(query),
             Msg::Colors(colors) => self.engine.set_colors(&colors),
             Msg::VisibilityChanged => {}
-            Msg::Output(..) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Search(..) | Msg::Shutdown => {
+            Msg::Output(..) | Msg::SelectionText(_) | Msg::Text(..) | Msg::Search(..) | Msg::Probe(_) | Msg::Shutdown => {
                 unreachable!("sorted out before apply")
             }
         }
@@ -904,6 +942,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_probe_reads_the_live_screen_while_scrolled_back() {
+        let (h, _rx) = spawn_terminal(cfg(20, 5));
+        let lines: Vec<String> = (1..=50).map(|n| format!("line {n}")).collect();
+        h.feed(lines.join("\r\n").into_bytes()).await;
+        // Controls overtake output that is still queued.
+        settle(&h).await;
+        h.scroll(Scroll::Top);
+        settle(&h).await;
+        let shown = |h: &TerminalHandle| h.frame().lines[0].runs.iter().map(|r| r.text.clone()).collect::<String>();
+        assert_eq!(shown(&h).trim_end(), "line 1");
+        let probe = h.probe().await.expect("an answer");
+        assert_eq!(probe.screen.trim_end(), "line 46\nline 47\nline 48\nline 49\nline 50");
+        // Reading did not move what the person looks at.
+        h.feed(b"\x1b[0m".to_vec()).await;
+        settle(&h).await;
+        assert_eq!(shown(&h).trim_end(), "line 1");
+    }
+
+    #[tokio::test]
+    async fn the_probe_keeps_blank_rows_and_does_not_join_wrapped_ones() {
+        let (h, _rx) = spawn_terminal(cfg(5, 6));
+        h.feed(b"abcdefg\r\n\r\nx".to_vec()).await;
+        assert_eq!(h.probe().await.unwrap().screen.trim_end(), "abcde\nfg\n\nx");
+    }
+
+    #[tokio::test]
+    async fn a_hidden_terminal_answers_the_probe() {
+        let (h, _rx) = spawn_terminal(cfg(20, 5));
+        h.set_visible(false);
+        h.feed("\x1b]0;✳ Fix login\x07hello".as_bytes().to_vec()).await;
+        let probe = h.probe().await.expect("an answer");
+        assert_eq!(probe.title, "✳ Fix login");
+        assert!(probe.screen.contains("hello"), "{probe:?}");
+        h.shutdown();
+    }
+
+    #[tokio::test]
+    async fn activity_grows_with_output_only() {
+        let (h, _rx) = spawn_terminal(cfg(20, 5));
+        h.feed(b"one".to_vec()).await;
+        settle(&h).await;
+        let was = h.activity();
+        assert!(was > 0);
+        h.key(key(Key::Char('a'), Some("a")));
+        h.resize(30, 6, 8, 16);
+        h.scroll(Scroll::Top);
+        settle(&h).await;
+        assert_eq!(h.activity(), was, "no output came");
+        h.feed(b"two".to_vec()).await;
+        settle(&h).await;
+        let fed = h.activity();
+        assert!(fed > was);
+        h.feed_local(b"three".to_vec());
+        settle(&h).await;
+        assert!(h.activity() > fed);
+    }
+
+    #[tokio::test]
     async fn shutdown_stops_the_thread_and_later_calls_do_not_panic() {
         let (h, mut rx) = spawn_terminal(cfg(80, 24));
         h.feed(b"before".to_vec()).await;
@@ -921,6 +1017,7 @@ mod tests {
         h.resize(10, 10, 8, 16);
         assert_eq!(h.text(TextScope::Screen).await, "");
         assert_eq!(h.selection_text().await, None);
+        assert_eq!(h.probe().await, None);
         assert!(h.frame().lines[0].runs[0].text.starts_with("before"));
         h.shutdown();
     }

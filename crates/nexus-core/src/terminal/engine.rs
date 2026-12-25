@@ -48,6 +48,11 @@ pub trait TerminalEngine {
     fn select(&mut self, request: SelectionRequest);
     fn selection_text(&mut self) -> Option<String>;
     fn text(&mut self, scope: TextScope) -> String;
+    /// The title the program set last; empty when it set none.
+    fn title(&self) -> String;
+    /// The rows of the live screen, wherever the viewport is (`text` gives
+    /// the rows the viewport shows): one line per row, row ends trimmed.
+    fn screen_text(&self) -> String;
     /// The matches of `query` in the screen and the scrollback.
     fn search(&mut self, query: &SearchQuery) -> Found;
     /// What the frames highlight from now on.
