@@ -1209,6 +1209,7 @@ fn closing_with_a_transfer_under_way_asks_first(cx: &mut TestAppContext) {
 use std::path::Path as StdPath;
 use std::sync::{Arc, Mutex};
 
+use nexus_core::files::cloud::CloudSpace;
 use nexus_core::files::external::{Editor, Launcher};
 
 use crate::explorer::open::{NoticeDialog, OpenWithDialog};
@@ -1221,6 +1222,9 @@ struct Fake {
     installed: Vec<Editor>,
     /// Windows cannot show the files.
     blind: bool,
+    cloud: CloudSpace,
+    /// How many files the cloud cannot be asked for.
+    stuck: usize,
 }
 
 /// The names of the files, for [`Fake::calls`].
@@ -1257,6 +1261,13 @@ impl Launcher for Fake {
     fn show_properties(&self, files: &[PathBuf]) -> bool {
         self.calls.lock().unwrap().push(format!("properties {}", leaves(files)));
         !self.blind
+    }
+    fn cloud_space(&self, _: &[nexus_core::files::FileEntry]) -> CloudSpace {
+        self.cloud
+    }
+    fn free_up_space(&self, files: &[PathBuf]) -> usize {
+        self.calls.lock().unwrap().push(format!("free {}", leaves(files)));
+        self.stuck
     }
 }
 
@@ -2245,4 +2256,77 @@ fn windows_shows_nothing_of_a_node(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("alt-enter");
     assert_eq!(status(&page, cx), "Windows knows only the files of this computer.");
     assert!(fake.calls.lock().unwrap().is_empty());
+}
+
+// ---- files of OneDrive ----
+
+/// Whether the menu of the row `name` has Free up space, and whether it is on.
+fn free_up_item(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str) -> Option<bool> {
+    use crate::widgets::menu::MenuItem;
+    let index = names(page, cx).iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}"));
+    let items = page.update(cx, |p, cx| p.row_menu_items(Side::Left, index, cx)).expect("a menu");
+    items.iter().find_map(|item| match item {
+        MenuItem::Action { label, enabled, .. } if label.starts_with("Free up space") => Some(*enabled),
+        _ => None,
+    })
+}
+
+fn with_cloud(page: &Entity<ExplorerPage>, cloud: CloudSpace, stuck: usize, cx: &mut VisualTestContext) -> Arc<Fake> {
+    let fake = Arc::new(Fake { cloud, stuck, ..Default::default() });
+    let launcher = fake.clone();
+    page.update(cx, |p, _| p.set_launcher(launcher));
+    fake
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn free_up_space_is_offered_for_files_of_a_cloud_only(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    with_cloud(&page, CloudSpace::NotCloud, 0, cx);
+    assert_eq!(free_up_item(&page, cx, "beta.txt"), None);
+    with_cloud(&page, CloudSpace::OnlineOnly, 0, cx);
+    assert_eq!(free_up_item(&page, cx, "beta.txt"), Some(false), "there is nothing to free");
+    with_cloud(&page, CloudSpace::OnDisk, 0, cx);
+    assert_eq!(free_up_item(&page, cx, "beta.txt"), Some(true));
+    assert_eq!(free_up_item(&page, cx, "alpha"), Some(true));
+    assert_eq!(free_up_item(&page, cx, ".."), None);
+    // Above what Windows shows, in one group with it.
+    let menu = menu_labels(&page, cx, "beta.txt");
+    assert_eq!(menu[menu.len() - 4..], ["-", "Free up space|", "Show in Windows File Explorer|", "Properties|Alt+Enter"]);
+    cx.simulate_keystrokes("home j j shift-down");
+    let menu = menu_labels(&page, cx, "beta.txt");
+    assert_eq!(menu[menu.len() - 3], "Free up space (2 items)|");
+    // Nothing on a node is of a cloud of this computer.
+    on_a_node(&root, &page, cx);
+    assert_eq!(free_up_item(&page, cx, "a.txt"), None);
+}
+
+#[gpui::test]
+fn free_up_space_asks_for_the_marked_files(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let fake = with_cloud(&page, CloudSpace::OnDisk, 0, cx);
+    cx.simulate_keystrokes("home j j");
+    page.update(cx, |p, cx| p.free_up_space(Side::Left, cx));
+    let said = |text: &'static str| move |p: &ExplorerPage| p.status_text().as_deref() == Some(text);
+    wait(cx, &page, "the word", said("Freeing up space: 'beta.txt'. It is online only when done."));
+    cx.simulate_keystrokes("shift-down");
+    page.update(cx, |p, cx| p.free_up_space(Side::Left, cx));
+    wait(cx, &page, "the word", said("Freeing up space: 2 items. They are online only when done."));
+    assert_eq!(*fake.calls.lock().unwrap(), ["free beta.txt", "free beta.txt, gamma.log"]);
+}
+
+#[gpui::test]
+fn space_that_cannot_be_freed_is_told(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    with_cloud(&page, CloudSpace::OnDisk, 1, cx);
+    let said = |text: &'static str| move |p: &ExplorerPage| p.status_text().as_deref() == Some(text);
+    cx.simulate_keystrokes("home j j");
+    page.update(cx, |p, cx| p.free_up_space(Side::Left, cx));
+    wait(cx, &page, "the word", said("Could not free up the space of 'beta.txt'."));
+    cx.simulate_keystrokes("shift-down");
+    page.update(cx, |p, cx| p.free_up_space(Side::Left, cx));
+    wait(cx, &page, "the word", said("Could not free up the space of 1 of 2 items."));
 }

@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::files::FileEntry;
+use crate::files::cloud::CloudSpace;
+
 /// What a file is opened with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Editor {
@@ -182,6 +185,15 @@ pub trait Launcher: Send + Sync {
     fn show_properties(&self, _files: &[PathBuf]) -> bool {
         false
     }
+    /// What can be freed of rows that are all in one folder of this computer.
+    fn cloud_space(&self, _entries: &[FileEntry]) -> CloudSpace {
+        CloudSpace::NotCloud
+    }
+    /// Asks the cloud the files are kept in to free their space here. How
+    /// many of them could not be asked for.
+    fn free_up_space(&self, files: &[PathBuf]) -> usize {
+        files.len()
+    }
 
     fn is_installed(&self, editor: Editor) -> bool {
         editor == Editor::Builtin || self.editor_path(editor).is_some()
@@ -199,7 +211,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use super::{Editor, Launcher, System};
+    use super::{CloudSpace, FileEntry, Editor, Launcher, System};
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -488,6 +500,14 @@ mod win {
                 return unsafe { SHObjectProperties(0, FILE_PATH, name.as_ptr(), std::ptr::null()) != 0 };
             }
             merged_properties(&folder, &ids)
+        }
+
+        fn cloud_space(&self, entries: &[FileEntry]) -> CloudSpace {
+            crate::files::cloud::cloud_space(entries)
+        }
+
+        fn free_up_space(&self, files: &[PathBuf]) -> usize {
+            crate::files::cloud::free_up_space(files)
         }
     }
 }

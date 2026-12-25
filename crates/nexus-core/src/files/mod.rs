@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod archive_local;
+pub mod cloud;
 pub mod entry;
 pub mod diff;
 pub mod external;

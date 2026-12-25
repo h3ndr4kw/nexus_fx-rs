@@ -13,6 +13,7 @@ use gpui::{
     ScrollHandle, SharedString, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use nexus_core::files::cloud::CloudSpace;
 use nexus_core::files::external::{Editor, Launcher, System};
 use nexus_core::files::{
     FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, normalize_remote_dir, remote_parent,
@@ -967,8 +968,16 @@ impl ExplorerPage {
         items.push(self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)));
         // Windows knows nothing of a node's files.
         if cfg!(windows) && !entry.is_parent() && self.tab().pane(side).target.is_local() {
+            items.push(MenuItem::Divider);
+            let targets = self.targets(side);
+            let space = self.launcher.cloud_space(&targets);
+            if space != CloudSpace::NotCloud {
+                let label = if targets.len() > 1 { format!("Free up space ({} items)", targets.len()) } else { "Free up space".to_string() };
+                items.push(self.menu_item(cx, label, Some(IconName::CloudOutlined), None, space == CloudSpace::OnDisk, move |this, _, cx| {
+                    this.free_up_space(side, cx)
+                }));
+            }
             items.extend([
-                MenuItem::Divider,
                 self.menu_item(cx, "Show in Windows File Explorer", Some(IconName::FolderOpen), None, true, move |this, _, cx| {
                     this.show_in_explorer(side, cx)
                 }),

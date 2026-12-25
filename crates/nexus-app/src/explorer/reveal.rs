@@ -1,5 +1,6 @@
-//! What only Windows can show of a file: its place in Windows Explorer and
-//! its property sheet. Not in Dart (owner, 2026-12-25).
+//! What only Windows can show or do of a file: its place in Windows Explorer,
+//! its property sheet, and freeing the space of a file that is in a cloud. Not
+//! in Dart (owner, 2026-12-25).
 
 use std::path::PathBuf;
 
@@ -38,6 +39,26 @@ impl ExplorerPage {
                     this.set_status(format!("Windows Explorer could not show {name}."), Tone::Error, cx);
                 });
             }
+        })
+        .detach();
+    }
+
+    /// `Free up space`: the files stay in the cloud (OneDrive) and leave this
+    /// computer. The cloud's program does it after it was asked, so the
+    /// message does not say that it is done.
+    pub(super) fn free_up_space(&mut self, side: Side, cx: &mut Context<Self>) {
+        let Some((files, name)) = self.files_for_windows(side, cx) else { return };
+        let launcher = self.launcher.clone();
+        cx.spawn(async move |this, cx| {
+            let count = files.len();
+            let stuck = cx.background_spawn(async move { launcher.free_up_space(&files) }).await;
+            let (text, tone) = match (stuck, count) {
+                (0, 1) => (format!("Freeing up space: {name}. It is online only when done."), Tone::Success),
+                (0, _) => (format!("Freeing up space: {name}. They are online only when done."), Tone::Success),
+                (_, 1) => (format!("Could not free up the space of {name}."), Tone::Error),
+                _ => (format!("Could not free up the space of {stuck} of {name}."), Tone::Error),
+            };
+            let _ = this.update(cx, |this, cx| this.set_status(text, tone, cx));
         })
         .detach();
     }
