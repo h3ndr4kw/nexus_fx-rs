@@ -68,3 +68,30 @@ lain. Arke berlisensi AGPL-3.0: hanya gagasannya yang diambil; ikon memakai Mate
 Tes untuk susunan menu, papan ketik di menu, Cut dan tempel (lokal, folder asal, clipboard yang berganti),
 item yang tidak ada di server, dan pesan galat. Clipboard Windows yang sebenarnya diuji di window station
 tersendiri, jadi clipboard pemilik tidak tersentuh. Hasilnya lalu dilihat di aplikasi.
+
+## 7. Tambahan: Free up space untuk OneDrive
+
+Diminta pemilik, 2026-12-25: bila yang diklik kanan adalah OneDrive, menunya mendapat Free up space.
+
+```
+ -----------------------------------
+ Free up space
+ Show in Windows File Explorer
+ Properties                Alt+Enter
+```
+
+- **Kapan muncul:** pada file dan folder yang dikelola OneDrive, termasuk folder OneDrive itu sendiri.
+  Dikenali dari tanda Cloud Files di berkasnya, bukan dari nama foldernya, jadi berlaku juga untuk layanan
+  awan lain yang memakai mekanisme Windows yang sama *(Keputusan Claude)*. File yang belum pernah
+  tersinkron tidak punya tanda itu, dan tidak mendapat item ini.
+- **Mati** (abu-abu) bila semua yang dipilih sudah hanya ada di awan *(Keputusan Claude)*. Isi folder tidak
+  diperiksa, jadi pada folder item ini selalu hidup.
+- **Yang dilakukan:** sama dengan Windows Explorer, yaitu menandai "tidak perlu disimpan di komputer ini"
+  (`CfSetPinState`, `UNPINNED`, untuk folder beserta isinya). OneDrive yang melepas isinya, sesudahnya dan di
+  latar. NexusFX tidak menghapus apa pun. Tanda "Always keep on this device" ikut lepas.
+- **Tidak bertanya dulu** *(Keputusan Claude)*: seperti Windows, dan file diunduh lagi saat dibuka.
+- `cldapi.dll` dimuat saat dipakai, supaya aplikasi tetap jalan di Windows yang tidak memilikinya.
+- Bukan tujuan: Always keep on this device, ikon status awan di daftar file, dan menu area kosong.
+
+Uji: `CfSetPinState` yang sebenarnya diuji di folder awan buatan sendiri di folder sementara, yang
+didaftarkan dan dihapus lagi oleh tesnya. OneDrive pemilik tidak disentuh.
