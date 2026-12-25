@@ -20,6 +20,7 @@ flate2 = "1.1"
 tar = "0.4"
 crc32fast = "1.5"
 portable-pty = "0.9"
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 sha2 = "0.10"

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -171,10 +172,11 @@ pub fn spawn_local_in_with(
 ) -> ConnectionHandle {
     let (handle, commands) = ConnectionHandle::channel();
     let exit_tx = handle.sender();
+    let shell_pid = handle.shell_cell();
     let _ = io.status.send(ConnectionStatus::Connecting);
     thread::Builder::new()
         .name("nexus-local-shell".into())
-        .spawn(move || run(candidates, dir, size, io, commands, exit_tx))
+        .spawn(move || run(candidates, dir, size, io, commands, exit_tx, &shell_pid))
         .expect("could not start the local shell thread");
     handle
 }
@@ -203,6 +205,7 @@ fn run(
     io: ConnectionIo,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<ConnCommand>,
     exit_tx: tokio::sync::mpsc::UnboundedSender<ConnCommand>,
+    shell_pid: &AtomicU32,
 ) {
     let (cols, rows) = (size.0.max(1), size.1.max(1));
     let pty = native_pty_system();
@@ -241,6 +244,7 @@ fn run(
             .into_bytes(),
         );
     }
+    shell_pid.store(child.process_id().unwrap_or(0), Ordering::Release);
     let _ = io.status.send(ConnectionStatus::Connected {
         used_fallback: failed_shell.is_some(),
         via: None,
@@ -284,6 +288,7 @@ fn run(
                 let _ = killer.kill();
             }
             ConnCommand::Exited(code) => {
+                shell_pid.store(0, Ordering::Release);
                 // Let the console hand over its last output. Dart prints no line
                 // of its own here: the overlay says how the shell ended.
                 thread::sleep(EXIT_FLUSH);
@@ -455,6 +460,20 @@ mod tests {
         // Dart prints no line of its own; the overlay says it.
         let text = wait_for_text(&s, "nexus-local-ok").await;
         assert!(!text.contains("Process terminated"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_running_shell_tells_its_pid() {
+        let mut s = start(cmd());
+        assert_eq!(next_status(&mut s).await, ConnectionStatus::Connecting);
+        assert!(matches!(next_status(&mut s).await, ConnectionStatus::Connected { .. }));
+        let pid = s.conn.shell_pid().expect("the shell's PID");
+        assert_ne!(pid, std::process::id());
+        s.conn.send(b"exit\n".to_vec());
+        assert!(matches!(next_status(&mut s).await, ConnectionStatus::Stopped { .. }));
+        assert_eq!(s.conn.shell_pid(), None);
+        // A handle with no shell behind it, as every SSH one.
+        assert_eq!(ConnectionHandle::channel().0.shell_pid(), None);
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ pub mod local;
 pub mod ssh;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
@@ -49,13 +50,25 @@ pub struct ConnectionHandle {
     /// Turns `true` on `close`; a pending host-key question watches it. When
     /// every handle is dropped the sender goes too, which also cancels.
     cancel: Arc<watch::Sender<bool>>,
+    /// The PID of the local shell while it runs, else 0.
+    shell: Arc<AtomicU32>,
 }
 
 impl ConnectionHandle {
     pub(crate) fn channel() -> (ConnectionHandle, UnboundedReceiver<ConnCommand>) {
         let (tx, rx) = unbounded_channel();
         let (cancel, _) = watch::channel(false);
-        (ConnectionHandle { tx, cancel: Arc::new(cancel) }, rx)
+        (ConnectionHandle { tx, cancel: Arc::new(cancel), shell: Arc::default() }, rx)
+    }
+
+    /// Where a local connection keeps its shell's PID (0: none).
+    pub(crate) fn shell_cell(&self) -> Arc<AtomicU32> {
+        self.shell.clone()
+    }
+
+    /// The PID of the local shell while it runs; always `None` over SSH.
+    pub fn shell_pid(&self) -> Option<u32> {
+        Some(self.shell.load(Ordering::Acquire)).filter(|&pid| pid != 0)
     }
 
     /// The signal `close` sets, for host-key questions of this connection.

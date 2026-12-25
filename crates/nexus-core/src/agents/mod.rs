@@ -5,6 +5,7 @@
 //! Another agent takes a variant here, its rules in `rules.rs` and its
 //! process name in `process.rs`.
 
+mod process;
 mod rules;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
