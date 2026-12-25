@@ -157,7 +157,19 @@ File Explorer
 - Klik segitiga: buka/tutup daftarnya. Klik nama grup: memilih grup itu (§5.1). **Klik ganda** grup: buka semua sesi anggota yang belum
   terbuka sebagai tab di panel kiri; lebih dari sepuluh ditanya dulu (`open_many_prompt`, seperti
   Quick Connect). Grup tanpa tab terbuka juga bisa dibuka lewat menu `Open all`.
-- Daftar panjang menggulung di dalam sidebar.
+- Daftar panjang menggulung di dalam sidebar. **Disetujui pemilik (2026-12-25):**
+  - Scroll bar tipis (4 px) di tepi kanan, tampil selama kursor di atas daftar dan sesaat setelah
+    daftar bergerak; bisa ditarik. Panel Agents dan daftar `Ctrl+Space` memakai yang sama
+    (`widgets/scroll_list.rs`).
+  - Daftar bergeser ke baris yang tersorot saat sorotannya pindah, dan menjaganya tetap terlihat saat
+    daftar memendek (panel Agents muncul). Selain itu tidak: pemilik bebas menggulir menjauh.
+  - Kaca pembesar di kiri `+` membuka kotak pencarian di bawah judul. Yang tersisa: grup yang namanya
+    cocok (utuh), dan dari grup lain serta `Other` hanya sesi yang nama atau host-nya cocok. Grup yang
+    dilipat tetap memperlihatkan hasilnya. `Esc` atau kaca pembesar menutupnya dan mengembalikan
+    keyboard ke terminal. *(Keputusan Claude.)* Kata `Other` sendiri tidak dicari, dan sesi tanpa grup
+    yang belum terbuka memang tidak ada di sidebar: pesan kosongnya menunjuk ke `Ctrl+Space`.
+  - `Ctrl+Space`, `+` di tab strip, dan `Ctrl+Shift+P` menampilkan nama grup di belakang host sesi,
+    dan mencarinya juga.
 
 ### 5.1 Grup terpilih dan tab strip
 

@@ -20,6 +20,7 @@ use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::theme::palette::AppPalette;
 use crate::widgets::menu::MenuItem;
+use crate::widgets::scroll_list::scroll_list;
 
 /// The part of the sidebar the panel may take before it scrolls.
 const MAX_SHARE: f32 = 0.45;
@@ -42,7 +43,7 @@ pub fn render_agents_panel(root: &Root, p: &AppPalette, cx: &mut Context<Root>) 
         by_state(&rows)
     };
     let header = heading(rows.len(), grouped, p, cx);
-    let mut list = div().id("agents-list").flex_shrink_1().min_h_0().overflow_y_scroll().pb(px(6.0));
+    let mut list = scroll_list("agents-list", &root.agents_scroll);
     for section in sections {
         let selector = format!("agents-section-{}", section.id);
         list = list.child(
@@ -56,6 +57,7 @@ pub fn render_agents_panel(root: &Root, p: &AppPalette, cx: &mut Context<Root>) 
             list = list.child(agent_row(row, step, p, cx));
         }
     }
+    let list = list.child(div().flex_none().h(px(6.0)));
     Some(
         div()
             .debug_selector(|| "agents-panel".to_string())

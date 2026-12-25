@@ -4,6 +4,7 @@
 pub mod model;
 pub mod picks;
 pub mod dialog;
+pub mod search;
 pub mod sidebar;
 
 use std::time::Duration;

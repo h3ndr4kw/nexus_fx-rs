@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
+    ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
 use crate::assets::IconName;
@@ -13,6 +13,7 @@ use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::root::{Page, Root};
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::{AppPalette, Rgba8};
+use crate::widgets::scroll_list::scroll_list;
 
 // `_MainScreenState` constants.
 pub const MIN_COMPACT_WIDTH: f32 = 50.0;
@@ -84,7 +85,8 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 /// `focused` is the keyboard-focused item while the sidebar has focus.
 /// `terminal_selected`: the Terminal page with every tab is shown, which the
 /// compact sidebar's item is lit for.
-/// `agents`: the Agents panel, at the bottom.
+/// `scroll` is how far the groups are scrolled; `agents`: the Agents panel,
+/// at the bottom.
 #[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
     width: f32,
@@ -93,13 +95,14 @@ pub fn render_sidebar(
     focus: &FocusHandle,
     p: &AppPalette,
     groups: Option<crate::groups::sidebar::GroupSection>,
+    scroll: &ScrollHandle,
     agents: Option<AnyElement>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
     let compact = is_compact(width);
-    let (add, groups) = match groups {
-        Some(g) => (g.add, Some(g.body)),
-        None => (None, None),
+    let (buttons, search, groups) = match groups {
+        Some(g) => (g.buttons, g.search, Some(g.body)),
+        None => (None, None, None),
     };
     div()
         .debug_selector(|| "sidebar".to_string())
@@ -122,21 +125,21 @@ pub fn render_sidebar(
         .child(if compact {
             compact_item(terminal_selected, focused == Some(0), p, cx).into_any_element()
         } else {
-            sessions_heading(add, p).into_any_element()
+            sessions_heading(buttons, p).into_any_element()
         })
         // The session groups under it (2026-12-21 session groups
         // design §5): they scroll inside the sidebar when long.
-        .when_some(groups, |d, groups| {
-            d.child(div().id("sidebar-groups").flex_shrink_1().min_h_0().overflow_y_scroll().child(groups))
-        })
+        .children(search)
+        .when_some(groups, |d, groups| d.child(scroll_list("sidebar-groups", scroll).child(groups)))
         .when_some(agents, |d, agents| d.child(div().flex_1()).child(agents))
         // The File Explorer is opened from the title bar; on its page there
         // is no sidebar (owner, 2026-12-21).
 }
 
 /// `Sessions` over the groups: a heading, not a button (owner, 2026-12-25).
-/// Its `+` (`add`) is one, and ends where the counts of the groups end.
-fn sessions_heading(add: Option<AnyElement>, p: &AppPalette) -> impl IntoElement + use<> {
+/// Its magnifier and `+` (`buttons`) are, and end where the counts of the
+/// groups end.
+fn sessions_heading(buttons: Option<AnyElement>, p: &AppPalette) -> impl IntoElement + use<> {
     div()
         .debug_selector(|| "sessions-heading".to_string())
         .h(px(36.0))
@@ -159,7 +162,7 @@ fn sessions_heading(add: Option<AnyElement>, p: &AppPalette) -> impl IntoElement
                 .text_color(heading_color(p).hsla())
                 .child(SESSIONS),
         )
-        .children(add)
+        .children(buttons)
 }
 
 /// The one item of the compact sidebar, which has no room for the groups:

@@ -8,4 +8,5 @@ pub mod key_focus;
 pub mod menu;
 pub mod fuzzy;
 pub mod fuzzy_dropdown;
+pub mod scroll_list;
 pub mod tab_strip;

@@ -865,9 +865,10 @@ impl NexusView {
     /// sessions open in this pane.
     fn new_session_palette(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let entries = {
-            let sessions = self.workspace.sessions();
+            let (groups, sessions) = (self.workspace.groups(), self.workspace.sessions());
+            let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
             let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-            palette_entries(&sessions, true)
+            palette_entries(&sessions, &groups.groups(), true)
         };
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {

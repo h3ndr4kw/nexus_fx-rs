@@ -16,6 +16,7 @@ use crate::assets::IconName;
 use crate::groups::dialog::{GroupDialog, GroupDialogMode};
 use crate::groups::model::{GroupRow, TabFilter, Membership, SidebarPick, TabRow, changes_blocked, members_to_open, membership, notice, sidebar_model, tab_sessions, toggle_ops, member_counts, member_names};
 use crate::groups::report;
+use crate::groups::search::{LitMark, search_button, search_field};
 use crate::sessions::dialog::open_many_prompt;
 use crate::nexus::tab_strip::status_dot_color;
 use crate::shell::root::Root;
@@ -31,10 +32,12 @@ pub const OTHERS_ID: &str = "__others";
 
 pub(crate) const OTHERS_LABEL: &str = "Other";
 
-/// What the sidebar shows of the groups: the `+` at the right end of the
-/// `Sessions` heading (none while groups are off) and the section under it.
+/// What the sidebar shows of the groups: the magnifier and the `+` at the
+/// right end of the `Sessions` heading (none while groups are off), the open
+/// search field and the section under it.
 pub struct GroupSection {
-    pub add: Option<AnyElement>,
+    pub buttons: Option<AnyElement>,
+    pub search: Option<AnyElement>,
     pub body: AnyElement,
 }
 
@@ -47,16 +50,37 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
     let nexus = root.nexus().read(cx);
     let strip = nexus.strip_tabs();
     let active = nexus.tabs().front_tab().map(|t| t.session);
-    let model = sidebar_model(&groups.groups(), &strip);
+    let mut model = sidebar_model(&groups.groups(), &strip);
+    let lit = root.group_list.lit_mark(nexus.sidebar_pick(), nexus.filter(), active);
+    let query = root.group_list.query(cx);
     // Per group: the members with no tab yet and `(open, total)`.
     let (line, off, blocked, members) = {
         let sessions = ws.sessions();
         let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let members: HashMap<String, Members> = groups
+        let mut members: HashMap<String, Members> = groups
             .groups()
             .into_iter()
             .map(|g| (g.id.clone(), (member_names(g, &sessions, &strip), member_counts(g, &sessions, &strip))))
             .collect();
+        // A search leaves the groups whose name matches, whole, and of the
+        // others the sessions whose name or host does.
+        if let Some(query) = &query {
+            let hit = |profile: &str, name: &str| {
+                query.matches(name) || sessions.session(profile).is_some_and(|s| query.matches(&s.host))
+            };
+            model.groups.retain_mut(|group| {
+                if query.matches(&group.name) {
+                    return true;
+                }
+                group.tabs.retain(|tab| hit(&tab.profile_id, &tab.title));
+                let closed = members.get_mut(&group.id).map_or(0, |(closed, _)| {
+                    closed.retain(|(profile, name)| hit(profile, name));
+                    closed.len()
+                });
+                closed + group.tabs.len() > 0
+            });
+            model.others.retain(|tab| hit(&tab.profile_id, &tab.title));
+        }
         (notice(&sessions, &groups), !groups.is_on(), changes_blocked(&sessions, &groups), members)
     };
     drop(groups);
@@ -74,16 +98,37 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
         );
     }
     if off {
-        return GroupSection { add: None, body: section.into_any_element() };
+        return GroupSection { buttons: None, search: None, body: section.into_any_element() };
+    }
+    let searching = query.is_some();
+    if searching && model.groups.is_empty() && model.others.is_empty() {
+        section = section.child(
+            div()
+                .debug_selector(|| "groups-nothing-found".into())
+                .mx(px(20.0))
+                .my(px(4.0))
+                .text_size(px(11.0))
+                .text_color(p.dim_text(0.6).hsla())
+                .child("Nothing found here.")
+                // The key stays in one piece in a narrow sidebar.
+                .child(div().whitespace_nowrap().child("Try Ctrl+Space")),
+        );
     }
     for group in &model.groups {
-        section = section.child(group_block(root, group, members.get(&group.id), active, blocked, p, cx));
+        section = section.child(group_block(root, group, members.get(&group.id), active, blocked, searching, &lit, p, cx));
     }
     if !model.others.is_empty() {
         let others = GroupRow { id: OTHERS_ID.into(), name: OTHERS_LABEL.into(), color: None, tabs: model.others.clone() };
-        section = section.child(group_block(root, &others, None, active, blocked, p, cx));
+        section = section.child(group_block(root, &others, None, active, blocked, searching, &lit, p, cx));
     }
-    GroupSection { add: Some(add_button(blocked, p, cx)), body: section.into_any_element() }
+    let buttons = div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .gap(px(2.0))
+        .child(search_button(root, p, cx))
+        .child(add_button(blocked, p, cx));
+    GroupSection { buttons: Some(buttons.into_any_element()), search: search_field(root, cx), body: section.into_any_element() }
 }
 
 /// The `+` in the `Sessions` heading, in the colour of its text: a click opens
@@ -138,10 +183,13 @@ fn group_block(
     members: Option<&Members>,
     active: Option<nexus_core::workspace::SessionId>,
     blocked: bool,
+    searching: bool,
+    lit: &LitMark,
     p: &AppPalette,
     cx: &mut Context<Root>,
 ) -> AnyElement {
-    let folded = root.group_collapsed(&group.id);
+    // What a search found is shown, folded or not.
+    let folded = !searching && root.group_collapsed(&group.id);
     let real = group.id != OTHERS_ID;
     let nexus = root.nexus().read(cx);
     let (filter, last_pick) = (nexus.filter().clone(), nexus.sidebar_pick().clone());
@@ -164,7 +212,7 @@ fn group_block(
     let mark_selector = format!("group-mark-{}", group.id);
     let mark = group.color.map_or(heading_color(p), |c| p.group_color(c));
     let header = row_base(selector.clone(), 14.0, picked, p)
-        .when(picked, |d| d.text_color(p.primary.hsla()))
+        .when(picked, |d| d.text_color(p.primary.hsla()).child(lit.element()))
         // herdr's coloured square in place of a chevron (owner, 2026-12-25).
         // It alone folds and unfolds.
         .child(
@@ -182,7 +230,9 @@ fn group_block(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.toggle_group(&fold_id, cx);
+                        if !searching {
+                            this.toggle_group(&fold_id, cx);
+                        }
                     }),
                 )
                 .tooltip(dart_tooltip(if folded { "Expand" } else { "Collapse" }))
@@ -227,11 +277,13 @@ fn group_block(
         for tab in &group.tabs {
             let remove = real.then(|| group.id.clone());
             let dot = status_dot_color(root.workspace().status(tab.session).as_ref(), p);
-            block = block.child(tab_row(&group.id, tab, dot, tab_lit(tab), remove, blocked, p, cx));
+            let row = tab_row(&group.id, tab, dot, tab_lit(tab), remove, blocked, p, cx);
+            block = block.child(row.when(tab_lit(tab), |d| d.child(lit.element())));
         }
         for (profile, name) in members.map(|m| m.0.as_slice()).unwrap_or_default() {
             let selected = matches!(&last_pick, SidebarPick::Member { group: g, profile: s } if *g == group.id && s == profile);
-            block = block.child(member_row(&group.id, profile, name, selected, p, cx));
+            let row = member_row(&group.id, profile, name, selected, p, cx);
+            block = block.child(row.when(selected, |d| d.child(lit.element())));
         }
     }
     block.into_any_element()
@@ -240,7 +292,14 @@ fn group_block(
 /// A member with no tab yet, dimmed. One click selects it; a double-click
 /// (or `Connect` on the right button) picks the group and opens it (owner,
 /// 2026-12-22).
-fn member_row(group: &str, profile: &str, name: &str, selected: bool, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
+fn member_row(
+    group: &str,
+    profile: &str,
+    name: &str,
+    selected: bool,
+    p: &AppPalette,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
     let (owner, profile_id) = (group.to_string(), profile.to_string());
     let (menu_owner, menu_profile) = (owner.clone(), profile_id.clone());
     let selector = format!("group-member-{group}-{profile}");
@@ -304,7 +363,7 @@ fn tab_row(
     blocked: bool,
     p: &AppPalette,
     cx: &mut Context<Root>,
-) -> impl IntoElement + use<> {
+) -> gpui::Stateful<gpui::Div> {
     let session = tab.session;
     let profile = tab.profile_id.clone();
     let owner = group.to_string();
@@ -1422,5 +1481,171 @@ mod tests {
         assert!(!ws.sessions().lock().unwrap().uses_folder());
         assert!(shown("groups-notice".into(), cx));
         assert!(!shown("group-new".into(), cx));
+    }
+
+    /// 60 groups: more than the sidebar has room for.
+    fn many_groups(ws: &Workspace) -> Vec<String> {
+        let create = |i| GroupOp::Create { name: format!("m{i:02}"), sessions: Vec::new() };
+        ws.apply_group_ops(&(0..60).map(create).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn bounds(selector: &str, cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
+        assert!(shown(selector.to_string(), cx), "{selector} is drawn");
+        cx.debug_bounds(Box::leak(selector.to_string().into_boxed_str())).unwrap()
+    }
+
+    /// Whether the row is inside the part of the list on screen.
+    fn in_view(selector: &str, cx: &mut VisualTestContext) -> bool {
+        let (row, list) = (bounds(selector, cx), bounds("sidebar-groups", cx));
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    }
+
+    fn wheel(by: f32, cx: &mut VisualTestContext) {
+        let position = bounds("sidebar-groups", cx).center();
+        let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by)));
+        cx.simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_long_list_has_a_bar_that_can_be_dragged(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        let ids = many_groups(&ws);
+        let (first, last) = (format!("group-row-{}", ids[0]), format!("group-row-{}", ids[59]));
+        assert!(in_view(&first, cx) && !in_view(&last, cx));
+        let list = bounds("sidebar-groups", cx);
+        // The thumb is at the top of the strip at the right edge.
+        let thumb = gpui::point(list.right() - px(5.0), list.top() + px(12.0));
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_move(thumb, None, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_down(thumb, MouseButton::Left, none);
+        cx.simulate_mouse_move(gpui::point(thumb.x, list.bottom()), MouseButton::Left, none);
+        cx.simulate_mouse_up(gpui::point(thumb.x, list.bottom()), MouseButton::Left, none);
+        assert!(in_view(&last, cx) && !in_view(&first, cx));
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn the_list_follows_the_tab_in_front_and_nothing_else(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        many_groups(&ws);
+        let (s1, s2) = (session(&ws, "a1"), session(&ws, "z1"));
+        let (top, end) = (group(&ws, "aa", &[&s1]), group(&ws, "zz", &[&s2]));
+        let t1 = open(&view, &s1, cx);
+        let first = format!("group-tab-{top}-{}", t1.0);
+        assert!(in_view(&first, cx));
+        // A tab opened under the last group, far below.
+        let t2 = open(&view, &s2, cx);
+        let last = format!("group-tab-{end}-{}", t2.0);
+        assert!(in_view(&last, cx) && !in_view(&first, cx));
+        // The other tab picked in the strip.
+        cx.update(|window, cx| view.update(cx, |v, cx| v.activate(t1, window, cx)));
+        assert!(in_view(&first, cx) && !in_view(&last, cx));
+        // The person scrolls away: the list stays there.
+        wheel(-5000.0, cx);
+        assert!(!in_view(&first, cx));
+        cx.refresh().unwrap();
+        assert!(!in_view(&first, cx), "no pulling back");
+        done(&view, cx);
+    }
+
+    // The Agents panel comes a moment after the tab it is for.
+    #[gpui::test]
+    fn a_list_that_gets_shorter_keeps_the_lit_row_in_view(cx: &mut TestAppContext) {
+        let (_root, ws, view, cx) = setup(cx);
+        many_groups(&ws);
+        let s = session(&ws, "z1");
+        let id = group(&ws, "zz", &[&s]);
+        let t = open(&view, &s, cx);
+        let row = format!("group-tab-{id}-{}", t.0);
+        assert!(in_view(&row, cx));
+        let size = cx.update(|window, _| window.viewport_size());
+        cx.simulate_resize(gpui::size(size.width, size.height - px(150.0)));
+        assert!(in_view(&row, cx));
+        // Not when the person has scrolled away from it.
+        wheel(5000.0, cx);
+        assert!(!in_view(&row, cx));
+        cx.simulate_resize(gpui::size(size.width, size.height - px(200.0)));
+        assert!(!in_view(&row, cx));
+        done(&view, cx);
+    }
+
+    /// Opens the search with the magnifier and types `text`.
+    fn search(text: &str, cx: &mut VisualTestContext) {
+        assert!(shown("group-search".into(), cx));
+        click("group-search".into(), cx);
+        assert!(shown("group-search-field".into(), cx));
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_search_leaves_what_matches_by_group_session_or_host(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let (web1, web2, db, lone) = (session(&ws, "web1"), session(&ws, "web2"), session(&ws, "db"), session(&ws, "lone"));
+        {
+            let sessions = ws.sessions();
+            let mut m = sessions.lock().unwrap();
+            let mut p = m.session(&db).unwrap().clone();
+            p.host = "10.9.8.7".into();
+            m.update_session(p).unwrap();
+        }
+        let (front, back) = (group(&ws, "front", &[&web1, &db]), group(&ws, "back", &[&web2]));
+        let t = open(&view, &web1, cx);
+        let l = open(&view, &lone, cx);
+        root.update(cx, |r, cx| r.toggle_group(&front, cx));
+        let rows = [
+            format!("group-row-{front}"),
+            format!("group-tab-{front}-{}", t.0),
+            format!("group-member-{front}-{db}"),
+            format!("group-row-{back}"),
+            format!("group-member-{back}-{web2}"),
+            format!("group-tab-{OTHERS_ID}-{}", l.0),
+            "groups-nothing-found".to_string(),
+        ];
+        let now = |cx: &mut VisualTestContext| rows.clone().map(|r| shown(r, cx));
+        assert_eq!(now(cx), [true, false, false, true, true, true, false], "front is folded");
+        // By session name, open or not; the folded group shows what was found.
+        search("WEB", cx);
+        assert_eq!(now(cx), [true, true, false, true, true, false, false]);
+        click("group-search".into(), cx);
+        assert!(!shown("group-search-field".into(), cx));
+        assert_eq!(now(cx), [true, false, false, true, true, true, false], "all again, folded as it was");
+        // By host.
+        search("10.9", cx);
+        assert_eq!(now(cx), [true, false, true, false, false, false, false]);
+        click("group-search".into(), cx);
+        // By the name of the group: all of it.
+        search("fron", cx);
+        assert_eq!(now(cx), [true, true, true, false, false, false, false]);
+        click("group-search".into(), cx);
+        search("lon", cx);
+        assert_eq!(now(cx), [false, false, false, false, false, true, false]);
+        click("group-search".into(), cx);
+        search("nowhere", cx);
+        assert_eq!(now(cx), [false, false, false, false, false, false, true]);
+        done(&view, cx);
+    }
+
+    #[gpui::test]
+    fn escape_ends_the_search_and_gives_the_terminal_the_keyboard(cx: &mut TestAppContext) {
+        let (root, ws, view, cx) = setup(cx);
+        let s1 = session(&ws, "a1");
+        open(&view, &s1, cx);
+        let typing = |cx: &mut VisualTestContext| cx.update(|window, cx| root.read(cx).group_list.holds_focus(window, cx));
+        search("a", cx);
+        assert!(typing(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!shown("group-search-field".into(), cx) && !typing(cx));
+        let terminal = view.read_with(cx, |v, cx| v.active_terminal().unwrap().read(cx).focus_handle().clone());
+        assert!(cx.update(|window, _| terminal.is_focused(window)));
+        // A sidebar that is not drawn does not keep the keyboard.
+        search("a", cx);
+        assert!(typing(cx));
+        root.update(cx, |r, cx| r.toggle_sidebar(cx));
+        cx.run_until_parked();
+        assert!(!typing(cx));
+        done(&view, cx);
     }
 }

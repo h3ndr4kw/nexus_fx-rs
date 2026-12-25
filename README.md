@@ -154,6 +154,10 @@ Not there yet, though the Dart app's screen has them:
   can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu
   of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
   still in the old `sessions.json`.
+- **Long lists (the owner's, not Dart's):** the magnifier beside that `+` opens a field that leaves the groups whose name
+  matches, and of the others the sessions whose name or host does, folded groups included; `Esc` or the magnifier ends
+  it. The list scrolls to the row that is lit when another one is. The sidebar's groups, the `Agents` panel and the
+  command palette show a thin scroll bar while the pointer is over them and when they move.
 - **Agents (the owner's, not Dart's):** a tab in which Claude Code, OpenCode or Antigravity (`agy`) runs shows the
   agent's icon and what Claude or OpenCode says it works on, else the agent's name. Before the close button a ring turns
   while the agent works, and a dot is there while it waits for an answer. A line above the terminal has the agent's
@@ -240,6 +244,7 @@ without losing the picks, `Ctrl+Space` picks or drops the session under the
 cursor, `Enter` opens the picks and `Ctrl+Enter` every session found. More
 than ten ask first. Quick connect (`Ctrl+Space`) and the `+` of a pane take
 the same keys, and `Ctrl+click` picks a row there; typing drops the picks.
+They show the groups a session is in after its host, and find it by their names.
 Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 
 | What | How |

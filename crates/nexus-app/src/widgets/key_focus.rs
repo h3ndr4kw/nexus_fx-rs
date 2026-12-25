@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+use crate::widgets::scroll_list::scroll_into_view;
 
 /// Space kept between a control scrolled into view and the edge.
 const REVEAL_MARGIN: f32 = 8.0;
@@ -75,20 +76,7 @@ pub fn reveal_in(region: &FocusHandle, scroll: &ScrollHandle) -> impl IntoElemen
     canvas(
         move |_, window, cx| {
             let Some((_, at)) = cx.default_global::<Reveal>().at.take_if(|(focus, _)| region.contains(focus, window)) else { return };
-            let (view, margin) = (scroll.bounds(), px(REVEAL_MARGIN));
-            let mut offset = scroll.offset();
-            if at.top() < view.top() + margin {
-                offset.y += view.top() + margin - at.top();
-            } else if at.bottom() > view.bottom() - margin {
-                offset.y -= at.bottom() - (view.bottom() - margin);
-            } else {
-                return;
-            }
-            offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.0));
-            if offset != scroll.offset() {
-                scroll.set_offset(offset);
-                window.defer(cx, |window, _| window.refresh());
-            }
+            scroll_into_view(&scroll, at, REVEAL_MARGIN, window, cx);
         },
         |_, _, _, _| {},
     )

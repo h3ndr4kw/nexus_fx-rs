@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyView, AppContext, FocusHandle, Focusable, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{IndentInline, OutdentInline};
@@ -18,6 +18,7 @@ use nexus_core::settings::{AppTheme, SettingsStore};
 use nexus_core::terminal::input::Mods;
 use nexus_core::workspace::{SessionId, Workspace};
 
+use crate::groups::search::GroupList;
 use crate::nexus::view::{NexusEvent, NexusView};
 use crate::host_key::{self, HostKeyQueue, PromptEvent, PromptReceiver, QueueStep};
 use crate::palette::items::{PaletteEntry, palette_entries};
@@ -182,6 +183,10 @@ pub struct Root {
     /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Other`);
     /// kept while the app runs, never saved.
     group_collapsed: HashSet<String>,
+    /// The list of groups: its scrolling and the search over it.
+    pub(crate) group_list: GroupList,
+    /// How far the Agents panel is scrolled.
+    pub(crate) agents_scroll: ScrollHandle,
 }
 
 impl Root {
@@ -240,6 +245,8 @@ impl Root {
             sidebar_visible: false,
             sidebar_width: sidebar::initial_width(saved_width),
             group_collapsed: HashSet::new(),
+            group_list: GroupList::default(),
+            agents_scroll: ScrollHandle::new(),
             focus,
             sidebar_focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
@@ -725,9 +732,10 @@ impl Root {
     /// quick connect.
     fn open_command_palette(&mut self, sessions_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let entries = {
-            let sessions = self.workspace.sessions();
+            let (groups, sessions) = (self.workspace.groups(), self.workspace.sessions());
+            let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
             let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
-            palette_entries(&sessions, sessions_only)
+            palette_entries(&sessions, &groups.groups(), sessions_only)
         };
         window.defer(cx, move |window, cx| {
             // Several picked sessions open one after the other, in list order.
@@ -1139,6 +1147,12 @@ impl Render for Root {
             self.nexus_page.update(cx, |n, cx| n.exit_fullscreen(window, cx));
         }
         let full = self.nexus_page.read(cx).is_session_fullscreen();
+        // Room for the groups; the search over them is not left with the
+        // keyboard when they are not drawn.
+        let wide = self.nav.page == Page::Nexus && !sidebar::is_compact(self.sidebar_width);
+        if !(wide && self.sidebar_drawn() && !full) && self.group_list.holds_focus(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let title_bar = render_title_bar(
             TitleBarState {
                 title: self.title.clone(),
@@ -1184,7 +1198,6 @@ impl Render for Root {
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
         if self.sidebar_drawn() && !full {
-            let wide = page == Page::Nexus && !sidebar::is_compact(self.sidebar_width);
             let groups = wide.then(|| crate::groups::sidebar::render_group_section(self, p, cx));
             let agents = if wide { crate::agents::panel::render_agents_panel(self, p, cx) } else { None };
             row = row
@@ -1198,6 +1211,7 @@ impl Render for Root {
                     &self.sidebar_focus,
                     p,
                     groups,
+                    &self.group_list.scroll.clone(),
                     agents,
                     cx,
                 ))

@@ -17,6 +17,7 @@ use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::dialog::{Backdrop, ModalOptions, close_modal, open_modal_with, swallow_mouse_down};
+use crate::widgets::scroll_list::scroll_list;
 
 /// `PaletteFrame` defaults.
 const WIDTH: f32 = 620.0;
@@ -310,13 +311,8 @@ impl Render for CommandPalette {
                 .child("No matching commands or sessions")
                 .into_any_element()
         } else {
-            div()
-                .id("palette-rows")
-                .max_h(px(MAX_BODY_HEIGHT))
-                .flex()
-                .flex_col()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+            scroll_list("palette-rows", &self.scroll)
+                .max_height(MAX_BODY_HEIGHT)
                 .children(self.shown.iter().enumerate().map(|(row, &i)| self.render_row(row, &self.entries[i], p, cx)))
                 .into_any_element()
         };

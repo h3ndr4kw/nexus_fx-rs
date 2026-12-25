@@ -1,6 +1,7 @@
 //! What the palette lists and how a query filters it
 //! (`command_palette.dart` `_buildAllCommands`, `_updateFilteredItems`).
 
+use nexus_core::groups::Group;
 use nexus_core::sessions::manager::SessionManager;
 use nexus_core::sessions::model::{SessionProfile, SessionProtocol};
 use nexus_core::settings::AppTheme;
@@ -123,9 +124,20 @@ fn all_entries(sessions: &[SessionProfile], sessions_only: bool) -> Vec<PaletteE
     list
 }
 
-/// The entries the palette shows (`sessions_only` is quick connect).
-pub fn palette_entries(sessions: &SessionManager, sessions_only: bool) -> Vec<PaletteEntry> {
-    all_entries(sessions.sessions(), sessions_only)
+/// The entries the palette shows (`sessions_only` is quick connect). The
+/// subtitle of a session ends with the groups it is in, so their names find
+/// it too (owner, 2026-12-25).
+pub fn palette_entries(sessions: &SessionManager, groups: &[&Group], sessions_only: bool) -> Vec<PaletteEntry> {
+    let mut entries = all_entries(sessions.sessions(), sessions_only);
+    for entry in &mut entries {
+        if let PaletteEntry::Session { id, subtitle, .. } = entry {
+            let names: Vec<&str> = groups.iter().filter(|g| g.sessions.contains(id)).map(|g| g.name.as_str()).collect();
+            if !names.is_empty() {
+                subtitle.push_str(&format!("  ·  {}", names.join(", ")));
+            }
+        }
+    }
+    entries
 }
 
 /// Indexes into `entries` of those matching `query`: a blank query matches
@@ -229,6 +241,23 @@ mod tests {
         assert_eq!(labels(&entries, &filter(&entries, "ssh to 10.0.0.")), ["BehindJump", "WebOff"]);
         assert_eq!(labels(&entries, &filter(&entries, "split")), ["Toggle Split View"]);
         assert!(filter(&entries, "no such command").is_empty());
+    }
+
+    #[test]
+    fn a_session_is_found_by_the_groups_it_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let mut manager = SessionManager::open_storage(d.path().join("Sessions"), d.path().join("sessions.json"));
+        for s in sessions().into_iter().skip(1) {
+            manager.create_session(s).unwrap();
+        }
+        let group = |name: &str, ids: &[&str]| Group::new(name.into(), name.into(), ids.iter().map(|s| s.to_string()).collect());
+        let (work, lab) = (group("kerja", &["debian"]), group("lab", &["debian", "web-off"]));
+        let entries = palette_entries(&manager, &[&work, &lab], true);
+        assert_eq!(labels(&entries, &filter(&entries, "KERJA")), ["Debian"]);
+        assert_eq!(labels(&entries, &filter(&entries, "lab")), ["Debian", "WebOff"]);
+        let subtitle = |name: &str| entries.iter().find(|e| e.label() == name).unwrap().subtitle();
+        assert_eq!(subtitle("Debian"), "Connect SSH to 192.168.100.130:22  ·  kerja, lab");
+        assert_eq!(subtitle("BehindJump"), "Connect SSH to 10.0.0.9:22", "in no group");
     }
 
     #[test]
