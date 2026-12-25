@@ -70,7 +70,7 @@
 
 **Files:** Modify `explorer/view.rs`, `explorer/tests.rs`.
 
-**Interfaces:** Consumes Task 1. Produces the debug selector `fe-active-edge-{side}`, on the sheet that has the accent edge.
+**Interfaces:** Consumes Task 1. Produces `ExplorerPage::lit_side() -> Option<Side>`, the pane whose sheet has the accent edge.
 
 - [ ] **Step 1: Tests:**
   - `the_panes_are_sheets_with_the_same_gap_around_them`: `fe-pane-left` begins `PANEL_GAP` right of `explorer-page`'s left edge, `fe-pane-right` ends `PANEL_GAP` before its right edge, and they are 5 px apart.

@@ -235,6 +235,13 @@ SSH node: a saved SSH session or a host typed in the node picker. It browses,
 it deletes, renames and makes files and folders, and it copies and moves them
 between panes, this computer and nodes.
 
+It does not look like Dart's. The panes are two round sheets, a little lighter
+than what is behind them, in the colours of the chosen theme. Of two panes, the
+one with the keyboard has an accent edge. The row of the cursor has an accent
+outline, a marked row an accent fill and a tick, and one row can have both.
+Icons keep their colours, and green in a pane's header means that its files are
+on a server.
+
 `Open in File Explorer` in the menu of an SSH session in the Sessions dialog
 opens a tab on that node and closes the dialog (Dart leaves it open).
 
@@ -256,7 +263,7 @@ Dart's `Ctrl+Enter` in quick connect opens a web UI, which is not ported.
 | Marking | `Space`, `Shift` with the moving keys, `Ctrl+A`, `Ctrl+click`, `Shift+click`, the cell at the left of a row. `Esc` lets go. |
 | Filter | `/` filters the list as it is typed; `Esc` closes it. |
 | Order | A click on Name, Size or Modified; a second click turns it round. Kept in `settings.yaml`, for every pane. |
-| Look | `Ctrl+Shift+S` (or the button in the status bar): density, font, icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
+| Look | `Ctrl+Shift+S` (or the button in the status bar): density, font (of the whole page, sizes and dates too; in Dart only of names and paths), icons, status bar. `Ctrl +` / `Ctrl -` steps the density. |
 | Delete | `d` or `Delete`: the marked rows, or the row of the cursor. It asks first (`Cancel` has the focus; `y` / `n`) and cannot be undone: nothing goes to the Recycle Bin. |
 | Rename, new | `r` renames one item; `n` makes a file, `Shift+N` a folder. A name that is taken is refused. |
 | Copy, move | `c` / `m`: the marked rows, or the row of the cursor, to the folder of the other pane (with one pane, the one that is hidden). It asks first (`y` / `n`). The job goes on in the background. |
