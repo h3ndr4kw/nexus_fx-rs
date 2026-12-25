@@ -189,18 +189,22 @@ pub fn local_drives() -> Vec<LocalDrive> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLogicalDrives() -> u32;
-        fn GetDriveTypeW(root: *const u16) -> u32;
     }
     // SAFETY: no arguments; it only returns a mask.
     let mask = unsafe { GetLogicalDrives() };
-    drive_letters(mask)
-        .into_iter()
-        .map(|letter| {
-            let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
-            // SAFETY: `root` ends in a zero and outlives the call.
-            LocalDrive { letter, kind: DriveKind::of(unsafe { GetDriveTypeW(root.as_ptr()) }) }
-        })
-        .collect()
+    drive_letters(mask).into_iter().map(|letter| LocalDrive { letter, kind: drive_kind(letter) }).collect()
+}
+
+/// What the drive `letter` is.
+#[cfg(windows)]
+pub(crate) fn drive_kind(letter: char) -> DriveKind {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root: Vec<u16> = format!("{letter}:\\\0").encode_utf16().collect();
+    // SAFETY: the text ends in a zero and lives through the call.
+    DriveKind::of(unsafe { GetDriveTypeW(root.as_ptr()) })
 }
 
 /// Other systems have one tree and no drive letters.

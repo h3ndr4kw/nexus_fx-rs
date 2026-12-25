@@ -91,6 +91,8 @@ pub struct ExplorerPage {
     /// The compress or extract that is running; only one runs at a time.
     pub(super) archive: Option<crate::explorer::archive::ArchiveRun>,
     pub(super) archive_seq: u64,
+    /// What the folders hold, for the Size column.
+    pub(super) sizes: crate::explorer::sizes::FolderSizes,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -155,6 +157,7 @@ impl ExplorerPage {
             compare_mark: None,
             archive: None,
             archive_seq: 0,
+            sizes: Default::default(),
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -192,6 +195,7 @@ impl ExplorerPage {
             path,
             state: PaneState::new(),
             loading: false,
+            sized: false,
             error: None,
             seq: 0,
             load: None,
@@ -363,6 +367,9 @@ impl ExplorerPage {
                 pane.state.resort(key, descending);
             }
         }
+        if key == SortKey::Size {
+            self.order_folders();
+        }
     }
 
     /// Shows `prefs` at once and writes them, one write after another.
@@ -445,7 +452,16 @@ impl ExplorerPage {
         let announce = pane.announce.then(|| format!("Connecting to {}...", target.label()));
         pane.load = Some(cx.spawn(async move |this, cx| {
             let result = workspace.list_dir(&target, &path).await;
-            let _ = this.update(cx, |this, cx| this.loaded(tab, side, seq, result, cx));
+            let (result, sized) = cx
+                .background_spawn(async move {
+                    if let Ok(entries) = &result {
+                        nexus_core::files::file_type::warm(entries);
+                    }
+                    let sized = result.is_ok() && target.is_local() && !nexus_core::files::folder_size::on_network(&path);
+                    (result, sized)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.loaded(tab, side, seq, result, sized, cx));
         }));
         if let Some(text) = announce {
             self.set_status(text, Tone::Info, cx);
@@ -453,15 +469,24 @@ impl ExplorerPage {
         cx.notify();
     }
 
-    fn loaded(&mut self, tab: u64, side: Side, seq: u64, result: Result<Vec<FileEntry>, FilesError>, cx: &mut Context<Self>) {
+    /// `sized`: its folders can be counted for the Size column.
+    fn loaded(&mut self, tab: u64, side: Side, seq: u64, mut result: Result<Vec<FileEntry>, FilesError>, sized: bool, cx: &mut Context<Self>) {
         let (key, descending) = self.prefs.sort;
         let row = self.prefs.density.row_height();
-        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
-        if pane.seq != seq {
-            return;
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane(side)).filter(|pane| pane.seq == seq) else { return };
+        if sized {
+            let dir = pane.path.clone();
+            self.sizes.listed(&dir, Instant::now());
+            if key == SortKey::Size
+                && let Ok(entries) = &mut result
+            {
+                self.sizes.fill(entries);
+            }
         }
+        let Some(pane) = self.tab_by_id(tab).map(|t| t.pane_mut(side)) else { return };
         pane.loading = false;
         pane.load = None;
+        pane.sized = sized;
         match result {
             Ok(entries) => {
                 pane.state.set_entries(entries, key, descending);
@@ -490,8 +515,14 @@ impl ExplorerPage {
         cx.notify();
     }
 
+    /// Lists the folder again, and counts what its folders hold again.
     pub(super) fn refresh(&mut self, side: Side, cx: &mut Context<Self>) {
-        let tab = self.tab().id;
+        let tab = self.tab();
+        let (tab, pane) = (tab.id, tab.pane(side));
+        if pane.target.is_local() {
+            let dir = pane.path.clone();
+            self.sizes.touched(&dir);
+        }
         self.load(tab, side, cx);
     }
 
@@ -540,7 +571,8 @@ impl ExplorerPage {
         pane.path = path;
         pane.state.reset_for_folder();
         pane.top = 0;
-        self.refresh(side, cx);
+        let tab = self.tab().id;
+        self.load(tab, side, cx);
     }
 
     /// The parent folder. The filter's text stays.

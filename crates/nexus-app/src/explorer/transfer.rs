@@ -95,6 +95,11 @@ impl ExplorerPage {
             self.set_status(job.result_summary(), tone, cx);
         }
         let request = &job.request;
+        for (target, dir) in [(&request.src, &request.src_dir), (&request.dst, &request.dst_dir)] {
+            if target.is_local() {
+                self.sizes.touched(dir);
+            }
+        }
         let shows: Vec<(u64, Side)> = self
             .tabs
             .iter()

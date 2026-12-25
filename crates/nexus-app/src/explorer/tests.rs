@@ -498,6 +498,8 @@ fn system_drive_row() -> (&'static str, String) {
 #[gpui::test]
 fn a_drive_is_picked_for_a_pane_and_for_a_new_tab(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);
+    // The whole disk of this computer is not for a test to count.
+    page.update(cx, |p, _| p.sizes.at_once = 0);
     let (row, drive) = system_drive_row();
     click(cx, "fe-source-left");
     click(cx, row);
@@ -2329,4 +2331,161 @@ fn space_that_cannot_be_freed_is_told(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-down");
     page.update(cx, |p, cx| p.free_up_space(Side::Left, cx));
     wait(cx, &page, "the word", said("Could not free up the space of 1 of 2 items."));
+}
+
+// ---- the Type and Size columns ----
+
+/// `work` with something in its folder: `alpha` holds 5000 bytes, a level
+/// down, and `zeta` more than that.
+fn work_with_sizes(home: &Path) {
+    work(home);
+    let work = home.join("work");
+    std::fs::create_dir_all(work.join("alpha").join("deep")).unwrap();
+    std::fs::write(work.join("alpha").join("deep").join("data"), vec![0u8; 5000]).unwrap();
+    std::fs::create_dir_all(work.join("mid")).unwrap();
+    std::fs::create_dir_all(work.join("zeta")).unwrap();
+    std::fs::write(work.join("zeta").join("data"), vec![0u8; 40_000]).unwrap();
+}
+
+/// The Type and the Size of the row `name` of the left pane.
+fn type_and_size(page: &ExplorerPage, name: &str) -> (String, String) {
+    let pane = page.tab().pane(Side::Left);
+    let entry = pane.state.shown().iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}"));
+    (nexus_core::files::file_type::type_name(entry).to_string(), page.size_text(pane, entry))
+}
+
+fn sized(name: &'static str, size: &'static str) -> impl Fn(&ExplorerPage) -> bool {
+    move |page| loaded(page) && type_and_size(page, name).1 == size
+}
+
+#[gpui::test]
+fn the_columns_are_name_modified_type_and_size(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    // One pane, wide enough for all of them.
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    let bounds = |cx: &mut VisualTestContext, name: String| {
+        let selector: &'static str = Box::leak(name.into_boxed_str());
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"))
+    };
+    let heads = ["name", "modified", "type", "size"].map(|key| bounds(cx, format!("fe-sort-left-{key}")));
+    assert!(heads.windows(2).all(|two| two[0].right() <= two[1].left()), "{heads:?}");
+    // Every column stands under its head: the texts from the left, the sizes to the right edge.
+    let cells = ["modified", "type", "size"].map(|key| bounds(cx, format!("fe-{key}-left-1")));
+    assert_eq!(cells[0].left(), heads[1].left());
+    assert_eq!(cells[1].left(), heads[2].left());
+    assert_eq!(cells[2].right(), heads[3].right());
+    let row = bounds(cx, "fe-row-left-1".to_string());
+    assert!(row.right() - cells[2].right() <= px(8.0), "the size ends the row");
+}
+
+#[gpui::test]
+fn a_folder_shows_what_it_holds(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    wait(cx, &page, "the size of alpha", sized("alpha", "4.9 KB"));
+    wait(cx, &page, "the size of mid", sized("mid", "0 B"));
+    wait(cx, &page, "the size of zeta", sized("zeta", "39 KB"));
+    page.read_with(cx, |p, _| {
+        assert_eq!(type_and_size(p, "alpha").0, "Folder");
+        assert_eq!(type_and_size(p, "gamma.log").1, "2.9 KB");
+        assert_eq!(type_and_size(p, "beta.txt").1, "5 B");
+        assert_eq!(type_and_size(p, ".."), (String::new(), String::new()));
+    });
+}
+
+#[gpui::test]
+fn a_folder_is_counted_again_when_something_changed_in_it(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    wait(cx, &page, "the size of alpha", sized("alpha", "4.9 KB"));
+    // Behind the page's back: seen with Refresh.
+    std::fs::write(home.join("work").join("alpha").join("more"), vec![0u8; 5240]).unwrap();
+    page.update(cx, |p, cx| p.refresh(Side::Left, cx));
+    wait(cx, &page, "the size after Refresh", sized("alpha", "10 KB"));
+    // By the page itself, inside of the folder: seen on the way up.
+    let index = names(&page, cx).iter().position(|n| n == "gamma.log").unwrap();
+    page.update(cx, |p, _| p.tab_mut().pane_mut(Side::Left).state.focus_index(index));
+    cx.simulate_keystrokes("ctrl-c");
+    let alpha = home.join("work").join("alpha").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, alpha, cx));
+    wait(cx, &page, "alpha", loaded);
+    cx.simulate_keystrokes("ctrl-v");
+    wait(cx, &page, "the copy", |p| loaded(p) && p.names(Side::Left).iter().any(|n| n == "gamma.log"));
+    in_work(&page, &home, cx);
+    wait(cx, &page, "the size after the copy", sized("alpha", "13 KB"));
+}
+
+#[gpui::test]
+fn sorted_by_size_the_folders_go_by_what_they_hold(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    // On "mid".
+    cx.simulate_keystrokes("home j j");
+    let on = |page: &Entity<ExplorerPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.tab().pane(Side::Left).state.cursor_entry().map(|e| e.name.clone()))
+    };
+    assert_eq!(on(&page, cx).as_deref(), Some("mid"));
+    click(cx, "fe-sort-left-size");
+    wait(cx, &page, "the order", |p| p.names(Side::Left) == ["..", "mid", "alpha", "zeta", "beta.txt", "gamma.log"]);
+    click(cx, "fe-sort-left-size");
+    wait(cx, &page, "the other order", |p| p.names(Side::Left) == ["..", "zeta", "alpha", "mid", "gamma.log", "beta.txt"]);
+    assert_eq!(on(&page, cx).as_deref(), Some("mid"));
+    // A list that comes later is in that order too.
+    page.update(cx, |p, cx| p.refresh(Side::Left, cx));
+    wait(cx, &page, "the list", loaded);
+    assert_eq!(names(&page, cx), ["..", "zeta", "alpha", "mid", "gamma.log", "beta.txt"]);
+}
+
+#[gpui::test]
+fn sorted_by_type_from_its_head(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, |home| {
+        let work = home.join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        for name in ["a.zzqq2", "b.zzqq1", "c.zzqq2"] {
+            std::fs::write(work.join(name), b"x").unwrap();
+        }
+    });
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    click(cx, "fe-sort-left-type");
+    assert_eq!(page.read_with(cx, |p, _| p.status_text()), Some("Sorted by type, ascending.".to_string()));
+    assert_eq!(names(&page, cx), ["..", "sub", "b.zzqq1", "a.zzqq2", "c.zzqq2"]);
+}
+
+#[gpui::test]
+fn folders_on_a_node_are_not_counted(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    wait(cx, &page, "the size of alpha", sized("alpha", "4.9 KB"));
+    on_a_node(&root, &page, cx);
+    page.update(cx, |p, cx| {
+        let pane = p.tab_mut().pane_mut(Side::Left);
+        let dir = nexus_core::files::FileEntry { name: "lib".into(), path: "/srv/lib".into(), ..nexus_core::files::FileEntry::parent("/") };
+        pane.state.set_entries(vec![dir], SortKey::Name, false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(type_and_size(p, "lib"), ("Folder".to_string(), "\u{2013}".to_string())));
+}
+
+#[gpui::test]
+fn a_count_stops_when_its_folder_is_left(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work_with_sizes);
+    in_work(&page, &home, cx);
+    wait(cx, &page, "the size of zeta", sized("zeta", "39 KB"));
+    let work = home.join("work").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| {
+        p.sizes.touched(&work);
+        p.want_sizes(cx);
+        let walking = p.sizes.walking();
+        assert_eq!(walking.len(), 3, "{walking:?}");
+        assert!(walking.iter().any(|path| path.ends_with("alpha")), "{walking:?}");
+        p.go_to(Side::Left, home.join("work").join("mid").to_string_lossy().into_owned(), cx);
+        p.want_sizes(cx);
+        let walking = p.sizes.walking();
+        assert!(!walking.iter().any(|path| path.ends_with("alpha")), "{walking:?}");
+    });
 }

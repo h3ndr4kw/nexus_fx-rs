@@ -17,6 +17,7 @@ pub mod ops;
 pub mod page;
 pub mod picker;
 pub mod reveal;
+mod sizes;
 pub mod transfer;
 pub mod view;
 

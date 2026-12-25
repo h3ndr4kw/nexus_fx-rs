@@ -554,8 +554,8 @@ impl AppearanceDialog {
                 }))
                 .child(svg().path(glyph.path()).size(px(density.icon_size())).flex_shrink_0().mr(px(6.0)).text_color(tint.hsla()))
                 .child(text_in(prefs.font, density.font_size()).flex_1().min_w_0().truncate().text_color(paint.name.hsla()).child(name))
-                .child(column(size))
-                .child(column("Oct 21 00:04").ml(px(20.0)))
+                .child(column("Oct 21 00:04"))
+                .child(text_in(prefs.font, density.font_size()).flex_shrink_0().ml(px(20.0)).text_color(paint.columns_hovered.hsla()).child(size))
         };
         let (glyph, tint) =
             if prefs.icons == IconTheme::Smart { (IconName::Tune, p.warning) } else { (IconName::InsertDriveFileOutlined, p.text) };
@@ -569,7 +569,7 @@ impl AppearanceDialog {
             .border_1()
             .border_color(look.edge.hsla())
             .bg(look.sheet.hsla())
-            .child(row(false, IconName::FolderRounded, p.warning, "my_project_folder", "-"))
+            .child(row(false, IconName::FolderRounded, p.warning, "my_project_folder", "38 MB"))
             .child(row(true, glyph, tint, "server_config.yaml", "4.2 KB"))
             .into_any_element()
     }

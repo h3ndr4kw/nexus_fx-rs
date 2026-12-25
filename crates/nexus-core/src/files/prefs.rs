@@ -155,6 +155,7 @@ impl Settings {
         let key = match self.file_explorer_sort_key.as_str() {
             "size" => SortKey::Size,
             "modified" => SortKey::Modified,
+            "type" => SortKey::Type,
             _ => SortKey::Name,
         };
         (key, self.file_explorer_sort_descending)
@@ -198,6 +199,10 @@ mod tests {
         s.set_explorer_font(ExplorerFont::SansSerif);
         s.set_explorer_icons(IconTheme::Classic);
         s.set_explorer_status_bar(StatusBarStyle::Minimal);
+        for key in SortKey::ALL {
+            s.set_explorer_sort(key, false);
+            assert_eq!(s.explorer_sort(), (key, false));
+        }
         s.set_explorer_sort(SortKey::Modified, true);
         let text = render_settings(&s);
         for line in [

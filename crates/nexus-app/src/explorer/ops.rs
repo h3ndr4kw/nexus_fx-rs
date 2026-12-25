@@ -327,6 +327,9 @@ impl ExplorerPage {
     /// `place`. The pane of `place` puts its cursor on `focus`.
     pub(super) fn reload_showing(&mut self, place: &Place, focus: Option<String>, cx: &mut Context<Self>) {
         let local = place.target.is_local();
+        if local {
+            self.sizes.touched(&place.dir);
+        }
         let showing: Vec<(u64, Side)> = self
             .tabs
             .iter()

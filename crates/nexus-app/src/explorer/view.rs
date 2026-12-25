@@ -10,6 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::Input;
+use nexus_core::files::file_type::type_name;
 use nexus_core::files::{Density, ExplorerFont, FileEntry, SortKey, crumbs};
 use nexus_core::settings::TabStyle;
 
@@ -17,7 +18,7 @@ use crate::assets::IconName;
 use crate::explorer::drop::{FileDrag, can_drop_into};
 use crate::explorer::icons::entry_icon;
 use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
-use crate::explorer::model::{Body, DIVIDER_WIDTH, Pane, Side, column_widths, dual_widths, idle_status, source_label, tab_label, top_for};
+use crate::explorer::model::{Body, DIVIDER_WIDTH, Pane, Side, columns, dual_widths, idle_status, rows_in_sight, source_label, tab_label};
 use crate::explorer::page::{ExplorerPage, Tone, loading_text};
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics, tab_width};
 use crate::shell::resize_handle::PANEL_GAP;
@@ -35,6 +36,8 @@ pub const MONO: &str = crate::theme::MONO;
 /// The height of the header's controls, and the gap between its buttons.
 const CONTROL: f32 = 30.0;
 const CONTROL_GAP: f32 = 2.0;
+/// Between a name and the columns after it.
+const NAME_GAP: f32 = 12.0;
 /// The room a terminal leaves to the edge of its sheet: its corners are square
 /// and would stand over the round ones.
 const CLI_INSET: f32 = 4.0;
@@ -399,10 +402,10 @@ impl ExplorerPage {
             )
     }
 
-    fn table_head(&self, side: Side, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
+    fn table_head(&self, side: Side, pane_width: f32, p: &'static AppPalette, cx: &mut Context<Self>) -> Div {
         let density = self.prefs.density;
         let size = density.font_size() - 1.0;
-        let (size_w, modified_w) = column_widths(density);
+        let widths = columns(density, pane_width);
         let (sorted, descending) = self.prefs.sort;
         let column = |key: SortKey, cx: &mut Context<Self>| {
             let on = key == sorted;
@@ -415,9 +418,9 @@ impl ExplorerPage {
             let color = if on { p.primary_text() } else { p.muted() };
             let arrow = on.then(|| icon(if descending { IconName::ArrowDownward } else { IconName::ArrowUpward }, 12.0, color));
             let label = self.text(size).font_weight(FontWeight::SEMIBOLD).text_color(color.hsla()).child(key.label());
-            let right = key != SortKey::Name;
+            let right = key == SortKey::Size;
             let cell = div()
-                .id(("fe-sort", side.index() * 3 + key as usize))
+                .id(("fe-sort", side.index() * SortKey::ALL.len() + key as usize))
                 .debug_selector(move || format!("fe-sort-{}-{}", side.name(), name))
                 .flex()
                 .flex_row()
@@ -426,8 +429,8 @@ impl ExplorerPage {
                 .cursor_pointer()
                 .tooltip(dart_tooltip(tip))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.sort_by(key, cx)));
-            // The arrow follows the label of Name and leads the labels
-            // that stand on the right.
+            // The arrow follows the label, and leads the one that stands on
+            // the right.
             if right { cell.justify_end().children(arrow).child(label) } else { cell.child(label).children(arrow) }
         };
         div()
@@ -440,15 +443,16 @@ impl ExplorerPage {
             .flex_row()
             .items_center()
             .child(div().w(px(22.0 + density.icon_size() + 6.0)).flex_shrink_0())
-            .child(div().flex_1().min_w_0().flex().child(column(SortKey::Name, cx)))
-            .child(div().w(px(size_w)).flex_shrink_0().flex().justify_end().child(column(SortKey::Size, cx)))
-            .child(div().w(px(modified_w)).flex_shrink_0().flex().justify_end().child(column(SortKey::Modified, cx)))
+            .child(div().flex_1().min_w_0().mr(px(NAME_GAP)).flex().child(column(SortKey::Name, cx)))
+            .child(div().w(px(widths.modified)).flex_shrink_0().flex().child(column(SortKey::Modified, cx)))
+            .when_some(widths.kind, |d, width| d.child(div().w(px(width)).flex_shrink_0().flex().child(column(SortKey::Type, cx))))
+            .child(div().w(px(widths.size)).flex_shrink_0().flex().justify_end().child(column(SortKey::Size, cx)))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, side: Side, index: usize, entry: &FileEntry, pane: &Pane, active: bool, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, side: Side, index: usize, entry: &FileEntry, pane: &Pane, active: bool, pane_width: f32, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let density = self.prefs.density;
-        let (size_w, modified_w) = column_widths(density);
+        let widths = columns(density, pane_width);
         let small = density.font_size() - 1.0;
         let marked = pane.state.is_selected(entry);
         let cursor = active && pane.state.cursor() == Some(index);
@@ -490,20 +494,31 @@ impl ExplorerPage {
                 d.can_drop(takes)
                     .group_drag_over::<FileDrag>(group.clone(), move |s| s.bg(look.marked.hsla()).border_color(look.accent.hsla()))
             });
-        // The size and the time, brighter while the row is lit up. A text
+        // The time and the type, brighter while the row is lit up. A text
         // takes the colour of a group's hover only in an element with an id.
-        let column = |id: &'static str, width: f32, text: String| {
+        let column = |id: &'static str, width: f32, text: SharedString| {
             self.text(small)
                 .id((id, side.index() * 1_000_000 + index))
+                .debug_selector(move || format!("{id}-{}-{index}", side.name()))
                 .w(px(width))
+                .pr(px(8.0))
                 .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .whitespace_nowrap()
+                .truncate()
                 .text_color(paint.columns.hsla())
                 .group_hover(group.clone(), move |s| s.text_color(paint.columns_hovered.hsla()))
                 .child(text)
         };
+        // The size is as large and as bright as a name (owner, 2026-12-25).
+        let size = self
+            .text(density.font_size())
+            .debug_selector(move || format!("fe-size-{}-{index}", side.name()))
+            .w(px(widths.size))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .whitespace_nowrap()
+            .text_color(paint.columns_hovered.hsla())
+            .child(self.size_text(pane, entry));
         div()
             .id(("fe-row", side.index() * 1_000_000 + index))
             .group(group.clone())
@@ -562,16 +577,18 @@ impl ExplorerPage {
                 self.text(density.font_size())
                     .flex_1()
                     .min_w_0()
+                    .mr(px(NAME_GAP))
                     .truncate()
                     .text_color(paint.name.hsla())
                     .child(SharedString::from(entry.name.clone())),
             )
-            .child(column("fe-size", size_w, if entry.is_parent() { String::new() } else { entry.size_text() }))
-            .child(column("fe-time", modified_w, entry.modified_shown()))
+            .child(column("fe-modified", widths.modified, entry.modified_shown().into()))
+            .when_some(widths.kind, |d, width| d.child(column("fe-type", width, type_name(entry).into())))
+            .child(size)
             .into_any_element()
     }
 
-    fn list(&self, side: Side, pane: &Pane, active: bool, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, side: Side, pane: &Pane, active: bool, pane_width: f32, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let measured = pane.body_height.clone();
         let view = cx.entity_id();
         let sizer = canvas(
@@ -587,11 +604,6 @@ impl ExplorerPage {
         .absolute()
         .size_full();
         let shown = pane.state.shown();
-        let row_height = self.prefs.density.row_height();
-        let fit = (pane.body_height.get() / row_height).floor() as usize;
-        let top = top_for(pane.top, None, fit, shown.len());
-        // One more than fit whole: the row cut by the bottom edge.
-        let end = (top + fit.max(1) + 1).min(shown.len());
         let body = div()
             .id(("fe-list", side.index()))
             .debug_selector(move || format!("fe-list-{}", side.name()))
@@ -623,7 +635,8 @@ impl ExplorerPage {
                 .child(self.text(12.0).text_color(p.muted().hsla()).child("(Empty folder)"))
                 .into_any_element();
         }
-        body.children((top..end).map(|i| self.row(side, i, &shown[i], pane, active, p, cx))).into_any_element()
+        let rows = rows_in_sight(pane, self.prefs.density.row_height());
+        body.children(rows.map(|i| self.row(side, i, &shown[i], pane, active, pane_width, p, cx))).into_any_element()
     }
 
     fn loading(&self, pane: &Pane, p: &'static AppPalette) -> AnyElement {
@@ -716,7 +729,7 @@ impl ExplorerPage {
         let body = match pane.body() {
             Body::Loading => self.loading(pane, p),
             Body::Error => self.failed(side, pane, pane.error.clone().unwrap_or_default(), p, cx),
-            Body::List => self.list(side, pane, active, p, cx),
+            Body::List => self.list(side, pane, active, pane_width, p, cx),
         };
         self.sheet(side, width, &look)
             .id(("fe-pane", side.index()))
@@ -737,7 +750,7 @@ impl ExplorerPage {
             .child(self.header(side, pane, active, pane_width, p, cx))
             .child(div().h(px(6.0)).flex_shrink_0())
             .when(pane.state.filtering(), |d| d.child(self.filter_bar(side, pane, p, cx)))
-            .child(self.table_head(side, p, cx))
+            .child(self.table_head(side, pane_width, p, cx))
             .child(div().h(px(1.0)).flex_shrink_0().bg(p.border_subtle().hsla()))
             .child(body)
             .child(self.footer(pane, p))
@@ -1098,6 +1111,7 @@ impl Render for ExplorerPage {
         for side in [Side::Left, Side::Right] {
             self.show_cursor(side);
         }
+        self.want_sizes(cx);
         div()
             .id("explorer-page")
             .size_full()

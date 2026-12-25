@@ -60,14 +60,29 @@ impl PaneState {
     /// Another order. The cursor stays on the entry it was on (design
     /// 5.2; in Dart it stays on its row and so lands on another entry).
     pub fn resort(&mut self, key: SortKey, descending: bool) {
-        let at = self.cursor.and_then(|i| self.shown.get(i)).map(|e| e.path.clone());
         self.sort = (key, descending);
+        self.reorder();
+    }
+
+    /// The rows in order again, with the cursor and the start of a selection
+    /// on the entries they were on.
+    fn reorder(&mut self) {
+        let path = |row: Option<usize>| row.and_then(|i| self.shown.get(i)).map(|e| e.path.clone());
+        let (cursor, anchor) = (path(self.cursor), path(self.anchor));
         self.apply_filter();
-        if let Some(path) = at
-            && let Some(i) = self.shown.iter().position(|e| e.path == path)
-        {
-            self.cursor = Some(i);
+        let row = |path: Option<String>| path.and_then(|path| self.shown.iter().position(|e| e.path == path));
+        let (cursor, anchor) = (row(cursor), row(anchor));
+        self.cursor = cursor.or(self.cursor);
+        self.anchor = anchor.or(self.anchor);
+    }
+
+    /// The sizes of the folders, `None` for one that is not known (yet), and
+    /// the rows in order again.
+    pub fn set_folder_sizes(&mut self, size: impl Fn(&str) -> Option<u64>) {
+        for folder in self.entries.iter_mut().filter(|e| e.is_dir && !e.is_parent()) {
+            folder.size = size(&folder.path).unwrap_or(0);
         }
+        self.reorder();
     }
 
     pub fn sort(&self) -> (SortKey, bool) {
@@ -718,5 +733,29 @@ mod tests {
         assert!(pane.is_empty());
         assert_eq!((pane.cursor(), pane.selected_count(), pane.filter(), pane.filtering()), (Some(0), 0, "", false));
         assert_eq!(pane.sort(), (SortKey::Size, true));
+    }
+
+    #[test]
+    fn the_sizes_of_folders_put_them_in_order_and_move_no_mark() {
+        let mut pane = PaneState::new();
+        pane.set_entries(
+            vec![item("..", true), item("a", true), item("b", true), item("c", true), item("d", false)],
+            SortKey::Size,
+            true,
+        );
+        assert_eq!(names(&pane), ["..", "c", "b", "a", "d"]);
+        // On "c"; a selection held with Shift begins there.
+        pane.focus_index(1);
+        pane.set_folder_sizes(|path| match path {
+            "/home/a" => Some(50),
+            "/home/b" => Some(900),
+            _ => None,
+        });
+        assert_eq!(names(&pane), ["..", "b", "a", "c", "d"]);
+        assert_eq!(pane.cursor_entry().unwrap().name, "c");
+        pane.select_range_to(2);
+        assert_eq!(selected(&pane), ["a", "c"]);
+        // The way up and the files keep what they have.
+        assert_eq!(pane.shown().iter().map(|e| e.size).collect::<Vec<_>>(), [1, 900, 50, 0, 1]);
     }
 }

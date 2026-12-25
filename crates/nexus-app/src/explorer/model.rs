@@ -86,6 +86,9 @@ pub struct Pane {
     pub seq: u64,
     /// The load under way. Replacing it stops the old one.
     pub load: Option<Task<()>>,
+    /// Its folders are counted for the Size column: they are on a disk of
+    /// this computer.
+    pub sized: bool,
     /// An operation on this folder's files is under way.
     pub busy: bool,
     /// The name the cursor goes to when the listing of this number comes.
@@ -249,9 +252,33 @@ pub fn share_after_drag(accumulated: f32, total: f32, min: f32) -> f32 {
     accumulated.clamp(min, (total - min).max(min)) / total
 }
 
-/// The widths of the Size and Modified columns.
-pub fn column_widths(density: Density) -> (f32, f32) {
-    if density == Density::Large { (95.0, 130.0) } else { (80.0, 110.0) }
+/// The widths of the columns beside the name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns {
+    pub modified: f32,
+    /// The Type column; a narrow pane has none, so that names can be read.
+    pub kind: Option<f32>,
+    pub size: f32,
+}
+
+/// The columns of a pane as wide as `pane_width`.
+pub fn columns(density: Density, pane_width: f32) -> Columns {
+    /// The edges of the pane and of a row, the tick and the icon.
+    const BESIDE: f32 = 72.0;
+    const LEAST_NAME: f32 = 150.0;
+    let (size, modified) = if density == Density::Large { (95.0, 130.0) } else { (80.0, 110.0) };
+    let kind = (pane_width * 0.2).clamp(110.0, 180.0);
+    let name = pane_width - BESIDE - modified - size - kind;
+    Columns { modified, kind: (name >= LEAST_NAME).then_some(kind), size }
+}
+
+/// The rows of `pane` that are drawn: those that fit, and the one cut by
+/// the bottom edge.
+pub fn rows_in_sight(pane: &Pane, row_height: f32) -> std::ops::Range<usize> {
+    let count = pane.state.shown().len();
+    let fit = (pane.body_height.get() / row_height).floor() as usize;
+    let top = top_for(pane.top, None, fit, count);
+    top..(top + fit.max(1) + 1).min(count)
 }
 
 /// The password a node logs in with, for the credentials dialog to
@@ -326,8 +353,31 @@ mod tests {
 
     #[test]
     fn the_columns_are_wider_at_the_large_density() {
-        assert_eq!(column_widths(Density::Compact), (80.0, 110.0));
-        assert_eq!(column_widths(Density::Standard), (80.0, 110.0));
-        assert_eq!(column_widths(Density::Large), (95.0, 130.0));
+        let widths = |density| {
+            let c = columns(density, 1000.0);
+            (c.size, c.modified)
+        };
+        assert_eq!(widths(Density::Compact), (80.0, 110.0));
+        assert_eq!(widths(Density::Standard), (80.0, 110.0));
+        assert_eq!(widths(Density::Large), (95.0, 130.0));
+    }
+
+    #[test]
+    fn the_type_goes_when_the_name_would_have_too_little_room() {
+        let kind = |width| columns(Density::Standard, width).kind;
+        // Two panes in a window 1166 wide, and in one that fills a screen.
+        assert_eq!(kind(567.0), Some(113.4));
+        assert_eq!(kind(760.0), Some(152.0));
+        assert_eq!(kind(2000.0), Some(180.0), "no wider than the longest names need");
+        // The least a pane may have.
+        assert_eq!(kind(420.0), None);
+        assert_eq!(kind(0.0), None);
+        // The name has 150 px at least wherever there is a type.
+        for width in 0..1500 {
+            let c = columns(Density::Large, width as f32);
+            if let Some(kind) = c.kind {
+                assert!(width as f32 - kind - c.modified - c.size - 52.0 >= 150.0, "{width}");
+            }
+        }
     }
 }
