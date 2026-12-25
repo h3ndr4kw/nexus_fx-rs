@@ -225,3 +225,36 @@ impl NexusView {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use nexus_core::agents::{AgentInfo, AgentKind, AgentState};
+
+    use crate::shell::root::test_support::root_window;
+
+    #[gpui::test]
+    fn a_runbook_target_is_still_found_by_the_session_name(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.executor().allow_parking();
+        let (ws, view) = root.read_with(cx, |r, _| (r.workspace().clone(), r.nexus().clone()));
+        let id = view.update(cx, |v, cx| v.open_profile("sess_local_default", cx)).unwrap();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| v.connected(id)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let title = Some("Release build".to_string());
+        ws.pin_agent(id, Some(AgentInfo { kind: AgentKind::Claude, state: AgentState::Working, title }));
+        cx.run_until_parked();
+        let found = |target: &str, cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| v.resolve_sessions(target).into_iter().map(|s| (s.id, s.label)).collect::<Vec<_>>())
+        };
+        assert_eq!(found("LOCAL", cx), [(id, "LOCAL".to_string())]);
+        assert!(found("Release build", cx).is_empty());
+        view.update(cx, |v, cx| v.close_all(cx));
+        cx.run_until_parked();
+    }
+}

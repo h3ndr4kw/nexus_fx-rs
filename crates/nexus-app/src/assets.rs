@@ -6,7 +6,9 @@
 //! they redraw the geometry of Dart's `SidebarIconPainter`, and `split_screen.svg`
 //! that of `_SplitIconPainter` (`nexus_screen.dart`). `fullscreen.svg`,
 //! `fullscreen_exit.svg` and `terminal_prompt.svg` are drawn for this app, in the
-//! line weight of the sidebar icons.
+//! line weight of the sidebar icons. `agent_claude.svg` and
+//! `agent_antigravity.svg` are drawn for this app too: they are not the logos
+//! of Claude and Antigravity.
 
 use std::borrow::Cow;
 
@@ -43,6 +45,8 @@ macro_rules! icons {
 
 icons! {
     Add => "add.svg",
+    AgentAntigravity => "agent_antigravity.svg",
+    AgentClaude => "agent_claude.svg",
     Block => "block.svg",
     CheckBox => "check_box.svg",
     CheckBoxOutlineBlank => "check_box_outline_blank.svg",

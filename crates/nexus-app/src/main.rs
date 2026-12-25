@@ -3,6 +3,7 @@
 // builds keep the console for their log lines.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod assets;
 mod explorer;
 mod groups;

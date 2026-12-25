@@ -15,10 +15,12 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, WeakEntity, canvas, div, prelude::FluentBuilder, px, svg,
 };
+use nexus_core::agents::AgentState;
 use nexus_core::broadcast::{BroadcastTarget, History, Selection};
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
+use crate::agents::look::{self, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_tooltip};
 use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
@@ -44,6 +46,9 @@ use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
 
 /// The grid a session opens with; its terminal view resizes it to fit.
 const OPEN_GRID: (u16, u16) = (80, 24);
+
+/// Between an agent's icon and the tab's text.
+const AGENT_GAP: f32 = 6.0;
 
 /// What the page asks the root to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +95,10 @@ pub struct NexusView {
     filter: TabFilter,
     /// Whether the choice is that filter's row or has moved on to a session.
     pick: SidebarPick,
+    /// How far the icons of the working agents have turned; one clock turns
+    /// them all, and it runs only while an agent works.
+    spin_step: u8,
+    spin: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -139,8 +148,58 @@ impl NexusView {
             runbook_run: None,
             filter: TabFilter::All,
             pick: SidebarPick::default(),
+            spin_step: 0,
+            spin: None,
             _events: task,
         }
+    }
+
+    // ---- the agents in the tabs ----
+
+    /// Of [`SPIN_STEPS`]: how far a working agent's icon has turned.
+    pub fn spin_step(&self) -> u8 {
+        self.spin_step
+    }
+
+    /// What the strip writes on the tab. `Tab::title` stays the session's
+    /// name: everything that picks a session by name goes by that.
+    pub(crate) fn tab_text(&self, tab: &Tab) -> String {
+        let auto_width = {
+            let settings = self.workspace.settings();
+            let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.get().nexus_tab_width <= 0
+        };
+        look::tab_text(&tab.title, self.workspace.agent(tab.session).as_ref(), auto_width)
+    }
+
+    fn an_agent_works(&self) -> bool {
+        let mut tabs = self.tabs.left().iter().chain(self.tabs.right());
+        tabs.any(|t| self.workspace.agent(t.session).is_some_and(|a| a.state == AgentState::Working))
+    }
+
+    /// Starts the clock of the icons, unless it runs or nothing would turn.
+    /// It stops by itself, with the icons upright again.
+    fn turn_icons(&mut self, cx: &mut Context<Self>) {
+        if self.spin.is_some() || !self.an_agent_works() {
+            return;
+        }
+        self.spin = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SPIN_TICK).await;
+                let turns = this.update(cx, |view, cx| {
+                    let turns = view.an_agent_works();
+                    view.spin_step = if turns { (view.spin_step + 1) % SPIN_STEPS } else { 0 };
+                    if !turns {
+                        view.spin = None;
+                    }
+                    cx.notify();
+                    turns
+                });
+                if !matches!(turns, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     // ---- the runbook sidebar ----
@@ -462,6 +521,10 @@ impl NexusView {
     fn on_workspace_event(&mut self, event: WorkspaceEvent, cx: &mut Context<Self>) {
         match event {
             WorkspaceEvent::StateChanged { id, .. } if self.tabs.position(id).is_some() => cx.notify(),
+            WorkspaceEvent::AgentChanged { id } if self.tabs.position(id).is_some() => {
+                self.turn_icons(cx);
+                cx.notify();
+            }
             // `_onLogFailure`: an error snack bar for 8 s.
             WorkspaceEvent::LogFailed { id, error, disk_full, .. } => {
                 let label = self.workspace.open_sessions().into_iter().find(|s| s.id == id).map(|s| s.label);
@@ -852,6 +915,21 @@ impl NexusView {
         let look = tab_metrics(style, active, self.hovered == Some(session), p, body);
         let status = self.workspace.status(session);
         let close_selector = selector.replacen("nexus-tab", "nexus-tab-close", 1);
+        let agent = self.workspace.agent(session);
+        let lead = match &agent {
+            Some(info) => div()
+                .mr(px(AGENT_GAP))
+                .flex_shrink_0()
+                .child(agent_icon(format!("nexus-tab-agent-{}", session.0), &agent_look(info, p), self.spin_step()))
+                .into_any_element(),
+            None => div()
+                .size(px(DOT_SIZE))
+                .mr(px(DOT_GAP))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(status_dot_color(status.as_ref(), p).hsla())
+                .into_any_element(),
+        };
         let this = cx.entity().downgrade();
         let slot = tab_slot(TabSlot {
             ids: [("nexus-tab", session.0).into(), ("nexus-tab-box", session.0).into(), ("nexus-tab-close", session.0).into()],
@@ -859,20 +937,15 @@ impl NexusView {
             look,
             style,
             width,
-            lead: div()
-                .size(px(DOT_SIZE))
-                .mr(px(DOT_GAP))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(status_dot_color(status.as_ref(), p).hsla())
-                .into_any_element(),
-            title: tab.title.clone().into(),
+            lead,
+            title: self.tab_text(tab).into(),
             close_tooltip: None,
             on_close: Rc::new(move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.close_tab(session, cx));
             }),
         });
-        slot.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+        slot.when_some(agent, |s, info| s.tooltip(dart_tooltip(agent_tooltip(&tab.title, &info))))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             let next = if *hovered {
                 Some(session)
             } else if this.hovered == Some(session) {
@@ -1295,11 +1368,13 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
+    use nexus_core::agents::{AgentInfo, AgentKind, AgentState};
     use nexus_core::paths::AppPaths;
     use nexus_core::settings::{AppTheme, TerminalThemeMode};
     use nexus_core::workspace::WorkspaceConfig;
 
     use super::*;
+    use crate::agents::look::{SPIN_STEPS, SPIN_TICK};
     use crate::shell::root::Root;
 
     const LOCAL: &str = "sess_local_default";
@@ -1362,6 +1437,73 @@ mod tests {
 
     fn tab_bounds(i: usize, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
         cx.debug_bounds(Box::leak(format!("nexus-tab-{i}").into_boxed_str())).expect("the tab")
+    }
+
+    fn claude(state: AgentState, title: &str) -> Option<AgentInfo> {
+        Some(AgentInfo { kind: AgentKind::Claude, state, title: Some(title.into()) })
+    }
+
+    /// The text of the first tab, once the events so far were heard.
+    fn first_text(view: &Entity<NexusView>, cx: &mut VisualTestContext) -> String {
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.tab_text(&v.tabs().left()[0]))
+    }
+
+    #[gpui::test]
+    fn an_agent_names_its_tab_and_leaves_the_session_name(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        assert_eq!(first_text(&view, cx), "LOCAL");
+        let icon: &'static str = Box::leak(format!("nexus-tab-agent-{}", id.0).into_boxed_str());
+        assert!(cx.debug_bounds(icon).is_none());
+
+        ws.pin_agent(id, claude(AgentState::Working, "Release build"));
+        assert_eq!(first_text(&view, cx), "Release build");
+        assert_eq!(f32::from(cx.debug_bounds(icon).expect("the agent's icon").size.width), 14.0);
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL"]);
+        view.update(cx, |v, cx| v.duplicate(id, cx)).unwrap();
+        assert_eq!(titles(&view, Pane::Left, cx), ["LOCAL", "LOCAL #2"]);
+
+        ws.pin_agent(id, None);
+        assert_eq!(first_text(&view, cx), "LOCAL");
+        assert!(cx.debug_bounds(icon).is_none());
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn the_icon_turns_only_while_an_agent_works(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        let step = |times: u32, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            for _ in 0..times {
+                cx.executor().advance_clock(SPIN_TICK);
+                cx.run_until_parked();
+            }
+            view.read_with(cx, |v, _| v.spin_step())
+        };
+        ws.pin_agent(id, claude(AgentState::Waiting, "x"));
+        assert_eq!(step(3, cx), 0);
+        ws.pin_agent(id, claude(AgentState::Working, "x"));
+        assert_eq!(step(3, cx), 3);
+        // More news of it does not make it turn faster.
+        ws.pin_agent(id, claude(AgentState::Working, "y"));
+        assert_eq!(step(2, cx), 5);
+        assert_eq!(step(u32::from(SPIN_STEPS) - 5, cx), 0, "a whole turn");
+        assert_eq!(step(2, cx), 2);
+        ws.pin_agent(id, claude(AgentState::Idle, "x"));
+        assert_eq!(step(1, cx), 0);
+        assert_eq!(step(8, cx), 0);
+        // It starts again, and ends with the tab.
+        ws.pin_agent(id, claude(AgentState::Working, "x"));
+        assert_eq!(step(2, cx), 2);
+        view.update(cx, |v, cx| v.close_tab(id, cx));
+        assert_eq!(step(1, cx), 0);
+        cleanup(&root, cx);
     }
 
     // 'few tabs keep the set width, + right after the last one'
