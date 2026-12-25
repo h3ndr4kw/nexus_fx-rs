@@ -19,6 +19,7 @@ use crate::theme::Theme;
 use crate::theme::palette::Rgba8;
 use crate::widgets::dialog::{Backdrop, ModalOptions, close_modal, open_modal_with, swallow_mouse_down};
 use crate::widgets::fuzzy::{Ranked, rank, step};
+use crate::widgets::key_focus::key_stop;
 
 /// `maxHeight`.
 const MAX_HEIGHT: f32 = 360.0;
@@ -167,7 +168,7 @@ impl<T: Clone + 'static> Render for FuzzyDropdown<T> {
         let p = cx.global::<Theme>().palette();
         let current = self.current_label();
         let bounds = self.bounds.clone();
-        div()
+        let trigger = div()
             .id("fuzzy-dropdown")
             .relative()
             .w_full()
@@ -195,7 +196,8 @@ impl<T: Clone + 'static> Render for FuzzyDropdown<T> {
                     .when_some(current.clone(), |d, label| d.font_weight(FontWeight::SEMIBOLD).text_color(p.primary_text().hsla()).child(label))
                     .when(current.is_none(), |d| d.text_color(p.dim_text(0.4).hsla()).child(self.hint.clone())),
             )
-            .child(svg().path(IconName::KeyboardArrowDown.path()).size(px(20.0)).flex_shrink_0().text_color(p.text.hsla()))
+            .child(svg().path(IconName::KeyboardArrowDown.path()).size(px(20.0)).flex_shrink_0().text_color(p.text.hsla()));
+        key_stop("fuzzy-dropdown", trigger)
     }
 }
 

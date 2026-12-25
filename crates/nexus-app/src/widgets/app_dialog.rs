@@ -16,6 +16,7 @@ use crate::assets::IconName;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::dialog::{ModalOptions, close_modal_view, open_modal_with, swallow_mouse_down};
+use crate::widgets::key_focus::reveal_mark;
 
 /// `AppDialog.width`'s default.
 pub const DIALOG_WIDTH: f32 = 460.0;
@@ -278,7 +279,7 @@ impl RenderOnce for AppButton {
         div()
             .debug_selector(|| selector)
             .id(self.id)
-            .when(enabled, |d| d.track_focus(&handle))
+            .when(enabled, |d| d.track_focus(&handle).child(reveal_mark(&handle)))
             .px(px(14.0))
             .py(px(8.0))
             .when(self.expand, |d| d.w_full().flex().justify_center())

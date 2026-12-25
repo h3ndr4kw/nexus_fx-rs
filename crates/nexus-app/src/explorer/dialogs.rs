@@ -24,6 +24,7 @@ use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{AppDialogSpec, DIALOG_WIDTH, app_button, dialog_layer, dialog_shell};
 use crate::widgets::dialog::{close_modal_view, open_modal};
 use crate::widgets::field::text_field;
+use crate::widgets::key_focus::key_stop;
 
 /// The width of the credential and custom SSH forms.
 const FORM_WIDTH: f32 = 420.0;
@@ -48,7 +49,7 @@ fn gap(height: f32) -> AnyElement {
 
 /// The eye at the end of a password field.
 fn eye(obscured: bool, p: &AppPalette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    div()
+    let eye = div()
         .id("fe-password-visibility")
         .ml(px(8.0))
         .flex_shrink_0()
@@ -60,8 +61,8 @@ fn eye(obscured: bool, p: &AppPalette, on_click: impl Fn(&mut Window, &mut App) 
                 .path(if obscured { IconName::VisibilityOff } else { IconName::Visibility }.path())
                 .size(px(16.0))
                 .text_color(p.text.hsla()),
-        )
-        .into_any_element()
+        );
+    key_stop("fe-password-visibility", eye).into_any_element()
 }
 
 /// `_displayTitle`: the explorer's dialogs name themselves in capitals and
@@ -477,7 +478,7 @@ impl AppearanceDialog {
         change: impl Fn(&mut Prefs) + 'static,
     ) -> AnyElement {
         let selected = p.primary.with_alpha(if p.is_light { 0.10 } else { 0.16 });
-        div()
+        let tile = div()
             .id(id)
             .debug_selector(move || id.to_string())
             .flex_1()
@@ -517,8 +518,8 @@ impl AppearanceDialog {
                             .child(label),
                     ),
             )
-            .child(div().mt(px(3.0)).text_size(px(10.5)).text_color(if on { p.primary } else { p.muted() }.hsla()).child(note))
-            .into_any_element()
+            .child(div().mt(px(3.0)).text_size(px(10.5)).text_color(if on { p.primary } else { p.muted() }.hsla()).child(note));
+        key_stop(id, tile).into_any_element()
     }
 
     fn preview(&self, prefs: Prefs, p: &'static AppPalette) -> AnyElement {

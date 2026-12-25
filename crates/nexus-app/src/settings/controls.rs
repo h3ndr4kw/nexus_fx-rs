@@ -12,6 +12,7 @@ use nexus_core::settings::TabStyle;
 use crate::assets::IconName;
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::{AppPalette, Cf, Rgba8};
+use crate::widgets::key_focus::{KeyStop, key_stop};
 
 /// Width of a row's label (`SizedBox(width: 140)`).
 pub const LABEL_WIDTH: f32 = 140.0;
@@ -99,8 +100,8 @@ pub fn square_button(
     enabled: bool,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     p: &AppPalette,
-) -> Stateful<Div> {
-    div()
+) -> KeyStop {
+    let button = div()
         .id(selector)
         .debug_selector(move || selector.to_string())
         .w(px(28.0))
@@ -115,7 +116,8 @@ pub fn square_button(
         .border_color(p.input_border.hsla())
         .tooltip(dart_tooltip(tooltip))
         .when(enabled, |d| d.cursor_pointer().on_click(move |_: &ClickEvent, window, cx| on_press(window, cx)))
-        .child(svg().path(icon.path()).size(px(14.0)).text_color(p.text.hsla()))
+        .child(svg().path(icon.path()).size(px(14.0)).text_color(p.text.hsla()));
+    key_stop(selector, button)
 }
 
 /// Material's `IconButton` at compact density with a 14 px icon: 32 px,
@@ -127,11 +129,12 @@ fn icon_button(
     enabled: bool,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     p: &AppPalette,
-) -> Stateful<Div> {
+) -> KeyStop {
+    let id = SharedString::from(selector.clone());
     let hover = p.ink().with_alpha(0.08);
     let colour = if enabled { p.text } else { p.primary_text().with_alpha(0.38) };
-    div()
-        .id(SharedString::from(selector.clone()))
+    let button = div()
+        .id(id.clone())
         .debug_selector(move || selector.clone())
         .w(px(32.0))
         .h(px(32.0))
@@ -144,7 +147,8 @@ fn icon_button(
         .when(enabled, |d| {
             d.cursor_pointer().hover(move |s| s.bg(hover.hsla())).on_click(move |_: &ClickEvent, window, cx| on_press(window, cx))
         })
-        .child(svg().path(icon.path()).size(px(14.0)).text_color(colour.hsla()))
+        .child(svg().path(icon.path()).size(px(14.0)).text_color(colour.hsla()));
+    key_stop(id, button)
 }
 
 /// How far the mouse may be let go from where it went down
@@ -259,7 +263,7 @@ fn material_button(
     let (fill, hover, pressed) = look.backgrounds();
     let (down, up, up_out) = (taps.clone(), taps.clone(), taps.clone());
     let press = Rc::new(on_press);
-    let press_out = press.clone();
+    let (press_out, press_key) = (press.clone(), press.clone());
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -290,6 +294,12 @@ fn material_button(
                 press_out(window, cx);
             }
         })
+        // Enter and Space; the mouse is the taps' business.
+        .on_click(move |event: &ClickEvent, window, cx| {
+            if event.is_keyboard() {
+                press_key(window, cx);
+            }
+        })
         .child(
             div()
                 .debug_selector(move || format!("{id}_content"))
@@ -316,12 +326,13 @@ pub fn outlined_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
     p: &AppPalette,
-) -> Stateful<Div> {
-    material_button(id, icon, label, Look::small(p), on_press, taps)
+) -> KeyStop {
+    let button = material_button(id, icon, label, Look::small(p), on_press, taps)
         .pl(px(if icon.is_some() { 15.0 } else { 23.0 }))
         .pr(px(23.0))
         .border_1()
-        .border_color(button_outline(p).hsla())
+        .border_color(button_outline(p).hsla());
+    key_stop(id, button)
 }
 
 /// `OutlinedButton.icon` styled in the accent colour: its outline too,
@@ -333,12 +344,13 @@ pub fn accent_outlined_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
     p: &AppPalette,
-) -> Stateful<Div> {
-    material_button(id, Some(icon), label, Look::large(p.primary, None), on_press, taps)
+) -> KeyStop {
+    let button = material_button(id, Some(icon), label, Look::large(p.primary, None), on_press, taps)
         .pl(px(15.0))
         .pr(px(23.0))
         .border_1()
-        .border_color(p.primary.hsla())
+        .border_color(p.primary.hsla());
+    key_stop(id, button)
 }
 
 /// `OutlinedButton.icon` with an 11 px label and a 14 px icon (the one of
@@ -350,12 +362,13 @@ pub fn outlined_small_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
     p: &AppPalette,
-) -> Stateful<Div> {
-    material_button(id, Some(icon), label, Look::small(p), on_press, taps)
+) -> KeyStop {
+    let button = material_button(id, Some(icon), label, Look::small(p), on_press, taps)
         .pl(px(15.0))
         .pr(px(23.0))
         .border_1()
-        .border_color(p.input_border.hsla())
+        .border_color(p.input_border.hsla());
+    key_stop(id, button)
 }
 
 /// `ElevatedButton.icon` filled with the accent colour, with a white label
@@ -368,7 +381,7 @@ pub fn filled_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
     p: &AppPalette,
-) -> Stateful<Div> {
+) -> KeyStop {
     let shadow = |alpha: u8, blur: f32, spread: f32| BoxShadow {
         color: Rgba8 { r: 0, g: 0, b: 0, a: alpha }.hsla(),
         offset: point(px(0.0), px(1.0)),
@@ -376,18 +389,20 @@ pub fn filled_button(
         spread_radius: px(spread),
         inset: false,
     };
-    material_button(id, Some(icon), label, Look::large(Rgba8::WHITE, Some(p.primary)), on_press, taps)
+    let button = material_button(id, Some(icon), label, Look::large(Rgba8::WHITE, Some(p.primary)), on_press, taps)
         .pl(px(16.0))
         .pr(px(24.0))
         // 30 % and 15 % of black.
-        .shadow(vec![shadow(0x4D, 2.0, 0.0), shadow(0x26, 3.0, 1.0)])
+        .shadow(vec![shadow(0x4D, 2.0, 0.0), shadow(0x26, 3.0, 1.0)]);
+    key_stop(id, button)
 }
 
 /// The `TextButton` of a `_stepperRow` (`Reset`): the button's own 14 px
 /// label, 12 px each side.
-pub fn reset_button(id: &'static str, on_press: impl Fn(&mut Window, &mut App) + 'static, taps: &Taps, p: &AppPalette) -> Stateful<Div> {
+pub fn reset_button(id: &'static str, on_press: impl Fn(&mut Window, &mut App) + 'static, taps: &Taps, p: &AppPalette) -> KeyStop {
     let look = Look { text: 14.0, icon: 16.0, radius: 6.0, foreground: p.primary, fill: None };
-    material_button(id, None, "Reset", look, on_press, taps).px(px(12.0))
+    let button = material_button(id, None, "Reset", look, on_press, taps).px(px(12.0));
+    key_stop(id, button)
 }
 
 /// `TextButton`: no outline, 12 px each side.
@@ -397,8 +412,9 @@ pub fn text_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
     taps: &Taps,
     p: &AppPalette,
-) -> Stateful<Div> {
-    material_button(id, None, label, Look::small(p), on_press, taps).px(px(12.0))
+) -> KeyStop {
+    let button = material_button(id, None, label, Look::small(p), on_press, taps).px(px(12.0));
+    key_stop(id, button)
 }
 
 /// What a `_buildFolderRow` shows.
@@ -536,7 +552,7 @@ pub struct StepRow {
 pub fn step_row(
     row: StepRow,
     on_step: impl Fn(bool, &mut Window, &mut App) + 'static,
-    reset: Option<Stateful<Div>>,
+    reset: Option<KeyStop>,
     p: &AppPalette,
 ) -> Div {
     let id = row.id;

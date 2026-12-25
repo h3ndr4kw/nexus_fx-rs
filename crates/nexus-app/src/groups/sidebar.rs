@@ -93,7 +93,7 @@ fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyEleme
     div()
         .id("group-new")
         .debug_selector(|| "group-new".into())
-        .size(px(22.0))
+        .size(px(18.0))
         .flex_none()
         .flex()
         .items_center()
@@ -103,7 +103,13 @@ fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyEleme
         .hover(move |s| s.bg(hover.hsla()))
         .tooltip(dart_tooltip("New Group"))
         .tooltip_show_delay(Duration::from_millis(300))
-        .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(p.primary.hsla()))
+        .child(
+            svg()
+                .debug_selector(|| "group-new-icon".into())
+                .path(IconName::Add.path())
+                .size(px(12.0))
+                .text_color(p.primary.hsla()),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -154,6 +160,7 @@ fn group_block(
     let (id, menu_id, name, fold_id) = (group.id.clone(), group.id.clone(), group.name.clone(), group.id.clone());
     let fold_selector = format!("group-fold-{}", group.id);
     let selector = format!("group-row-{}", group.id);
+    let count_selector = format!("group-count-{}", group.id);
     let header = row_base(selector.clone(), 14.0, picked, p)
         .when(picked, |d| d.text_color(p.primary.hsla()))
         // The chevron alone folds and unfolds.
@@ -183,7 +190,7 @@ fn group_block(
                 ),
         )
         .child(row_name(selector, picked, group.name.clone()))
-        .child(div().text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(match members {
+        .child(div().debug_selector(move || count_selector.clone()).text_size(px(11.0)).text_color(p.dim_text(0.7).hsla()).child(match members {
             // Open members of the members this PC knows: never "empty" for a
             // group nobody opened yet.
             Some((_, (open, total))) => format!("{open}/{total}"),
@@ -539,7 +546,7 @@ fn other_tabs(root: &Root, cx: &App) -> Vec<TabRow> {
     sidebar_model(&groups.groups(), &root.nexus().read(cx).strip_tabs()).others
 }
 
-/// Right-click on a group: `Open all`, `Rename…`, `Edit sessions…`, `Delete…`.
+/// Right-click on a group: `Open all`, `Rename`, `Edit`, `Delete`.
 /// `Lainnya` has the same menu (owner, 2026-12-24) but is no group yet: a
 /// name or other sessions make a new group of it, and since it is there while
 /// a tab is in no group, deleting it closes those tabs.
@@ -555,11 +562,11 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
     };
     let items = vec![
         action("Open all", IconName::PlayArrow, openable, false, on_root(cx, move |r, window, cx| open_members(r, &open_id, window, cx))),
-        action("Rename…", IconName::EditOutlined, !blocked, false, on_root(cx, edit(true))),
-        action("Edit sessions…", IconName::Edit, !blocked, false, on_root(cx, edit(false))),
+        action("Rename", IconName::EditOutlined, !blocked, false, on_root(cx, edit(true))),
+        action("Edit", IconName::Edit, !blocked, false, on_root(cx, edit(false))),
         MenuItem::Divider,
         action(
-            "Delete…",
+            "Delete",
             IconName::DeleteOutline,
             !blocked,
             true,
@@ -572,7 +579,7 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
     show_menu(at, items, window, cx);
 }
 
-/// `Delete…` on `Lainnya`: asks, then closes its `tabs`; their sessions stay.
+/// `Delete` on `Lainnya`: asks, then closes its `tabs`; their sessions stay.
 fn ask_close_tabs(root: &Root, tabs: &[TabRow], window: &mut Window, cx: &mut Context<Root>) {
     let question = match tabs.len() {
         1 => format!("Close the tab in \"{OTHERS_LABEL}\"? Its session is not deleted."),
@@ -1116,7 +1123,7 @@ mod tests {
         let id = group(&ws, "app", &[&s1]);
         for row in [format!("group-row-{id}"), format!("group-row-{OTHERS_ID}")] {
             right_click(row.clone(), cx);
-            assert_eq!(top_menu_labels(&root, cx), ["Open all", "Rename…", "Edit sessions…", "---", "Delete…"], "{row}");
+            assert_eq!(top_menu_labels(&root, cx), ["Open all", "Rename", "Edit", "---", "Delete"], "{row}");
             // Every session under it is open: `Open all` is disabled.
             click("popup-menu-row-0".into(), cx);
             assert_eq!(tab_count(&view, cx), 2, "{row}");
@@ -1245,12 +1252,22 @@ mod tests {
 
     #[gpui::test]
     fn clicking_new_group_opens_the_dialog(cx: &mut TestAppContext) {
-        let (root, _ws, _view, cx) = setup(cx);
+        let (root, ws, _view, cx) = setup(cx);
         assert!(shown("group-new".into(), cx));
         let terminal = cx.debug_bounds("Terminal").expect("the Terminal row");
         let plus = cx.debug_bounds("group-new").expect("the + button");
         assert!(terminal.contains(&plus.origin) && terminal.contains(&plus.bottom_right()), "+ sits in the Terminal row");
         assert!(plus.size.width < px(30.0), "only the + icon");
+        // The owner, 2026-12-25: a small + at the right end, in line with the
+        // open/total counts of the groups under it.
+        let glyph = cx.debug_bounds("group-new-icon").expect("the + icon");
+        assert_eq!(glyph.size.width, px(12.0));
+        let id = group(&ws, "app", &[]);
+        assert!(shown(format!("group-row-{id}"), cx));
+        let count = cx.debug_bounds(Box::leak(format!("group-count-{id}").into_boxed_str())).expect("the count");
+        // The plus fills 5..19 of its 24 px view box.
+        let drawn_right = f32::from(glyph.right()) - 12.0 * 5.0 / 24.0;
+        assert!((drawn_right - f32::from(count.right())).abs() <= 1.0, "+ ends at {drawn_right}, the count at {:?}", count.right());
         click("group-new".into(), cx);
         assert!(crate::shell::root::test_support::top_modal::<GroupDialog>(&root, cx).is_some());
     }

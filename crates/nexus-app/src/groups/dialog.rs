@@ -44,6 +44,9 @@ pub struct GroupDialog {
     name: Entity<InputState>,
     search: Entity<InputState>,
     list_focus: FocusHandle,
+    /// Cancel and Create: Enter on them is theirs, not the dialog's.
+    cancel_focus: FocusHandle,
+    ok_focus: FocusHandle,
     scroll: ScrollHandle,
     /// The last save's failure.
     error: Option<String>,
@@ -110,7 +113,9 @@ impl GroupDialog {
                 picks: Picks::new(start),
                 name,
                 search,
-                list_focus: cx.focus_handle(),
+                list_focus: cx.focus_handle().tab_stop(true),
+                cancel_focus: cx.focus_handle().tab_stop(true),
+                ok_focus: cx.focus_handle().tab_stop(true),
                 scroll: ScrollHandle::new(),
                 error: None,
                 _subscriptions: subscriptions,
@@ -212,7 +217,7 @@ impl GroupDialog {
             }
             // From the search box Ctrl+A arrives as `SelectAll` (`select_all`).
             "a" if only_ctrl && self.list_focus.is_focused(window) => self.picks.pick_all(&shown),
-            "enter" => {
+            "enter" if !self.cancel_focus.is_focused(window) && !self.ok_focus.is_focused(window) => {
                 if !e.is_held && !ctrl {
                     self.save(window, cx);
                 }
@@ -272,8 +277,9 @@ impl GroupDialog {
 }
 
 impl Render for GroupDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
+        let list_border = if self.list_focus.is_focused(window) { p.primary } else { p.primary.with_alpha(0.0) };
         let label = |text: &'static str| div().mt(px(8.0)).mb(px(4.0)).text_size(px(11.5)).text_color(p.dim_text(0.8).hsla()).child(text);
         let rows: Vec<_> = self.shown.clone().into_iter().enumerate().map(|(at, i)| self.render_row(at, &self.rows[i].clone(), cx)).collect();
         let problem = self.problem(cx);
@@ -307,6 +313,9 @@ impl Render for GroupDialog {
                     .track_focus(&self.list_focus)
                     .mt(px(8.0))
                     .h(px(300.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(list_border.hsla())
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
@@ -322,9 +331,10 @@ impl Render for GroupDialog {
         let ok_label = if self.before.is_some() { "Save" } else { "Create" };
         let ok = app_button("group-dialog-ok", ok_label, move |window, cx| this.update(cx, |d, cx| d.save(window, cx)))
             .primary()
+            .focus(&self.ok_focus)
             .enabled(self.can_save(cx));
         let view: AnyView = cx.entity().into();
-        let cancel = app_button("group-dialog-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view));
+        let cancel = app_button("group-dialog-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view)).focus(&self.cancel_focus);
         let title = if self.before.is_some() { "Edit Group" } else { "New Group" };
         let header = AppDialogSpec { title: title.into(), icon: IconName::FolderSpecialOutlined, danger: false, width: 560.0 };
         dialog_layer(app_dialog(header, body, vec![cancel.into_any_element(), ok.into_any_element()], Some(count.into_any_element()), cx))
@@ -336,7 +346,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use nexus_core::sessions::model::SessionProfile;
 
-    use crate::shell::root::test_support::{root_window, top_modal};
+    use crate::shell::root::test_support::{press_and_release, root_window, top_modal};
 
     use super::*;
 
@@ -501,5 +511,53 @@ mod tests {
         click("group-dialog-ok".into(), cx);
         assert!(top_modal::<GroupDialog>(&root, cx).is_none());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    /// Name → Search → the sessions → Cancel, as in every form of Windows.
+    #[gpui::test]
+    fn tab_walks_the_fields_the_list_and_the_buttons(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = workspace(&root, cx);
+        session(&ws, "alpha");
+        let zeta = session(&ws, "zeta");
+        let d = open(&ws, GroupDialogMode::New { preset: vec![] }, &root, cx);
+        cx.simulate_input("mine");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("zeta");
+        cx.run_until_parked();
+        assert_eq!(d.read_with(cx, |d, cx| d.name.read(cx).value().to_string()), "mine");
+        assert_eq!(d.read_with(cx, |d, _| d.shown_ids()), [zeta], "the search field was typed in");
+        // One stop for the whole list, however many sessions there are.
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "space");
+        assert_eq!(d.read_with(cx, |d, _| d.picks.count()), 1);
+        // Enter on Cancel cancels: it does not create the group.
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "enter");
+        assert!(top_modal::<GroupDialog>(&root, cx).is_none());
+        assert!(ws.groups().lock().unwrap().groups().is_empty());
+    }
+
+    #[gpui::test]
+    fn shift_tab_from_the_name_reaches_create(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = workspace(&root, cx);
+        open(&ws, GroupDialogMode::New { preset: vec![] }, &root, cx);
+        cx.simulate_input("mine");
+        cx.simulate_keystrokes("shift-tab");
+        press_and_release(cx, "space");
+        assert!(top_modal::<GroupDialog>(&root, cx).is_none());
+        assert_eq!(ws.groups().lock().unwrap().groups()[0].name, "mine");
+    }
+
+    /// Without a name Create is dead, and Tab passes it by.
+    #[gpui::test]
+    fn tab_skips_a_disabled_create(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let ws = workspace(&root, cx);
+        open(&ws, GroupDialogMode::New { preset: vec![] }, &root, cx);
+        cx.simulate_keystrokes("shift-tab");
+        press_and_release(cx, "enter");
+        assert!(top_modal::<GroupDialog>(&root, cx).is_none(), "Cancel had the keyboard");
     }
 }

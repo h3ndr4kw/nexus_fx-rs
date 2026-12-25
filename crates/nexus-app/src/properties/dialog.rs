@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
     Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputState, Textarea, TextareaState};
@@ -31,6 +31,7 @@ use crate::widgets::app_dialog::app_button;
 use crate::widgets::dialog::{DraggableDialog, ModalOptions, close_modal, open_modal_with};
 use crate::widgets::field::{TextField, checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
+use crate::widgets::key_focus::{key_stop, reveal_in, reveal_mark};
 
 /// Called after a successful save with the stored profile and whether
 /// Connect (rather than OK) was pressed.
@@ -275,6 +276,11 @@ pub struct PropertiesDialog {
     error: Option<String>,
     obscure_password: bool,
     focus: FocusHandle,
+    /// The categories: one stop, with ↑/↓ to choose.
+    tree_focus: FocusHandle,
+    /// The scrolled page of the category.
+    page_focus: FocusHandle,
+    page_scroll: ScrollHandle,
     on_saved: OnSaved,
 }
 
@@ -315,6 +321,9 @@ impl PropertiesDialog {
                 error: None,
                 obscure_password: true,
                 focus: cx.focus_handle(),
+                tree_focus: cx.focus_handle().tab_stop(true),
+                page_focus: cx.focus_handle(),
+                page_scroll: ScrollHandle::new(),
                 on_saved,
             }
         });
@@ -403,6 +412,12 @@ impl PropertiesDialog {
         self.inputs.read_into(&mut self.form, cx);
         self.form.remove_web_link(index);
         self.inputs.web_links.remove(index);
+        // The button that was pressed is gone.
+        let next = match self.inputs.web_links.get(index).or(self.inputs.web_links.last()) {
+            Some(row) => row.name.read(cx).focus_handle(cx),
+            None => self.focus.clone(),
+        };
+        window.focus(&next, cx);
         if index == 0
             && let Some(first) = self.inputs.web_links.first()
         {
@@ -414,6 +429,24 @@ impl PropertiesDialog {
     fn set_check(&mut self, apply: fn(&mut PropertiesForm, bool), value: bool, cx: &mut Context<Self>) {
         apply(&mut self.form, value);
         cx.notify();
+    }
+
+    fn show_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        self.category = category;
+        self.page_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    fn on_tree_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let at = Category::ALL.iter().position(|c| *c == self.category).unwrap_or(0);
+        let next = match e.keystroke.key.as_str() {
+            _ if e.keystroke.modifiers.modified() => return,
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(Category::ALL.len() - 1),
+            _ => return,
+        };
+        self.show_category(Category::ALL[next], cx);
+        cx.stop_propagation();
     }
 }
 
@@ -463,7 +496,8 @@ fn dropdown_row(text: &'static str, view: impl Into<AnyView>, label_width: f32, 
 /// A multi-line field in the outline of [`input`].
 fn area(state: &Entity<TextareaState>, mono: bool, window: &Window, cx: &App) -> Div {
     let p = cx.global::<Theme>().palette();
-    let focused = state.read(cx).focus_handle(cx).contains_focused(window, cx);
+    let handle = state.read(cx).focus_handle(cx);
+    let focused = handle.contains_focused(window, cx);
     div()
         .w_full()
         .px(px(10.0))
@@ -474,6 +508,7 @@ fn area(state: &Entity<TextareaState>, mono: bool, window: &Window, cx: &App) ->
         .text_size(px(12.0))
         .when(mono, |d| d.font_family(crate::theme::MESSAGE_MONO))
         .child(Textarea::new(state).appearance(false).bordered(false))
+        .child(reveal_mark(&handle))
 }
 
 impl PropertiesDialog {
@@ -507,8 +542,9 @@ impl PropertiesDialog {
     }
 
     /// `_buildCategoryTree` / `_buildCategoryItem`.
-    fn render_category_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_category_tree(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.global::<Theme>().palette();
+        let focused = self.tree_focus.is_focused(window);
         let items: Vec<AnyElement> = Category::ALL
             .into_iter()
             .map(|c| {
@@ -533,13 +569,10 @@ impl PropertiesDialog {
                     .items_center()
                     .rounded(px(4.0))
                     .border_1()
-                    .border_color(if selected { p.primary.with_alpha(0.4) } else { p.primary.with_alpha(0.0) }.hsla())
+                    .border_color(p.primary.with_alpha(if !selected { 0.0 } else if focused { 1.0 } else { 0.4 }).hsla())
                     .when(selected, |d| d.bg(p.primary.with_alpha(0.15).hsla()))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.category = c;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_category(c, cx)))
                     .child(svg().path(icon.path()).size(px(14.0)).flex_shrink_0().text_color(color.hsla()))
                     .child(
                         div()
@@ -558,6 +591,8 @@ impl PropertiesDialog {
             })
             .collect();
         div()
+            .track_focus(&self.tree_focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_tree_key(e, cx)))
             .w(px(190.0))
             .flex_shrink_0()
             .py(px(8.0))
@@ -611,6 +646,7 @@ impl PropertiesDialog {
                 .tooltip(dart_tooltip("Remove link"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.remove_web_link(i, window, cx)))
                 .child(svg().path(IconName::Close.path()).size(px(16.0)).text_color(text.hsla()));
+            let remove = key_stop(SharedString::from(format!("web-link-remove-{i}")), remove);
             col = col.child(
                 div()
                     .pb(px(6.0))
@@ -648,7 +684,7 @@ impl PropertiesDialog {
                     .text_color(primary.hsla())
                     .child("Add link"),
             );
-        col.child(div().flex().flex_row().child(add))
+        col.child(div().flex().flex_row().child(key_stop("web-link-add", add)))
     }
 
     /// `_buildConnectionTab`.
@@ -756,7 +792,7 @@ impl PropertiesDialog {
                     .flex_row()
                     .items_center()
                     .child(label("Password:", LABEL_WIDTH, p))
-                    .child(div().flex_1().min_w_0().child(input(&i.password).suffix(toggle))),
+                    .child(div().flex_1().min_w_0().child(input(&i.password).suffix(key_stop("password-visibility", toggle)))),
             );
         } else {
             col = col
@@ -876,7 +912,7 @@ impl Render for PropertiesDialog {
             Category::Appearance => self.appearance_page(cx),
             Category::Logging => self.logging_page(cx),
         };
-        let tree = self.render_category_tree(cx);
+        let tree = self.render_category_tree(window, cx);
         let actions = self.render_actions(cx);
         let p = cx.global::<Theme>().palette();
         let divider = || div().w(px(1.0)).flex_shrink_0().bg(p.input_border.hsla());
@@ -907,7 +943,18 @@ impl Render for PropertiesDialog {
                     .flex_row()
                     .child(tree)
                     .child(divider())
-                    .child(div().id("properties-page").flex_1().min_w_0().p(px(16.0)).overflow_y_scroll().child(page))
+                    .child(
+                        div()
+                            .id("properties-page")
+                            .track_focus(&self.page_focus)
+                            .track_scroll(&self.page_scroll)
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(16.0))
+                            .overflow_y_scroll()
+                            .child(page),
+                    )
+                    .child(reveal_in(&self.page_focus, &self.page_scroll))
                     .child(divider())
                     .child(actions),
             )
@@ -917,7 +964,7 @@ impl Render for PropertiesDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::root::test_support::{modal_count, root_window, top_modal};
+    use crate::shell::root::test_support::{modal_count, press_and_release, root_window, top_modal};
     use gpui::{TestAppContext, VisualTestContext};
     use nexus_core::sessions::model::WebLink;
     use std::cell::RefCell;
@@ -1339,5 +1386,124 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         assert_eq!(modal_count(&root, cx), 1);
         assert_eq!(dialog.read_with(cx, |d, _| d.form.protocol), SessionProtocol::Local);
+    }
+
+    fn focus_on(state: &Entity<InputState>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let focus = state.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn has_keyboard(state: &Entity<InputState>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn value(state: &Entity<InputState>, cx: &mut VisualTestContext) -> String {
+        state.read_with(cx, |s, _| s.value().to_string())
+    }
+
+    /// Title bar → categories → the fields of the page.
+    #[gpui::test]
+    fn tab_reaches_the_categories_and_then_the_fields(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[], cx);
+        cx.simulate_keystrokes("tab down");
+        cx.run_until_parked();
+        assert!(dialog.read_with(cx, |d, _| d.category == Category::Authentication), "Down picks the next category");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("me");
+        let username = dialog.read_with(cx, |d, _| d.inputs.username.clone());
+        assert_eq!(value(&username, cx), "me");
+        cx.simulate_keystrokes("shift-tab up");
+        cx.run_until_parked();
+        assert!(dialog.read_with(cx, |d, _| d.category == Category::Connection));
+    }
+
+    #[gpui::test]
+    fn a_dropdown_is_a_stop_and_opens_from_the_keyboard(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[], cx);
+        let name = dialog.read_with(cx, |d, _| d.inputs.name.clone());
+        focus_on(&name, cx);
+        // Folder, then Protocol.
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 2, "the list is open");
+        cx.simulate_input("local");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1, "the Enter that picked does not open the list again");
+        assert!(dialog.read_with(cx, |d, _| d.form.protocol == SessionProtocol::Local));
+        // The keyboard is back on the dropdown.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert!(has_keyboard(&name, cx));
+    }
+
+    /// Tab leaves the multi-line Description instead of indenting it.
+    #[gpui::test]
+    fn tab_leaves_a_multi_line_field(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[], cx);
+        let before = dialog.read_with(cx, |d, _| d.form.auto_reconnect);
+        let description = dialog.read_with(cx, |d, _| d.inputs.description.clone());
+        cx.update(|window, cx| {
+            let focus = description.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "space");
+        assert_eq!(description.read_with(cx, |s, _| s.value().to_string()), "");
+        assert_eq!(dialog.read_with(cx, |d, _| d.form.auto_reconnect), !before, "the next stop is the box under it");
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert_eq!(description.read_with(cx, |s, _| s.value().to_string()), "");
+        let options = dialog.read_with(cx, |d, _| d.inputs.custom_ssh_options.clone());
+        assert!(has_keyboard(&options, cx));
+    }
+
+    #[gpui::test]
+    fn shift_tab_from_the_title_bar_reaches_cancel(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        open_web(&root, &[], cx);
+        cx.simulate_keystrokes("shift-tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 0);
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_the_field_it_reaches_into_view(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let rows: Vec<(&str, &str)> = (0..12).map(|_| ("Web", "https://x.example")).collect();
+        let (_, dialog) = open_web(&root, &rows, cx);
+        let (name, last) = dialog.read_with(cx, |d, _| (d.inputs.name.clone(), d.inputs.custom_ssh_options.clone()));
+        focus_on(&name, cx);
+        // "Add link" is just above the field Tab goes to.
+        let in_view = |cx: &mut VisualTestContext| {
+            let page = dialog.read_with(cx, |d, _| d.page_scroll.bounds());
+            cx.debug_bounds("web-link-add").unwrap().bottom() <= page.bottom()
+        };
+        assert!(!in_view(cx), "it starts out of view");
+        let mut presses = 0;
+        while !has_keyboard(&last, cx) {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            presses += 1;
+            assert!(presses < 80, "Tab reaches the last field");
+        }
+        assert!(in_view(cx), "the page scrolled");
+    }
+
+    /// The button that had the keyboard is gone with its row.
+    #[gpui::test]
+    fn removing_a_link_leaves_the_keyboard_in_the_form(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let (_, dialog) = open_web(&root, &[("A", "https://a.example"), ("B", "https://b.example")], cx);
+        press("web-link-remove-1", cx);
+        let name = dialog.read_with(cx, |d, _| d.inputs.web_links[0].name.clone());
+        assert!(has_keyboard(&name, cx));
+        press("web-link-remove-0", cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(modal_count(&root, cx), 0, "the dialog still hears Escape");
     }
 }

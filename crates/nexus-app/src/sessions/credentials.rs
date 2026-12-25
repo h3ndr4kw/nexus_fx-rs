@@ -22,6 +22,7 @@ use crate::widgets::app_dialog::{AppDialogSpec, DIALOG_WIDTH, app_button, dialog
 use crate::widgets::dialog::{close_modal_view, open_modal};
 use crate::widgets::field::{checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
+use crate::widgets::key_focus::key_stop;
 
 /// `_labelWidth`.
 const LABEL_WIDTH: f32 = 130.0;
@@ -255,6 +256,7 @@ impl Render for ChangeCredentialsDialog {
                     .size(px(16.0))
                     .text_color(p.text.hsla()),
             );
+        let eye = key_stop("cred-password-visibility", eye);
         // `CheckboxListTile`: the box leads and the whole tile toggles.
         let this = cx.entity().downgrade();
         let (tile_this, checked) = (this.clone(), self.include_subfolders);
@@ -322,7 +324,7 @@ mod tests {
     use nexus_core::sessions::model::{AuthMethod, SessionProtocol};
 
     use crate::shell::root::Root;
-    use crate::shell::root::test_support::{modal_count, root_window};
+    use crate::shell::root::test_support::{modal_count, press_and_release, root_window};
 
     fn profile(id: &str, parent: &str, username: &str, password: &str) -> SessionProfile {
         let mut p = SessionProfile::new(id.into(), id.into(), chrono::Local::now().naive_local());
@@ -659,5 +661,36 @@ mod tests {
         assert_eq!(*done.borrow(), [1], "only what was updated");
         assert!(lock(&sessions).storage_warning().is_some(), "the Sessions window says which");
         assert_eq!(root.read_with(cx, |r, _| r.toast_text()), None, "no failure toast");
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_fields_and_the_boxes(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = sessions_of(&root, cx);
+        let (f, _) = tree(&sessions);
+        let (dialog, done) = open(&sessions, &f, cx);
+        cx.simulate_input("me");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("secret");
+        let typed = dialog.read_with(cx, |d, cx| (d.username.read(cx).value().to_string(), d.password.read(cx).value().to_string()));
+        assert_eq!(typed, ("me".to_string(), "secret".to_string()));
+        // The eye, then "Include subfolders".
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "space");
+        assert!(!dialog.read_with(cx, |d, _| d.obscure_password));
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "space");
+        assert!(dialog.read_with(cx, |d, _| d.include_subfolders));
+        // Back over the eye and the two fields to the list of users.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 2);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Backwards from the first stop: Apply is the last, Cancel before it.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 0);
+        assert!(done.borrow().is_empty(), "Cancel changed nothing");
     }
 }

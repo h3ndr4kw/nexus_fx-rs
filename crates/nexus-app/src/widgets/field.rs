@@ -14,6 +14,7 @@ use gpui_component::{Sizable, Size};
 use crate::assets::IconName;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
+use crate::widgets::key_focus::reveal_mark;
 
 /// Makes gpui-component's inputs (text, caret, selection, hint) paint with
 /// the active palette. Call after every change of the app theme.
@@ -123,7 +124,8 @@ impl TextField {
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
-        let focused = self.state.read(cx).focus_handle(cx).contains_focused(window, cx);
+        let handle = self.state.read(cx).focus_handle(cx);
+        let focused = handle.contains_focused(window, cx);
         let border = if self.error {
             p.error
         } else if focused {
@@ -157,6 +159,7 @@ impl RenderOnce for TextField {
                 if self.compact { input.with_size(Size::Size(px(self.text_size / 0.875))) } else { input }
             }))
             .children(self.suffix)
+            .child(reveal_mark(&handle))
     }
 }
 
@@ -206,7 +209,8 @@ impl RenderOnce for Checkbox {
         let click = toggle.clone();
         div()
             .id(self.id)
-            .track_focus(&handle)
+            // A box that only shows a state (its row toggles it) is no stop.
+            .when(on_change.is_some(), |d| d.track_focus(&handle).child(reveal_mark(&handle)))
             .w(px(18.0))
             .h(px(18.0))
             .flex()

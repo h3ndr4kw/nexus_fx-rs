@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -196,7 +196,6 @@ pub struct SnippetEditor {
     description: Entity<InputState>,
     commands: Entity<TextareaState>,
     error: Option<String>,
-    focus: FocusHandle,
 }
 
 impl SnippetEditor {
@@ -218,7 +217,6 @@ impl SnippetEditor {
             description,
             commands,
             error: None,
-            focus: focus.clone(),
         });
         open_modal(window, cx, view, focus);
     }
@@ -287,7 +285,6 @@ impl Render for SnippetEditor {
         let p = cx.global::<Theme>().palette();
         let label = |text: &'static str| div().mt(px(8.0)).mb(px(4.0)).text_size(px(11.5)).text_color(p.dim_text(0.8).hsla()).child(text);
         let body = div()
-            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .child(label("Snippet Name"))
@@ -398,5 +395,48 @@ mod tests {
         assert_eq!(modal_count(&root, cx), 1);
         assert_eq!(Snippets::load(path).items().len(), 5);
         view.update(cx, |v, cx| v.close_all(cx));
+    }
+
+    fn picker(cx: &mut TestAppContext) -> (Entity<Root>, PathBuf, &mut VisualTestContext) {
+        let (root, cx) = root_window(cx);
+        let path = root.read_with(cx, |r, _| r.workspace().paths().snippets_file());
+        let file = path.clone();
+        cx.update(|window, cx| SnippetPicker::open(window, cx, file, |_, _, _| {}));
+        cx.run_until_parked();
+        (root, path, cx)
+    }
+
+    /// Also over the box of commands, where Tab would indent.
+    #[gpui::test]
+    fn a_snippet_is_written_with_the_keyboard_alone(cx: &mut TestAppContext) {
+        let (root, path, cx) = picker(cx);
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 2, "New Snippet opened the editor");
+        cx.simulate_input("mine");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("about");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("uname -a");
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1, "Save closed the editor");
+        let saved = Snippets::load(path);
+        let snippet = saved.items().iter().find(|s| s.name == "mine").expect("the snippet");
+        assert_eq!((snippet.description.as_str(), snippet.script().as_str()), ("about", "uname -a"));
+    }
+
+    #[gpui::test]
+    fn shift_tab_goes_round_the_snippet_editor(cx: &mut TestAppContext) {
+        let (root, path, cx) = picker(cx);
+        click("snippet-new", cx);
+        cx.simulate_input("mine");
+        // Name ← Save ← Cancel ← Commands.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        cx.simulate_input("pwd");
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "space");
+        assert_eq!(modal_count(&root, cx), 1);
+        assert!(Snippets::load(path).items().iter().any(|s| s.name == "mine" && s.script() == "pwd"));
     }
 }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
@@ -120,7 +120,9 @@ pub fn render_sidebar(
         // is no sidebar (owner, 2026-12-21).
 }
 
-/// One sidebar item, which selects `page`; `trailing` sits at its right end.
+/// One sidebar item, which selects `page`: its icon, with `label` as the
+/// tooltip (owner, 2026-12-25: no text, the title bar's switcher names the
+/// page). `trailing` sits at its right end.
 #[allow(clippy::too_many_arguments)]
 fn nav_item(
     page: Page,
@@ -144,6 +146,8 @@ fn nav_item(
         .mx(px(if compact { 6.0 } else { 8.0 }))
         .my(px(2.0))
         .px(px(if compact { 0.0 } else { 11.0 }))
+        // The `+` ends where the counts of the groups under it end.
+        .when(!compact && trailing.is_some(), |d| d.pr(px(2.0)))
         .py(px(7.0))
         .flex()
         .flex_row()
@@ -174,22 +178,18 @@ fn nav_item(
     if compact {
         item.justify_center().child(svg().path(icon.path()).size(px(18.0)).text_color(fg.hsla()))
     } else {
-        let label_color = if selected { p.primary } else { p.primary_text() };
-        item.gap(px(10.0))
-            .child(svg().path(icon.path()).size(px(16.0)).flex_shrink_0().text_color(fg.hsla()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(12.0))
-                    .when(selected, |d| d.debug_selector(move || format!("{label}-selected")).font_weight(FontWeight::SEMIBOLD))
-                    .text_color(label_color.hsla())
-                    .child(label),
-            )
-            .children(trailing)
+        // The tooltip is not on the whole row: `trailing` has its own.
+        item.child(
+            div()
+                .id("nav-item-icon")
+                .flex_1()
+                .min_w_0()
+                .when(selected, |d| d.debug_selector(move || format!("{label}-selected")))
+                .tooltip(dart_tooltip(label))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .child(svg().path(icon.path()).size(px(16.0)).text_color(fg.hsla())),
+        )
+        .children(trailing)
     }
 }
 

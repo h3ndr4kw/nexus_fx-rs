@@ -146,7 +146,7 @@ File Explorer
   sesinya sebagai tab. Tab terbuka diberi titik status sambungan.
 - `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
-- `+` di ujung kanan baris `Terminal`: dialog `New Group`; klik kanan: `New group…` dan
+- Baris `Terminal` hanya ikon, namanya di tooltip *(diminta pemilik, 2026-12-25)*. `+` di ujung kanannya, sejajar dengan jumlah tab grup: dialog `New Group`; klik kanan: `New group…` dan
   `Save open tabs as group…`. `Create` membuka sesi terpilih yang belum punya tab (lebih dari
   sepuluh ditanya dulu). *(Diminta pemilik saat mencoba tahap B.)*
 - Klik segitiga: buka/tutup daftarnya. Klik nama grup: memilih grup itu (§5.1). **Klik ganda** grup: buka semua sesi anggota yang belum
@@ -216,11 +216,11 @@ Satu dialog untuk `New Group` dan `Edit Group`:
 | Sidebar, menu sidebar | `Save open tabs as group…`: dialog dengan sesi semua tab terbuka sudah tercentang |
 | Menu klik kanan tab (tab strip) | `Add to group ▸` daftar grup (yang sudah memuat sesi itu bercentang, klik = tambah/keluarkan) + `New group…` (dialog dengan sesi itu tercentang) |
 | Session Manager, menu klik kanan sesi (juga multi-pilihan) | `Add to group ▸` sama seperti di atas, berlaku untuk semua sesi terpilih; `New group…` |
-| Sidebar, klik kanan grup | `Open all`, `Rename…`, `Edit sessions…`, `Delete…` |
-| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename…` dan `Edit sessions…`: dialog `New Group` dengan sesi tabnya sudah tercentang; `Delete…`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
+| Sidebar, klik kanan grup | `Open all`, `Rename`, `Edit`, `Delete` *(label diminta pemilik, 2026-12-25)* |
+| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename` dan `Edit`: dialog `New Group` dengan sesi tabnya sudah tercentang; `Delete`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
 | Sidebar, klik kanan tab di bawah grup | `Remove from group` (mengeluarkan sesinya dari grup itu, tab tetap terbuka) |
 
-- `Delete…` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).
+- `Delete` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).
 
 ## 7. Broadcast ke grup
 
