@@ -44,7 +44,7 @@ use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
-use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
+use crate::widgets::tab_strip::{TabSlot, close_all_button, new_tab_button, tab_frame, tab_slot};
 
 /// The grid a session opens with; its terminal view resizes it to fit.
 const OPEN_GRID: (u16, u16) = (80, 24);
@@ -508,7 +508,7 @@ impl NexusView {
     }
 
     /// The sidebar's choice: which tabs the strip shows, and the broadcast
-    /// target with it (`Terminal` is all tabs, a group its tabs, `Lainnya`
+    /// target with it (`Terminal` is all tabs, a group its tabs, `Other`
     /// the tabs in no group as they are now).
     pub fn set_filter(&mut self, filter: TabFilter, cx: &mut Context<Self>) {
         match &filter {
@@ -546,7 +546,7 @@ impl NexusView {
         let gone = match &self.filter {
             TabFilter::All => false,
             TabFilter::Group(id) => !readable || groups.get(id).is_none(),
-            // `Lainnya` left the sidebar: no tab is in no group any more.
+            // `Other` left the sidebar: no tab is in no group any more.
             TabFilter::Others => {
                 !readable || hidden_tabs(&TabFilter::Others, &groups.groups(), &strip).len() == strip.len()
             }
@@ -1034,22 +1034,10 @@ impl NexusView {
         .into_any_element()
     }
 
-    fn new_tab_button(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn new_tab_button(&self, pane: Pane, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = if pane == Pane::Right { "nexus-new-tab-right" } else { "nexus-new-tab" };
-        div()
-            .debug_selector(move || id.to_string())
-            .id(id)
-            .flex_shrink_0()
-            .h(px(STRIP_HEIGHT))
-            .w(px(NEW_TAB_WIDTH))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
-            .tooltip(dart_tooltip("New SSH session"))
+        new_tab_button(id, style, (NEW_TAB_WIDTH, STRIP_HEIGHT), 16.0, "New SSH session", p)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.new_session_palette(pane, window, cx)))
-            .child(svg().path(IconName::Add.path()).size(px(16.0)).text_color(p.text.with_alpha(0.8).hsla()))
     }
 
     /// `_buildTabListContent`: the scrolling tabs and, outside them, "+"; or
@@ -1097,7 +1085,7 @@ impl NexusView {
                         .text_color(p.dim_text(0.5).hsla())
                         .child(label),
                 )
-                .child(self.new_tab_button(pane, p, cx));
+                .child(self.new_tab_button(pane, style, p, cx));
         }
         let active = self.tabs.active(pane);
         let pad = list_pad_left(style);
@@ -1128,7 +1116,7 @@ impl NexusView {
                 .pl(px(pad))
                 .children(items),
         )
-        .child(self.new_tab_button(pane, p, cx))
+        .child(self.new_tab_button(pane, style, p, cx))
     }
 
     fn split_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1712,6 +1700,13 @@ mod tests {
         let plus = cx.debug_bounds("nexus-new-tab").expect("the + button");
         assert_eq!(plus.left(), last.right());
         assert_eq!(f32::from(plus.size.width), 36.0);
+        // What lights up under the pointer is a small square around the icon,
+        // on the line of the tab's label.
+        let square = cx.debug_bounds("nexus-new-tab-box").expect("the square of the +");
+        assert_eq!(square.size, gpui::size(px(24.0), px(24.0)));
+        assert_eq!(square.center().x, plus.center().x);
+        let label_line = cx.debug_bounds("nexus-tab-close-2").expect("the close button").center().y;
+        assert!((square.center().y - label_line).abs() <= px(1.0), "{square:?} {label_line:?}");
         // The close button sits at the right edge of a fixed-width tab.
         let close = cx.debug_bounds("nexus-tab-close-2").expect("the close button");
         assert!(close.right() > last.right() - px(16.0));
@@ -2688,7 +2683,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn emptying_lainnya_shows_every_tab_and_sends_nowhere(cx: &mut TestAppContext) {
+    fn emptying_other_shows_every_tab_and_sends_nowhere(cx: &mut TestAppContext) {
         let (_root, view, _ws, _a, cx) = grouped(cx);
         view.update(cx, |v, cx| v.set_filter(TabFilter::Others, cx));
         draw(cx);

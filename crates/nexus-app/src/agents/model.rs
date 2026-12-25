@@ -43,7 +43,7 @@ pub fn by_state(rows: &[AgentRow]) -> Vec<AgentSection> {
         .collect()
 }
 
-/// The rows by group in the order of the sidebar, `Lainnya` last, each group
+/// The rows by group in the order of the sidebar, `Other` last, each group
 /// by state; a group without agents is left out. An agent in two groups is
 /// under the first of them.
 pub fn by_group(rows: &[AgentRow], model: &SidebarModel) -> Vec<AgentSection> {
@@ -96,6 +96,6 @@ mod tests {
         let model = SidebarModel { groups: vec![group("app", &[1, 2]), group("db", &[5]), group("web", &[2, 3])], others: tabs(&[4]) };
         let rows = [row(4, AgentState::Idle), row(1, AgentState::Idle), row(2, AgentState::Waiting), row(3, AgentState::Working)];
         // 2 is in `app` and `web`; no agent runs in `db`.
-        assert_eq!(found(by_group(&rows, &model)), [("app".into(), vec![2, 1]), ("web".into(), vec![3]), ("Lainnya".into(), vec![4])]);
+        assert_eq!(found(by_group(&rows, &model)), [("app".into(), vec![2, 1]), ("web".into(), vec![3]), ("Other".into(), vec![4])]);
     }
 }

@@ -38,7 +38,7 @@ pub struct Selection {
     target: BroadcastTarget,
     custom: HashSet<SessionId>,
     groups: BTreeSet<String>,
-    /// The custom set came from the sidebar (`Lainnya`): emptied, it is
+    /// The custom set came from the sidebar (`Other`): emptied, it is
     /// `None`, not `All`.
     pinned: bool,
 }

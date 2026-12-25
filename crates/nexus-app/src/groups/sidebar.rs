@@ -26,10 +26,10 @@ use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
-/// The id `Lainnya` is folded under.
+/// The id `Other` is folded under.
 pub const OTHERS_ID: &str = "__others";
 
-pub(crate) const OTHERS_LABEL: &str = "Lainnya";
+pub(crate) const OTHERS_LABEL: &str = "Other";
 
 /// What the sidebar shows of the groups: the `+` at the right end of the
 /// `Sessions` heading (none while groups are off) and the section under it.
@@ -39,7 +39,7 @@ pub struct GroupSection {
 }
 
 /// The section: a notice line when there is one; unless groups are off, the
-/// groups with their open tabs and `Lainnya`, and the `+` for a new group.
+/// groups with their open tabs and `Other`, and the `+` for a new group.
 pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>) -> GroupSection {
     let ws = root.workspace().clone();
     let groups = ws.groups();
@@ -293,7 +293,7 @@ fn connection_item(root: &Root, session: SessionId, cx: &mut Context<Root>) -> M
 }
 
 /// A tab under a group; `remove_from` is the group a right-click takes
-/// its session out of (`None` under `Lainnya`).
+/// its session out of (`None` under `Other`).
 #[allow(clippy::too_many_arguments)]
 fn tab_row(
     group: &str,
@@ -337,7 +337,7 @@ fn filter_for(id: &str) -> TabFilter {
     if id == OTHERS_ID { TabFilter::Others } else { TabFilter::Group(id.to_string()) }
 }
 
-/// Picks the group `id` (or `Lainnya`) in the sidebar.
+/// Picks the group `id` (or `Other`) in the sidebar.
 fn pick(root: &mut Root, id: &str, cx: &mut Context<Root>) {
     let filter = filter_for(id);
     root.nexus().clone().update(cx, |view, cx| view.set_filter(filter, cx));
@@ -544,7 +544,7 @@ fn dialog(mode: GroupDialogMode) -> impl Fn(&mut Root, &mut Window, &mut Context
     }
 }
 
-/// The tabs in no group, as `Lainnya` lists them.
+/// The tabs in no group, as `Other` lists them.
 fn other_tabs(root: &Root, cx: &App) -> Vec<TabRow> {
     let groups = root.workspace().groups();
     let groups = groups.lock().unwrap_or_else(|e| e.into_inner());
@@ -552,7 +552,7 @@ fn other_tabs(root: &Root, cx: &App) -> Vec<TabRow> {
 }
 
 /// Right-click on a group: `Open all`, `Rename`, `Edit`, `Delete`.
-/// `Lainnya` has the same menu (owner, 2026-12-24) but is no group yet: a
+/// `Other` has the same menu (owner, 2026-12-24) but is no group yet: a
 /// name or other sessions make a new group of it, and since it is there while
 /// a tab is in no group, deleting it closes those tabs.
 fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
@@ -584,7 +584,7 @@ fn group_menu(root: &mut Root, id: &str, name: &str, at: Point<Pixels>, blocked:
     show_menu(at, items, window, cx);
 }
 
-/// `Delete` on `Lainnya`: asks, then closes its `tabs`; their sessions stay.
+/// `Delete` on `Other`: asks, then closes its `tabs`; their sessions stay.
 fn ask_close_tabs(root: &Root, tabs: &[TabRow], window: &mut Window, cx: &mut Context<Root>) {
     let question = match tabs.len() {
         1 => format!("Close the tab in \"{OTHERS_LABEL}\"? Its session is not deleted."),
@@ -945,8 +945,8 @@ mod tests {
         view.read_with(cx, |v, _| v.sidebar_pick().clone())
     }
 
-    /// Two tabs in no group: the row of `Lainnya`, then the rows of the tabs.
-    fn two_in_lainnya(ws: &Workspace, view: &Entity<NexusView>, cx: &mut VisualTestContext) -> [String; 3] {
+    /// Two tabs in no group: the row of `Other`, then the rows of the tabs.
+    fn two_in_other(ws: &Workspace, view: &Entity<NexusView>, cx: &mut VisualTestContext) -> [String; 3] {
         let (s1, s2) = (session(ws, "a1"), session(ws, "a2"));
         let (t1, t2) = (open(view, &s1, cx), open(view, &s2, cx));
         let rows = [
@@ -962,7 +962,7 @@ mod tests {
     #[gpui::test]
     fn the_row_clicked_last_is_the_only_one_lit(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let [others, tab1, tab2] = two_in_lainnya(&ws, &view, cx);
+        let [others, tab1, tab2] = two_in_other(&ws, &view, cx);
         let s3 = session(&ws, "b1");
         let t3 = open(&view, &s3, cx);
         let app = group(&ws, "app", &[&s3]);
@@ -979,7 +979,7 @@ mod tests {
     #[gpui::test]
     fn a_tab_picked_in_the_strip_or_by_key_takes_the_highlight(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let rows = two_in_lainnya(&ws, &view, cx);
+        let rows = two_in_other(&ws, &view, cx);
         let [others, tab1, tab2] = rows.clone();
         // The second tab is in front already: a press on it picks it too.
         for (strip, row) in [("nexus-tab-1", &tab2), ("nexus-tab-0", &tab1)] {
@@ -1002,7 +1002,7 @@ mod tests {
     #[gpui::test]
     fn a_folded_group_is_lit_for_the_tab_it_hides(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let rows = two_in_lainnya(&ws, &view, cx);
+        let rows = two_in_other(&ws, &view, cx);
         click(rows[1].clone(), cx);
         click(format!("group-fold-{OTHERS_ID}"), cx);
         assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[0]));
@@ -1080,7 +1080,7 @@ mod tests {
     #[gpui::test]
     fn the_tab_in_front_is_lit_alone_while_every_tab_shows(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let rows = two_in_lainnya(&ws, &view, cx);
+        let rows = two_in_other(&ws, &view, cx);
         assert_eq!(lit(&rows, cx), std::slice::from_ref(&rows[2]));
         click("title-terminal".into(), cx);
         assert!(lit(&rows, cx).is_empty());
@@ -1103,7 +1103,7 @@ mod tests {
     #[gpui::test]
     fn a_lit_row_keeps_its_fill_under_the_mouse(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let [others, tab1, _] = two_in_lainnya(&ws, &view, cx);
+        let [others, tab1, _] = two_in_other(&ws, &view, cx);
         let s3 = session(&ws, "b1");
         let member = format!("group-member-{}-{s3}", group(&ws, "app", &[&s3]));
         assert!(shown(member.clone(), cx));
@@ -1121,7 +1121,7 @@ mod tests {
     #[gpui::test]
     fn a_group_that_lights_up_does_not_shift(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
-        let rows = two_in_lainnya(&ws, &view, cx);
+        let rows = two_in_other(&ws, &view, cx);
         let square = |cx: &mut VisualTestContext| cx.debug_bounds("group-mark-__others").expect("the square").left();
         let before = square(cx);
         click(rows[0].clone(), cx);
@@ -1130,9 +1130,9 @@ mod tests {
         done(&view, cx);
     }
 
-    // The owner, 2026-12-24: the right button on `Lainnya` is the menu of a group.
+    // The owner, 2026-12-24: the right button on `Other` is the menu of a group.
     #[gpui::test]
-    fn lainnya_has_the_menu_of_a_group(cx: &mut TestAppContext) {
+    fn other_has_the_menu_of_a_group(cx: &mut TestAppContext) {
         let (root, ws, view, cx) = setup(cx);
         let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
         for s in [&s1, &s2] {
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rename_and_edit_sessions_on_lainnya_make_a_group_of_its_tabs(cx: &mut TestAppContext) {
+    fn rename_and_edit_sessions_on_other_make_a_group_of_its_tabs(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let (s1, s2, s3) = (session(&ws, "a1"), session(&ws, "b1"), session(&ws, "b2"));
         group(&ws, "app", &[&s1]);
@@ -1178,7 +1178,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn delete_on_lainnya_asks_and_closes_its_tabs_alone(cx: &mut TestAppContext) {
+    fn delete_on_other_asks_and_closes_its_tabs_alone(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let (s1, s2) = (session(&ws, "a1"), session(&ws, "b1"));
         let t1 = open(&view, &s1, cx);

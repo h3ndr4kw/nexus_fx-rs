@@ -145,10 +145,10 @@ Not there yet, though the Dart app's screen has them:
 - **Session groups (the owner's, not Dart's):** groups of sessions from any folder, kept in `groups.nxgroups` in the
   sessions folder (so OneDrive carries them to other PCs). Under `Sessions` the sidebar lists each group with its open
   tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total; the
-  right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (it has the
+  right button on a session offers `Connect` or `Disconnect`, as it is), then `Other` for tabs in no group (it has the
   menu of a group: a name or other sessions make a new group of it, and `Delete` closes its tabs); the `+` in the
   `Sessions` heading makes one (its sessions open), the coloured square before its name folds a group (each group keeps its colour, one of six), a double-click opens a group's sessions, and
-  a right-click renames, edits or deletes it. Picking a group (or `Lainnya`) shows only its tabs in the strip and makes
+  a right-click renames, edits or deletes it. Picking a group (or `Other`) shows only its tabs in the strip and makes
   it the broadcast target; a click on `Terminal` in the title bar while it is shown gives back every tab and targets all. The row picked last is the one highlighted: a tab
   or a member takes the highlight from its group, which stays the filter and the target. The Command Pane's node picker
   can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu

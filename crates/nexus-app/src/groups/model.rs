@@ -20,12 +20,12 @@ pub struct TabRow {
 pub struct GroupRow {
     pub id: String,
     pub name: String,
-    /// `None` for `Lainnya`.
+    /// `None` for `Other`.
     pub color: Option<GroupColor>,
     pub tabs: Vec<TabRow>,
 }
 
-/// The sidebar's groups, then `others` (`Lainnya`): tabs in no group.
+/// The sidebar's groups, then `others` (`Other`): tabs in no group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidebarModel {
     pub groups: Vec<GroupRow>,
@@ -58,7 +58,7 @@ pub enum TabFilter {
     All,
     /// The tabs of one group, by id.
     Group(String),
-    /// `Lainnya`: the tabs in no group.
+    /// `Other`: the tabs in no group.
     Others,
 }
 
@@ -66,7 +66,7 @@ pub enum TabFilter {
 /// that row and not the group around it (owner, 2026-12-22 and 2026-12-24).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SidebarPick {
-    /// The row of the tab filter: `Terminal`, a group or `Lainnya`.
+    /// The row of the tab filter: `Terminal`, a group or `Other`.
     #[default]
     Filter,
     /// The tab in front.

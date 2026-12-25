@@ -14,6 +14,11 @@ pub const DOT_SIZE: f32 = 8.0;
 pub const DOT_GAP: f32 = 8.0;
 /// Width of the "+" button: the 16 px icon and its 10 px padding.
 pub const NEW_TAB_WIDTH: f32 = 36.0;
+/// The square around the "+" that lights up under the pointer; the button
+/// itself is the whole slot.
+pub const NEW_TAB_BOX: f32 = 24.0;
+/// The strip above an attached tab. Its label is centred below it.
+pub const ATTACHED_TOP: f32 = 6.0;
 /// Narrowest a tab gets before the strip scrolls instead.
 pub const MIN_TAB_WIDTH: f32 = 110.0;
 /// What the strip keeps free per tab when it shares its width out.
@@ -135,7 +140,7 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
             look.radius_bottom = 6.0;
         }
         TabStyle::Attached => {
-            look.margin = [6.0, 0.0, 0.0, 2.0];
+            look.margin = [ATTACHED_TOP, 0.0, 0.0, 2.0];
             look.pad_left = 12.0;
             look.pad_right = 8.0;
             look.radius_top = 6.0;
@@ -195,9 +200,11 @@ pub fn close_all_look(style: TabStyle, p: &AppPalette) -> CloseAllLook {
     }
 }
 
-/// Left padding of the tab list (`ListView.padding`): 4 in pill, else 0.
+/// Left padding of the tab list (`ListView.padding`): 4, and 0 in classic,
+/// whose tabs begin at the edge. In attached it is 0 in Dart, where the first
+/// tab nearly touches the panel's border (owner, 2026-12-25).
 pub fn list_pad_left(style: TabStyle) -> f32 {
-    if style == TabStyle::Pill { 4.0 } else { 0.0 }
+    if style == TabStyle::Classic { 0.0 } else { 4.0 }
 }
 
 #[cfg(test)]
@@ -380,9 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn only_pill_pads_the_list() {
+    fn classic_alone_begins_at_the_edge() {
         assert_eq!(list_pad_left(TabStyle::Pill), 4.0);
         assert_eq!(list_pad_left(TabStyle::Classic), 0.0);
-        assert_eq!(list_pad_left(TabStyle::Attached), 0.0);
+        // The first tab is as far from the panel's left edge as from its top.
+        let [top, _, _, left] = look(TabStyle::Attached, true, false).margin;
+        assert_eq!((list_pad_left(TabStyle::Attached) + left, top), (6.0, 6.0));
     }
 }

@@ -179,7 +179,7 @@ pub struct Root {
     _agent_sounds: Entity<AgentSounds>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
-    /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Lainnya`);
+    /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Other`);
     /// kept while the app runs, never saved.
     group_collapsed: HashSet<String>,
 }

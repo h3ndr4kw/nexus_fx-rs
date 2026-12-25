@@ -108,6 +108,7 @@ fn the_page_starts_with_one_local_tab_of_two_panes(cx: &mut TestAppContext) {
     // One tab: no Close All; the strip is 38 high.
     assert!(cx.debug_bounds("fe-close-all").is_none());
     assert_eq!(cx.debug_bounds("fe-new-tab").unwrap().size, gpui::size(px(34.0), px(38.0)));
+    assert_eq!(cx.debug_bounds("fe-new-tab-box").unwrap().size, gpui::size(px(24.0), px(24.0)));
     assert_eq!(cx.debug_bounds("fe-status-text").map(|b| b.size.height > px(0.0)), Some(true));
 }
 

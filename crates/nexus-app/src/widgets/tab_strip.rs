@@ -12,7 +12,7 @@ use gpui::{
 use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
-use crate::nexus::tab_strip::{Side, TabLook, close_all_look};
+use crate::nexus::tab_strip::{ATTACHED_TOP, NEW_TAB_BOX, Side, TabLook, close_all_look};
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::AppPalette;
 
@@ -156,6 +156,45 @@ pub fn tab_frame(style: TabStyle, height: f32, p: &AppPalette, row: impl IntoEle
     } else {
         frame.border_b_1().border_color(p.input_border.hsla()).child(row).into_any_element()
     }
+}
+
+/// The "+" after the last tab, a slot of `size`; the caller adds the click.
+/// In Dart the whole slot lights up under the pointer, from the panel's top
+/// to the strip's edge; here a small square around the icon does, on the line
+/// of the tabs' labels (owner, 2026-12-25).
+pub fn new_tab_button(
+    id: &'static str,
+    style: TabStyle,
+    size: (f32, f32),
+    icon_size: f32,
+    tooltip: &'static str,
+    p: &AppPalette,
+) -> Stateful<Div> {
+    let lit = p.text.with_alpha(0.1);
+    div()
+        .debug_selector(move || id.to_string())
+        .id(id)
+        .group(id)
+        .flex_shrink_0()
+        .w(px(size.0))
+        .h(px(size.1))
+        .when(style == TabStyle::Attached, |d| d.pt(px(ATTACHED_TOP)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .tooltip(dart_tooltip(tooltip))
+        .child(
+            div()
+                .debug_selector(move || format!("{id}-box"))
+                .size(px(NEW_TAB_BOX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .group_hover(id, move |s| s.bg(lit.hsla()))
+                .child(svg().path(IconName::Add.path()).size(px(icon_size)).text_color(p.text.with_alpha(0.8).hsla())),
+        )
 }
 
 /// `StyledCloseAllButton`.

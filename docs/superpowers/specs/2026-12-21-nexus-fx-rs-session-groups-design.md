@@ -134,14 +134,14 @@ Terminal                 +
       kng1-app02
       kng1-app02 #2
   ■ prod-db         0
-  ■ Lainnya         2
+  ■ Other           2
       LOCAL
       web-01
 File Explorer
 ```
 
 - Tiap grup: kotak berwarna seperti di herdr (§4.2; klik = buka/tutup; pengganti segitiga, diminta pemilik
-  2026-12-25; `Lainnya` abu-abu), nama, dan `terbuka/total`: anggota yang punya tab dari anggota
+  2026-12-25; `Other` abu-abu), nama, dan `terbuka/total`: anggota yang punya tab dari anggota
   yang dikenal PC ini (dua tab satu sesi dihitung sekali). **Diminta pemilik (2026-12-21): grup yang
   belum dibuka tidak boleh terlihat kosong.** Sebelumnya: jumlah tab terbuka anggotanya. Status buka/tutup diingat
   selama aplikasi berjalan (tidak disimpan).
@@ -149,7 +149,7 @@ File Explorer
   tab strip (kiri lalu kanan). Tab yang masuk dua grup tampil di keduanya.
 - Lalu anggota yang belum punya tab, redup, urut daftar sesi. Klik: memilih grup itu dan membuka
   sesinya sebagai tab. Tab terbuka diberi titik status sambungan.
-- `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
+- `Other` (sampai 2026-12-25 `Lainnya`; diganti atas permintaan pemilik): tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
 - **Judul `Sessions` di atas grup adalah teks biasa, bukan tombol (diputuskan pemilik, 2026-12-25)**: abu-abu redup, tidak bisa diklik atau tersorot. Hanya `+` di ujung kanannya yang tombol, berwarna sama, sejajar dengan jumlah tab grup: dialog `New Session Group`; klik kanan: `New group…` dan
   `Save open tabs as group…`. `Create` membuka sesi terpilih yang belum punya tab (lebih dari
@@ -161,7 +161,7 @@ File Explorer
 
 ### 5.1 Grup terpilih dan tab strip
 
-- Yang terpilih satu dari: `Terminal` (awal, semua tab; tanpa baris di sidebar sejak 2026-12-25), satu grup, atau `Lainnya`. Barisnya tersorot seperti
+- Yang terpilih satu dari: `Terminal` (awal, semua tab; tanpa baris di sidebar sejak 2026-12-25), satu grup, atau `Other`. Barisnya tersorot seperti
   item sidebar terpilih. Pilihan diingat selama aplikasi berjalan (tidak disimpan).
 - **Yang tersorot hanya baris yang terakhir dipilih (diputuskan pemilik, 2026-12-22 dan 2026-12-24).**
   Memilih atau membuka sebuah tab (di sidebar, tab strip, atau dengan pintasan) memindahkan sorotan
@@ -169,9 +169,9 @@ File Explorer
   tetap mengikuti grupnya. *(Keputusan Claude.)* Grup yang dilipat tersorot mewakili tabnya yang tidak
   terlihat, dan selama semua tab tampil hanya tab itu yang tersorot.
 - Tab strip (panel kiri dan kanan saat split) hanya menampilkan tab yang lolos pilihan: `Terminal`
-  semua tab, grup tab anggotanya, `Lainnya` tab tanpa grup. Urutan, judul, dan tombolnya tidak
+  semua tab, grup tab anggotanya, `Other` tab tanpa grup. Urutan, judul, dan tombolnya tidak
   berubah; tab yang tersembunyi tetap tersambung dan tetap tampil di bawah grupnya di sidebar.
-- Memilih: klik `Terminal` di title bar saat halamannya sudah tampil *(keputusan Claude; `Alt+2` tidak, karena target broadcast ikut berubah)*, klik nama grup atau `Lainnya`, atau klik tab di bawah grup di
+- Memilih: klik `Terminal` di title bar saat halamannya sudah tampil *(keputusan Claude; `Alt+2` tidak, karena target broadcast ikut berubah)*, klik nama grup atau `Other`, atau klik tab di bawah grup di
   sidebar *(keputusan Claude: memilih grup tempat baris itu, lalu pindah ke tabnya)*.
 - Bila tab aktif sebuah panel tersembunyi, tab pertama yang tampil di panel itu menjadi aktif.
 - Grup terpilih tanpa tab terbuka: tab strip kosong dengan tulisan
@@ -222,7 +222,7 @@ Satu dialog untuk `New Session Group` (nama judulnya dari pemilik, 2026-12-25) d
 | Menu klik kanan tab (tab strip) | `Add to group ▸` daftar grup (yang sudah memuat sesi itu bercentang, klik = tambah/keluarkan) + `New group…` (dialog dengan sesi itu tercentang) |
 | Session Manager, menu klik kanan sesi (juga multi-pilihan) | `Add to group ▸` sama seperti di atas, berlaku untuk semua sesi terpilih; `New group…` |
 | Sidebar, klik kanan grup | `Open all`, `Rename`, `Edit`, `Delete` *(label diminta pemilik, 2026-12-25)* |
-| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename` dan `Edit`: dialog `New Session Group` dengan sesi tabnya sudah tercentang; `Delete`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
+| Sidebar, klik kanan `Other` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename` dan `Edit`: dialog `New Session Group` dengan sesi tabnya sudah tercentang; `Delete`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
 | Sidebar, klik kanan tab di bawah grup | `Remove from group` (mengeluarkan sesinya dari grup itu, tab tetap terbuka) |
 
 - `Delete` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).
@@ -230,8 +230,8 @@ Satu dialog untuk `New Session Group` (nama judulnya dari pemilik, 2026-12-25) d
 ## 7. Broadcast ke grup
 
 - **Target mengikuti pilihan sidebar (diputuskan pemilik):** memilih grup membuat target `Groups`
-  dengan grup itu; memilih `Terminal` membuat target `All`; *(keputusan Claude)* memilih `Lainnya`
-  membuat target pilihan sendiri berisi tab `Lainnya` saat itu. Mengubah target di pemilih node
+  dengan grup itu; memilih `Terminal` membuat target `All`; *(keputusan Claude)* memilih `Other`
+  membuat target pilihan sendiri berisi tab `Other` saat itu. Mengubah target di pemilih node
   sesudahnya tidak mengubah pilihan sidebar; memilih lagi di sidebar menimpa target. Dengan begitu
   yang tampil di layar sama dengan yang dikirimi, kecuali pemakai sengaja mengubahnya.
 - `Broadcast all` = `All nodes` di pemilih node: semua tab, termasuk yang tersembunyi filter.
@@ -281,7 +281,7 @@ Tiap tahap bisa dipakai dan di-merge sendiri.
   deteksi salinan konflik, aturan nama, terjemahan grup → tab (gabungan,
   tanpa ganda, urutan), `Selection` untuk semua aturan di §7; store sesi tidak menyentuh
   `groups.nxgroups`.
-- App (gpui): sidebar menampilkan grup/`Lainnya` dan klik pindah tab; klik ganda membuka anggota
+- App (gpui): sidebar menampilkan grup/`Other` dan klik pindah tab; klik ganda membuka anggota
   (dan bertanya di atas sepuluh); dialog: pencarian tidak melepas centang, nama kembar ditolak;
   menu `Add to group`; pemilih node mencentang dua grup lalu mengirim ke gabungannya; memilih
   grup menyaring tab strip kedua panel dan mengubah target broadcast, `Terminal` mengembalikan

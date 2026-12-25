@@ -431,8 +431,7 @@ impl RunbookSidebar {
 
     fn tab_bar(&self, look: &Look, p: &'static AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let style = look.tab_style;
-        let pad = if style == TabStyle::Pill { 4.0 } else { 0.0 };
-        let _ = list_pad_left;
+        let pad = list_pad_left(style);
         let mut slots: Vec<AnyElement> = Vec::new();
         let files_active = self.active == 0;
         let mut files_look = tab_metrics(style, files_active, self.hovered_tab == Some(0), p, p.background);

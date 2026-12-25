@@ -22,7 +22,7 @@ use crate::shell::title_bar::dart_tooltip;
 use crate::terminal::view::WHEEL_PX_PER_LINE;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
+use crate::widgets::tab_strip::{TabSlot, close_all_button, new_tab_button, tab_frame, tab_slot};
 
 /// `TabStripMetrics` of the File Explorer.
 pub const STRIP_HEIGHT: f32 = 38.0;
@@ -137,20 +137,9 @@ impl ExplorerPage {
                 .into_any_element()
             })
             .collect();
-        let new_tab = div()
-            .debug_selector(|| "fe-new-tab".to_string())
-            .id("fe-new-tab")
-            .flex_shrink_0()
-            .h(px(STRIP_HEIGHT))
-            .w(px(NEW_TAB_WIDTH))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(p.text.with_alpha(0.06).hsla()))
-            .tooltip(dart_tooltip("New File Explorer Tab (Ctrl+T)"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_for_new_tab(window, cx)))
-            .child(icon(IconName::Add, 18.0, p.text.with_alpha(0.8)));
+        let new_tab =
+            new_tab_button("fe-new-tab", style, (NEW_TAB_WIDTH, STRIP_HEIGHT), 18.0, "New File Explorer Tab (Ctrl+T)", p)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_for_new_tab(window, cx)));
         let list = div()
             .debug_selector(|| "fe-tab-list".to_string())
             .flex_1()

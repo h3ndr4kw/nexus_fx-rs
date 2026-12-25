@@ -188,7 +188,7 @@ Idle 1
   seperti tab strip (kiri lalu kanan). Ikon, tanda status, dan tooltip sama dengan di tab.
 - Judulnya abu-abu seperti `Sessions`, dengan jumlah agent di sampingnya dan ikon jam di ujung kanan, seperti
   herdr-app *(diminta pemilik 2026-12-25)*. Seperti di herdr, jam itu tombol urutan: `Priority` (per status, awalnya
-  ini) atau `By group` (per grup sesuai urutan sidebar, `Lainnya` terakhir; di dalam grup per status; agent di dua
+  ini) atau `By group` (per grup sesuai urutan sidebar, `Other` terakhir; di dalam grup per status; agent di dua
   grup hanya di grup pertama). Kuncinya `agents_by_group`, hanya ditulis saat `By group`.
 - Tiap baris menampilkan sudah berapa lama agent berada di statusnya: `<1m`, `11m`, `2h`, `3d`, dibulatkan
   ke bawah. Sama dengan herdr-app 0.1.21 *(diminta pemilik 2026-12-25)*, kecuali waktunya tidak disimpan
