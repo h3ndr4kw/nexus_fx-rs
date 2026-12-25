@@ -143,7 +143,7 @@ pub struct Root {
     /// The window's key focus when nothing else holds it; global shortcuts
     /// are caught on its element.
     focus: FocusHandle,
-    /// Focus of the sidebar card (`_sidebarFocusNode`) and the item the
+    /// Focus of the sidebar (`_sidebarFocusNode`) and the item the
     /// keyboard is on (`_sidebarIndex`).
     sidebar_focus: FocusHandle,
     /// Around the modal on top: Tab stays inside it.

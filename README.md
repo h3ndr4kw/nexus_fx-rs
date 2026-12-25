@@ -136,7 +136,7 @@ Not there yet, though the Dart app's screen has them:
   to newer, `Esc` closes.
 - **Layout (the owner's, not Dart's):** the title bar has Terminal and File Explorer buttons beside the app's name,
   and Settings right of the full screen button; the left sidebar lists only `Sessions` (a heading, with the groups under it), and the
-  File Explorer page has no sidebar. The space around the panels is 5 px everywhere, the title bar's page buttons included.
+  File Explorer page has no sidebar. The sidebar has no card: no fill and no border, it lies on the window. The space around the panels is 5 px everywhere, the title bar's page buttons included.
   Session tabs start as `Attached` (Dart: `Pill`), and there are three themes
   Dart lacks: `Zed One Dark` and `Zed One Light` (Zed's default themes) and `Herdr` (herdr-app's default dark theme, its
   terminal colours included). The exe carries the app icon (`crates/nexus-app/assets/app.ico`,

@@ -81,7 +81,9 @@ const SESSIONS: &str = "Sessions";
 /// How long the pointer rests on an icon-only item before its name shows.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 
-/// The sidebar card (`_buildSidebar` / `_buildSidebarItemTile`).
+/// The sidebar (`_buildSidebar` / `_buildSidebarItemTile`). Dart draws it as
+/// a card; here it has no fill and no border and lies on the window, so that
+/// the page is the only sheet (owner, 2026-12-26).
 /// `focused` is the keyboard-focused item while the sidebar has focus.
 /// `terminal_selected`: the Terminal page with every tab is shown, which the
 /// compact sidebar's item is lit for.
@@ -115,11 +117,7 @@ pub fn render_sidebar(
         .flex()
         .flex_col()
         .pt(px(8.0))
-        .rounded(px(8.0))
         .overflow_hidden()
-        .bg(p.surface_secondary().hsla())
-        .border_1()
-        .border_color(p.input_border.with_alpha(0.6).hsla())
         .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
         .child(if compact {
@@ -267,7 +265,7 @@ mod tests {
         use crate::theme::palette::{Cf, palette};
         use nexus_core::settings::AppTheme;
         let p = palette(AppTheme::Antigravity);
-        let drawn = Cf::from(heading_color(p)).over(p.surface_secondary().into()).to_rgba8();
+        let drawn = Cf::from(heading_color(p)).over(p.background.into()).to_rgba8();
         for (got, want) in [(drawn.r, 0x69), (drawn.g, 0x6A), (drawn.b, 0x6D)] {
             assert!(u8::abs_diff(got, want) <= 5, "{drawn:?}");
         }

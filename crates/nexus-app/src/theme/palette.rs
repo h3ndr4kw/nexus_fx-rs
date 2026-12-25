@@ -619,7 +619,8 @@ mod tests {
         for (theme, p) in all() {
             let squares = GroupColor::ALL.map(|c| p.group_color(c));
             for (i, square) in squares.iter().enumerate() {
-                let r = ratio(*square, p.surface_secondary());
+                // The sidebar lies on the window.
+                let r = ratio(*square, p.background);
                 assert!(r >= NON_TEXT_MINIMUM, "{}: square {i} is {r:.2}:1", theme.dart_name());
                 assert!(!squares[..i].contains(square), "{}: square {i} twice", theme.dart_name());
             }
