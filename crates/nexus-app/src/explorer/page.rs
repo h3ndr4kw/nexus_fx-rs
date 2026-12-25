@@ -25,7 +25,7 @@ use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, HelpDialog, 
 use crate::explorer::model::{Pane, Prefs, Side, Tab, dual_widths, long_label, share_after_drag, stored_password, top_for, wheel_rows};
 use crate::explorer::picker::NodePicker;
 use crate::shell::root::{Page, Root};
-use crate::widgets::menu::{MenuItem, show_popup_menu};
+use crate::widgets::menu::{MenuButton, MenuItem, show_popup_menu};
 
 /// How a status message is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +78,8 @@ pub struct ExplorerPage {
     pub(super) cli_keyboard: bool,
     /// Downloads for the clipboard: what each is to put there.
     pub(super) clipboard_jobs: std::collections::HashMap<u64, Vec<std::path::PathBuf>>,
+    /// What was cut on a node, until it is pasted.
+    pub(super) node_cut: Option<crate::explorer::clipboard::NodeCut>,
     /// Starts the programs files are opened with.
     pub(super) launcher: Arc<dyn Launcher>,
     /// Which of the editors the menus offer are installed, once looked for.
@@ -146,6 +148,7 @@ impl ExplorerPage {
             refocus_terminal: false,
             cli_keyboard: false,
             clipboard_jobs: Default::default(),
+            node_cut: None,
             launcher: Arc::new(System),
             editors: HashMap::new(),
             compare_mark: None,
@@ -824,6 +827,41 @@ impl ExplorerPage {
         }
     }
 
+    /// Cut, Copy, Rename and Delete, as buttons at the top of a row's menu.
+    /// The tooltip has the key and the number of items: the names under the
+    /// icons have no room for them.
+    fn file_buttons(&self, side: Side, cx: &mut Context<Self>) -> MenuItem {
+        let count = self.targets(side).len();
+        let items = if count > 1 { format!(" {count} items") } else { String::new() };
+        let button = |label: &'static str, icon: IconName, hint: String, enabled: bool, run: fn(&mut Self, Side, &mut Window, &mut Context<Self>)| {
+            let this = cx.entity().downgrade();
+            MenuButton {
+                label: label.into(),
+                icon: icon.file_path(),
+                hint: hint.into(),
+                enabled,
+                danger: false,
+                on_click: Rc::new(move |window, cx| {
+                    let _ = this.update(cx, |this, cx| run(this, side, window, cx));
+                }),
+            }
+        };
+        let one = count == 1;
+        let rename = if one { "Rename (R)" } else { "Rename takes one item at a time" };
+        let mut delete = button("Delete", IconName::DeleteOutline, format!("Delete{items} (Del)"), true, |this, side, window, cx| {
+            this.ask_delete(side, window, cx)
+        });
+        delete.danger = true;
+        MenuItem::Buttons(vec![
+            button("Cut", IconName::ContentCut, format!("Cut{items} (Ctrl+X)"), true, |this, side, _, cx| this.cut_to_clipboard(side, cx)),
+            button("Copy", IconName::CopyRounded, format!("Copy{items} to Clipboard (Ctrl+C)"), true, |this, side, _, cx| {
+                this.copy_to_clipboard(side, cx)
+            }),
+            button("Rename", IconName::EditOutlined, rename.to_string(), one, |this, side, window, cx| this.ask_rename(side, window, cx)),
+            delete,
+        ])
+    }
+
     /// The right button on row `index`: the row becomes the cursor row
     /// unless it is marked, and its menu opens.
     pub(super) fn row_menu(&mut self, side: Side, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -842,6 +880,9 @@ impl ExplorerPage {
             pane.state.focus_index(index);
         }
         let mut items = Vec::new();
+        if !entry.is_parent() {
+            items.extend([self.file_buttons(side, cx), MenuItem::Divider]);
+        }
         let (open_label, open_icon) =
             if entry.is_dir { ("Open", IconName::Folder) } else { ("Open / View", IconName::InsertDriveFileOutlined) };
         let opened = entry.clone();
@@ -866,9 +907,6 @@ impl ExplorerPage {
             }
             let suffix = if targets.len() > 1 { format!(" ({} items)", targets.len()) } else { String::new() };
             let paths: Vec<String> = targets.iter().map(|e| e.path.clone()).collect();
-            items.push(self.menu_item(cx, format!("Copy to Clipboard{suffix}"), Some(IconName::CopyRounded), Some("Ctrl+C"), true, move |this, _, cx| {
-                this.copy_to_clipboard(side, cx)
-            }));
             items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
                 this.copy_paths(paths.clone(), cx)
             }));
@@ -878,10 +916,6 @@ impl ExplorerPage {
             }));
             items.push(self.menu_item(cx, format!("Move to {other}{suffix}"), Some(IconName::DriveFileMoveOutlined), Some("M"), true, move |this, window, cx| {
                 this.ask_transfer(side, true, window, cx)
-            }));
-            let one = targets.len() == 1;
-            items.push(self.menu_item(cx, "Rename", Some(IconName::EditOutlined), Some("R"), one, move |this, window, cx| {
-                this.ask_rename(side, window, cx)
             }));
             let label = if marked { "Unmark" } else { "Mark" };
             items.push(self.menu_item(cx, label, Some(IconName::Check), Some("Space"), true, move |this, _, cx| {
@@ -901,9 +935,6 @@ impl ExplorerPage {
                 items.push(self.menu_item(cx, "Extract Here", Some(IconName::ArchiveOutlined), Some("X"), true, move |this, window, cx| {
                     this.ask_extract(side, window, cx)
                 }));
-            }
-            if !compare_group {
-                items.push(MenuItem::Divider);
             }
             if compare_group {
                 let mark = self.compare_mark.clone();
@@ -929,21 +960,23 @@ impl ExplorerPage {
                         this.select_for_compare(side, cx)
                     }));
                 }
-                items.push(MenuItem::Divider);
             }
-            let mut delete = self.menu_item(cx, format!("Delete{suffix}"), Some(IconName::DeleteOutline), Some("Del"), true, move |this, window, cx| {
-                this.ask_delete(side, window, cx)
-            });
-            if let MenuItem::Action { danger, .. } = &mut delete {
-                *danger = true;
-            }
-            items.push(delete);
         }
-        if !items.is_empty() {
-            items.push(MenuItem::Divider);
-        }
+        items.push(MenuItem::Divider);
         items.extend(self.new_items(side, cx));
         items.push(self.menu_item(cx, "Refresh", Some(IconName::Refresh), None, true, move |this, _, cx| this.refresh(side, cx)));
+        // Windows knows nothing of a node's files.
+        if cfg!(windows) && !entry.is_parent() && self.tab().pane(side).target.is_local() {
+            items.extend([
+                MenuItem::Divider,
+                self.menu_item(cx, "Show in Windows File Explorer", Some(IconName::FolderOpen), None, true, move |this, _, cx| {
+                    this.show_in_explorer(side, cx)
+                }),
+                self.menu_item(cx, "Properties", Some(IconName::InfoOutline), Some("Alt+Enter"), true, move |this, _, cx| {
+                    this.show_properties(side, cx)
+                }),
+            ]);
+        }
         Some(items)
     }
 
@@ -1128,6 +1161,12 @@ impl ExplorerPage {
             return true;
         }
         if m.alt {
+            if key == "enter" && !ctrl && !m.shift {
+                if !e.is_held {
+                    self.show_properties(side, cx);
+                }
+                return true;
+            }
             return false;
         }
         if ctrl {
@@ -1144,6 +1183,7 @@ impl ExplorerPage {
                 ("s", true) => self.show_appearance(window, cx),
                 ("j", false) => self.ask_merge(side, window, cx),
                 ("c", false) => self.copy_to_clipboard(side, cx),
+                ("x", false) => self.cut_to_clipboard(side, cx),
                 ("v", false) => self.paste_from_clipboard(side, cx),
                 ("a", false) => {
                     self.tab_mut().pane_mut(side).state.toggle_select_all();

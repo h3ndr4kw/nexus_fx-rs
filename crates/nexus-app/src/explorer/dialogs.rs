@@ -746,8 +746,9 @@ impl Render for AppearanceDialog {
 
 // ---- help ----
 
-/// The shortcuts that work, with Dart's words, in its two columns.
-pub const HELP_LEFT: [(&str, &str); 13] = [
+/// The shortcuts that work, with Dart's words, in its two columns. Cut and
+/// Properties are not in Dart.
+pub const HELP_LEFT: [(&str, &str); 14] = [
     ("Tab", "Switch Pane"),
     ("Ctrl+h/l", "Focus Left/Right"),
     ("Ctrl+t", "New Tab"),
@@ -757,12 +758,13 @@ pub const HELP_LEFT: [(&str, &str); 13] = [
     ("Space", "Select/Unselect"),
     ("c", "Copy Selected"),
     ("Ctrl+c", "Copy to Clipboard"),
+    ("Ctrl+x", "Cut to Clipboard"),
     ("d/Del", "Delete Selected"),
     ("r", "Rename Active"),
     ("Ctrl+j", "Merge Selected"),
     ("=", "Compare Selected"),
 ];
-pub const HELP_RIGHT: [(&str, &str); 12] = [
+pub const HELP_RIGHT: [(&str, &str); 13] = [
     ("Ctrl+d", "Dual Pane"),
     ("Ctrl+Shift+S", "Appearance/Font"),
     ("Ctrl +/-", "Zoom In / Out"),
@@ -771,6 +773,7 @@ pub const HELP_RIGHT: [(&str, &str); 12] = [
     ("m", "Move Selected"),
     ("Ctrl+v", "Paste from Clipboard"),
     ("n/N", "New File/Dir"),
+    ("Alt+Enter", "Properties"),
     ("o/v", "Edit File"),
     ("z", "Compress Selected"),
     ("x", "Extract Archive"),
@@ -879,8 +882,12 @@ mod tests {
     fn the_help_lists_only_what_works() {
         let keys: Vec<&str> = HELP_LEFT.iter().chain(HELP_RIGHT.iter()).map(|(key, _)| *key).collect();
         assert!(keys.contains(&"Ctrl+t"));
-        // Dart's rows, with Compress Selected and Extract Archive after Edit File.
-        assert_eq!(keys.len(), 25);
+        // Dart's rows, with Compress Selected and Extract Archive after Edit File,
+        // Cut after Copy to Clipboard, and Properties.
+        assert_eq!(keys.len(), 27);
+        let left = |key| HELP_LEFT.iter().position(|(k, _)| *k == key).unwrap();
+        assert_eq!(left("Ctrl+x"), left("Ctrl+c") + 1);
+        assert!(keys.contains(&"Alt+Enter"));
         let at = |key| HELP_RIGHT.iter().position(|(k, _)| *k == key).unwrap();
         assert_eq!((HELP_RIGHT[at("z")].1, HELP_RIGHT[at("x")].1), ("Compress Selected", "Extract Archive"));
         assert_eq!((at("o/v") + 1, at("z") + 1, at("x") + 1), (at("z"), at("x"), at("q")));

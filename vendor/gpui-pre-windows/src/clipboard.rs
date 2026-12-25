@@ -12,7 +12,7 @@ use windows::Win32::{
             SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_MOVE},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -24,8 +24,16 @@ use gpui::{
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
 
+/// NexusFX patch: the metadata of an empty string entry beside the files of
+/// a clipboard item. It says that they were cut: whoever pastes them is to
+/// move them.
+pub const FILES_CUT: &str = "nexusfx:cut";
+
 static CLIPBOARD_HASH_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal text hash")));
+/// NexusFX patch: `CFSTR_PREFERREDDROPEFFECT`.
+static CLIPBOARD_EFFECT_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("Preferred DropEffect")));
 static CLIPBOARD_METADATA_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal metadata")));
 static CLIPBOARD_SVG_FORMAT: LazyLock<u32> =
@@ -76,6 +84,10 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
         unsafe { EmptyClipboard()? };
         for entry in item.entries() {
             match entry {
+                // NexusFX patch: the files beside it were cut.
+                ClipboardEntry::String(string) if string.metadata.as_deref() == Some(FILES_CUT) => {
+                    set_clipboard_bytes(&DROPEFFECT_MOVE.0.to_le_bytes(), *CLIPBOARD_EFFECT_FORMAT)?
+                }
                 ClipboardEntry::String(string) => write_string(string)?,
                 ClipboardEntry::Image(image) => write_image(image)?,
                 // NexusFX patch: files, as Windows Explorer puts them.
@@ -121,6 +133,14 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
         }
     }
 
+    // NexusFX patch: files that were cut say so.
+    if have_files && files_were_cut() {
+        entries.push(ClipboardEntry::String(ClipboardString {
+            text: String::new(),
+            metadata: Some(FILES_CUT.to_string()),
+        }));
+    }
+
     if entries.is_empty() {
         log_unsupported_clipboard_formats();
         return None;
@@ -164,6 +184,16 @@ fn write_files(paths: &[std::path::PathBuf]) -> Result<()> {
     }
     bytes.extend_from_slice(&0u16.to_le_bytes());
     set_clipboard_bytes(&bytes, CF_HDROP.0 as u32)
+}
+
+/// NexusFX patch: whether the files on the clipboard are to be moved. Windows
+/// Explorer says `move` of a cut, and `copy or link` of a copy.
+fn files_were_cut() -> bool {
+    let Some(locked) = get_clipboard_data(*CLIPBOARD_EFFECT_FORMAT) else {
+        return false;
+    };
+    let effect = locked.as_bytes().first_chunk::<4>().copied().map_or(0, u32::from_le_bytes);
+    effect & DROPEFFECT_MOVE.0 != 0 && effect & DROPEFFECT_COPY.0 == 0
 }
 
 fn set_clipboard_bytes<T>(data: &[T], format: u32) -> Result<()> {
@@ -409,5 +439,90 @@ impl LockedGlobal {
 impl Drop for LockedGlobal {
     fn drop(&mut self) {
         unsafe { GlobalUnlock(self.global).ok() };
+    }
+}
+
+/// NexusFX patch: files on the clipboard of Windows, cut and copied.
+#[cfg(test)]
+mod nexusfx_tests {
+    use super::*;
+    use windows::Win32::System::StationsAndDesktops::{
+        CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, SetProcessWindowStation,
+        SetThreadDesktop,
+    };
+    use windows::core::w;
+
+    /// A clipboard belongs to a window station. This gives the process one of
+    /// its own, so that the clipboard of the user is never touched.
+    fn own_clipboard() {
+        const ALL: u32 = 0x1000_0000; // GENERIC_ALL
+        unsafe {
+            let station = CreateWindowStationW(None, 0, ALL, None).expect("a window station");
+            SetProcessWindowStation(station).expect("the process in it");
+            let desktop =
+                CreateDesktopW(w!("nexusfx-test"), None, None, DESKTOP_CONTROL_FLAGS(0), ALL, None)
+                    .expect("a desktop");
+            SetThreadDesktop(desktop).expect("the thread on it");
+        }
+    }
+
+    fn files(cut: bool) -> ClipboardItem {
+        let paths = [r"C:\a b.txt", r"C:\Dev\c"].map(std::path::PathBuf::from);
+        let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths.to_vec().into()))];
+        if cut {
+            entries.push(ClipboardEntry::String(ClipboardString {
+                text: String::new(),
+                metadata: Some(FILES_CUT.to_string()),
+            }));
+        }
+        ClipboardItem { entries }
+    }
+
+    /// Whether what is on the clipboard is files, and whether they are cut.
+    fn held() -> (usize, bool) {
+        let item = read_from_clipboard().expect("something is on the clipboard");
+        let mut held = (0, false);
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(paths) => held.0 += paths.paths().len(),
+                ClipboardEntry::String(text) => {
+                    held.1 |= text.metadata.as_deref() == Some(FILES_CUT)
+                }
+                _ => {}
+            }
+        }
+        held
+    }
+
+    fn effect(bytes: u32) {
+        let _clip = ClipboardGuard::open().expect("the clipboard");
+        set_clipboard_bytes(&bytes.to_le_bytes(), *CLIPBOARD_EFFECT_FORMAT).unwrap();
+    }
+
+    #[test]
+    #[ignore = "moves the whole process to another window station: run it alone"]
+    fn files_are_cut_or_copied_as_windows_explorer_says_it() {
+        own_clipboard();
+        write_to_clipboard(files(true));
+        {
+            let _clip = ClipboardGuard::open().unwrap();
+            // DROPEFFECT_MOVE, and no empty text beside the files.
+            assert_eq!(get_clipboard_data(*CLIPBOARD_EFFECT_FORMAT).unwrap().as_bytes()[..4], [2, 0, 0, 0]);
+            assert!(get_clipboard_data(CF_UNICODETEXT.0 as u32).is_none());
+        }
+        assert_eq!(held(), (2, true));
+
+        write_to_clipboard(files(false));
+        assert_eq!(held(), (2, false));
+        // What Windows Explorer says of a copy: copy or link.
+        effect(5);
+        assert_eq!(held(), (2, false));
+        // And of a cut.
+        effect(2);
+        assert_eq!(held(), (2, true));
+
+        // An item without entries empties it.
+        write_to_clipboard(ClipboardItem { entries: vec![] });
+        assert!(read_from_clipboard().is_none());
     }
 }

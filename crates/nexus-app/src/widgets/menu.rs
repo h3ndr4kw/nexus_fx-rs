@@ -1,6 +1,7 @@
 //! Right-click popup menus (`palette_widgets.dart` `showPaletteMenu`,
 //! `PaletteMenuItem`, `PaletteMenuDivider`): a flat card with a thin border,
-//! plain rows with right-aligned shortcuts, no animation.
+//! plain rows with right-aligned shortcuts, no animation. A menu can begin
+//! with a row of buttons, which Dart does not have (owner, 2026-12-25).
 
 use std::rc::Rc;
 
@@ -10,12 +11,14 @@ use gpui::{
     div, point, prelude::FluentBuilder, px, svg,
 };
 
+use crate::shell::title_bar::tooltip_view;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::dialog::{close_modal, open_clear_modal, swallow_mouse_down};
 
 const ROW_HEIGHT: f32 = 30.0;
 const DIVIDER_HEIGHT: f32 = 9.0;
+const BUTTON_HEIGHT: f32 = 50.0;
 
 /// Colours of the menu card (`PaletteMenuColors`) and of its row ink.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,32 +65,79 @@ pub enum MenuItem {
         danger: bool,
         on_click: MenuClickCallback,
     },
+    /// Buttons side by side, each an icon with its name under it.
+    Buttons(Vec<MenuButton>),
     Divider,
 }
 
-type MenuClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+/// One button of [`MenuItem::Buttons`].
+#[derive(Clone)]
+pub struct MenuButton {
+    pub label: SharedString,
+    /// An asset path such as `IconName::Terminal.path()`.
+    pub icon: &'static str,
+    /// What the tooltip says: there is no room for the shortcut beside the name.
+    pub hint: SharedString,
+    pub enabled: bool,
+    /// A destructive action: name and icon in the error colour.
+    pub danger: bool,
+    pub on_click: MenuClickCallback,
+}
+
+pub type MenuClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl MenuItem {
     fn is_selectable(&self) -> bool {
-        matches!(self, MenuItem::Action { enabled: true, .. })
+        match self {
+            MenuItem::Action { enabled, .. } => *enabled,
+            MenuItem::Buttons(buttons) => buttons.iter().any(|b| b.enabled),
+            MenuItem::Divider => false,
+        }
+    }
+}
+
+/// The places from `from` in direction `delta` (+1 / -1), without `from`
+/// itself; from nowhere, all of them.
+fn places(len: usize, from: Option<usize>, delta: i32) -> Box<dyn Iterator<Item = usize>> {
+    match (from, delta >= 0) {
+        (None, true) => Box::new(0..len),
+        (None, false) => Box::new((0..len).rev()),
+        (Some(from), true) => Box::new(from + 1..len),
+        (Some(from), false) => Box::new((0..from.min(len)).rev()),
     }
 }
 
 /// The next enabled row from `from` in direction `delta` (+1 / -1), skipping
 /// dividers and disabled rows; `None` when there is none that way. From no
-/// selection, +1 finds the first and -1 the last.
+/// selection, +1 finds the first and -1 the last. The first is a plain row
+/// when there is one: Down and Enter open a file, with buttons above or not.
 pub fn next_enabled(items: &[MenuItem], from: Option<usize>, delta: i32) -> Option<usize> {
-    let indices: Box<dyn Iterator<Item = usize>> = match (from, delta >= 0) {
-        (None, true) => Box::new(0..items.len()),
-        (None, false) => Box::new((0..items.len()).rev()),
-        (Some(from), true) => Box::new(from + 1..items.len()),
-        (Some(from), false) => Box::new((0..from.min(items.len())).rev()),
-    };
-    indices.into_iter().find(|&i| items[i].is_selectable())
+    let plain = |i: &usize| matches!(items[*i], MenuItem::Action { enabled: true, .. });
+    if from.is_none()
+        && delta >= 0
+        && let Some(first) = places(items.len(), None, 1).find(plain)
+    {
+        return Some(first);
+    }
+    places(items.len(), from, delta).find(|&i| items[i].is_selectable())
 }
 
-/// The menu card: rows with the keyboard selection (up, down, enter; Escape
-/// closes through the modal stack). Selecting a row closes the top modal and
+/// The next enabled button beside `from`, not past the ends.
+fn next_button(buttons: &[MenuButton], from: Option<usize>, delta: i32) -> Option<usize> {
+    places(buttons.len(), from, delta).find(|&i| buttons[i].enabled)
+}
+
+/// What is chosen in the card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Chosen {
+    row: usize,
+    /// Which button, when the row is one of buttons.
+    button: usize,
+    by_keyboard: bool,
+}
+
+/// The menu card: rows with the keyboard selection (up, down, enter, and left
+/// and right among buttons; Escape closes through the modal stack). Selecting a row closes the top modal and
 /// runs its action, so show it with [`show_popup_menu`].
 #[derive(IntoElement)]
 pub struct PopupMenu {
@@ -107,26 +157,84 @@ impl PopupMenu {
     }
 }
 
-/// Runs row `index`: closes the menu first, so an action that opens a
-/// dialog puts it above nothing.
-fn activate(items: &[MenuItem], index: usize, window: &mut Window, cx: &mut App) {
-    if let Some(MenuItem::Action { on_click, enabled: true, .. }) = items.get(index) {
-        let on_click = on_click.clone();
-        close_modal(window, cx);
-        on_click(window, cx);
-    }
+/// Runs row `row`, or its button `button`: closes the menu first, so an
+/// action that opens a dialog puts it above nothing.
+fn activate(items: &[MenuItem], row: usize, button: usize, window: &mut Window, cx: &mut App) {
+    let on_click = match items.get(row) {
+        Some(MenuItem::Action { on_click, enabled: true, .. }) => on_click.clone(),
+        Some(MenuItem::Buttons(buttons)) => match buttons.get(button) {
+            Some(button) if button.enabled => button.on_click.clone(),
+            _ => return,
+        },
+        _ => return,
+    };
+    close_modal(window, cx);
+    on_click(window, cx);
 }
 
 impl RenderOnce for PopupMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
         let colors = menu_colors(p);
-        // The chosen row, and whether the keyboard chose it.
-        let selected = window.use_keyed_state(ElementId::from("popup-menu-selected"), cx, |_, _| None::<(usize, bool)>);
+        let selected = window.use_keyed_state(ElementId::from("popup-menu-selected"), cx, |_, _| None::<Chosen>);
         let current = *selected.read(cx);
         let items: Rc<[MenuItem]> = self.items.into();
+        // The ink over a row or a button, when it is the chosen one.
+        let ink = |row: usize, button: usize| match current {
+            Some(chosen) if (chosen.row, chosen.button) == (row, button) => {
+                Some(if chosen.by_keyboard { colors.focus } else { colors.highlight })
+            }
+            _ => None,
+        };
+        // The pointer chooses what it is over, and lets go of it when it leaves.
+        let hover = |row: usize, button: usize| {
+            let state = selected.clone();
+            move |hovered: &bool, _: &mut Window, cx: &mut App| {
+                state.update(cx, |s, cx| {
+                    let next = if *hovered {
+                        Some(Chosen { row, button, by_keyboard: false })
+                    } else if s.is_some_and(|s| (s.row, s.button) == (row, button)) {
+                        None
+                    } else {
+                        *s
+                    };
+                    if *s != next {
+                        *s = next;
+                        cx.notify();
+                    }
+                });
+            }
+        };
 
         let rows = items.iter().enumerate().map(|(i, item)| match item {
+            MenuItem::Buttons(buttons) => div()
+                .px(px(8.0))
+                .flex()
+                .flex_row()
+                .gap(px(2.0))
+                .children(buttons.iter().enumerate().map(|(b, button)| {
+                    let (color, _) = row_colors(button.enabled, button.danger, p);
+                    let (hint, click_items) = (button.hint.clone(), items.clone());
+                    div()
+                        .debug_selector(move || format!("popup-menu-button-{i}-{b}"))
+                        .id(ElementId::from(SharedString::from(format!("popup-menu-button-{i}-{b}"))))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(BUTTON_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .rounded(px(6.0))
+                        .when_some(ink(i, b).filter(|_| button.enabled), |d, ink| d.bg(ink.hsla()))
+                        .when(button.enabled, |d| d.cursor_pointer().on_hover(hover(i, b)))
+                        .tooltip(move |window, cx| tooltip_view(hint.clone(), window, cx))
+                        .on_click(move |_, window, cx| activate(&click_items, i, b, window, cx))
+                        .child(svg().path(button.icon).size(px(16.0)).flex_shrink_0().text_color(color.hsla()))
+                        .child(div().text_size(px(12.0)).line_height(px(14.0)).text_color(color.hsla()).child(button.label.clone()))
+                }))
+                .into_any_element(),
             MenuItem::Divider => div()
                 .h(px(DIVIDER_HEIGHT))
                 .flex()
@@ -135,12 +243,7 @@ impl RenderOnce for PopupMenu {
                 .into_any_element(),
             MenuItem::Action { label, icon, shortcut, enabled, danger, .. } => {
                 let enabled = *enabled;
-                let ink = match current {
-                    Some((row, by_keyboard)) if enabled && row == i => Some(if by_keyboard { colors.focus } else { colors.highlight }),
-                    _ => None,
-                };
                 let (label_color, shortcut_color) = row_colors(enabled, *danger, p);
-                let hover_state = selected.clone();
                 let click_items = items.clone();
                 // `PaletteMenuItem`: the ink runs across the whole card.
                 div()
@@ -152,27 +255,9 @@ impl RenderOnce for PopupMenu {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .when_some(ink, |d, ink| d.bg(ink.hsla()))
-                    .when(enabled, |d| d.cursor_pointer())
-                    .on_hover(move |hovered, _, cx| {
-                        if !enabled {
-                            return;
-                        }
-                        hover_state.update(cx, |s, cx| {
-                            let next = if *hovered {
-                                Some((i, false))
-                            } else if s.map(|(row, _)| row) == Some(i) {
-                                None
-                            } else {
-                                *s
-                            };
-                            if *s != next {
-                                *s = next;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .on_click(move |_, window, cx| activate(&click_items, i, window, cx))
+                    .when_some(ink(i, 0).filter(|_| enabled), |d, ink| d.bg(ink.hsla()))
+                    .when(enabled, |d| d.cursor_pointer().on_hover(hover(i, 0)))
+                    .on_click(move |_, window, cx| activate(&click_items, i, 0, window, cx))
                     .when_some(*icon, |d, icon| {
                         d.child(svg().path(icon).size(px(14.0)).flex_shrink_0().mr(px(8.0)).text_color(label_color.hsla()))
                     })
@@ -225,21 +310,39 @@ impl RenderOnce for PopupMenu {
                 inset: false,
             }])
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                let current = key_state.read(cx).map(|(row, _)| row);
+                let current = *key_state.read(cx);
+                let choose = |row: usize, button: usize, cx: &mut App| {
+                    key_state.update(cx, |s, cx| {
+                        *s = Some(Chosen { row, button, by_keyboard: true });
+                        cx.notify();
+                    });
+                };
                 match e.keystroke.key.as_str() {
                     key @ ("down" | "up") => {
                         let delta = if key == "down" { 1 } else { -1 };
-                        if let Some(next) = next_enabled(&key_items, current, delta) {
-                            key_state.update(cx, |s, cx| {
-                                *s = Some((next, true));
-                                cx.notify();
-                            });
+                        if let Some(row) = next_enabled(&key_items, current.map(|c| c.row), delta) {
+                            let button = match &key_items[row] {
+                                MenuItem::Buttons(buttons) => next_button(buttons, None, 1).unwrap_or(0),
+                                _ => 0,
+                            };
+                            choose(row, button, cx);
                         }
                         cx.stop_propagation();
                     }
+                    key @ ("left" | "right") => {
+                        // Among buttons only: a plain row has nothing beside it.
+                        if let Some(at) = current
+                            && let Some(MenuItem::Buttons(buttons)) = key_items.get(at.row)
+                        {
+                            if let Some(button) = next_button(buttons, Some(at.button), if key == "right" { 1 } else { -1 }) {
+                                choose(at.row, button, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    }
                     "enter" => {
-                        if let Some(i) = current {
-                            activate(&key_items, i, window, cx);
+                        if let Some(at) = current {
+                            activate(&key_items, at.row, at.button, window, cx);
                         }
                         cx.stop_propagation();
                     }
@@ -288,6 +391,7 @@ pub(crate) fn top_menu_labels(root: &gpui::Entity<crate::shell::root::Root>, cx:
             .iter()
             .map(|i| match i {
                 MenuItem::Action { label, .. } => label.to_string(),
+                MenuItem::Buttons(buttons) => buttons.iter().map(|b| b.label.as_ref()).collect::<Vec<_>>().join(" + "),
                 MenuItem::Divider => "---".to_string(),
             })
             .collect()
@@ -417,6 +521,101 @@ mod tests {
         // 20 px of padding right of the shortcut.
         assert_eq!(f32::from(row.right() - shortcut.right()), 20.0);
         assert!(cx.debug_bounds("popup-menu-shortcut-2").is_none(), "no shortcut, no column");
+    }
+
+    /// Cut, Copy (disabled) and Delete side by side, a divider, Open.
+    fn open_menu_with_buttons(cx: &mut VisualTestContext) -> Picked {
+        let picked: Picked = Rc::default();
+        let pick = |name: &'static str| -> MenuClickCallback {
+            let picked = picked.clone();
+            Rc::new(move |_, _| picked.borrow_mut().push(name))
+        };
+        let button = |name: &'static str, enabled| MenuButton {
+            label: name.into(),
+            icon: crate::assets::IconName::ContentCut.file_path(),
+            hint: name.into(),
+            enabled,
+            danger: false,
+            on_click: pick(name),
+        };
+        let open = MenuItem::Action { label: "Open".into(), icon: None, shortcut: None, enabled: true, danger: false, on_click: pick("Open") };
+        let buttons = MenuItem::Buttons(vec![button("Cut", true), button("Copy", false), button("Delete", true)]);
+        let items = vec![buttons, MenuItem::Divider, open];
+        cx.update(|window, cx| show_popup_menu(window, cx, gpui::point(px(20.0), px(20.0)), items));
+        cx.run_until_parked();
+        picked
+    }
+
+    #[gpui::test]
+    fn a_button_runs_and_closes_the_menu_and_a_disabled_one_does_nothing(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let picked = open_menu_with_buttons(cx);
+        click("popup-menu-button-0-1", cx);
+        assert!(picked.borrow().is_empty());
+        assert_eq!(modal_count(&root, cx), 1, "the menu stays open");
+        click("popup-menu-button-0-2", cx);
+        assert_eq!(*picked.borrow(), vec!["Delete"]);
+        assert_eq!(modal_count(&root, cx), 0);
+    }
+
+    #[gpui::test]
+    fn buttons_share_the_width_of_the_card(cx: &mut TestAppContext) {
+        let (_root, cx) = root_window(cx);
+        open_menu_with_buttons(cx);
+        let card = cx.debug_bounds("popup-menu").expect("the card");
+        let [first, second, last] =
+            ["popup-menu-button-0-0", "popup-menu-button-0-1", "popup-menu-button-0-2"].map(|s| cx.debug_bounds(s).expect("a button"));
+        assert_eq!(first.top(), last.top());
+        assert!((f32::from(first.size.width) - f32::from(second.size.width)).abs() < 1.0);
+        assert!(first.right() <= second.left() && second.right() <= last.left());
+        // The same margin at both ends.
+        assert!((f32::from(first.left() - card.left()) - f32::from(card.right() - last.right())).abs() < 1.0);
+    }
+
+    /// What `keys` and then Enter pick in the menu with the buttons.
+    fn picked_with(cx: &mut TestAppContext, keys: &str) -> Vec<&'static str> {
+        let (_root, cx) = root_window(cx);
+        let picked = open_menu_with_buttons(cx);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let picked = picked.borrow().clone();
+        picked
+    }
+
+    #[gpui::test]
+    fn the_first_arrow_down_goes_past_the_buttons(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down"), vec!["Open"]);
+    }
+
+    #[gpui::test]
+    fn arrow_up_from_the_first_row_reaches_the_buttons(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down up"), vec!["Cut"]);
+    }
+
+    #[gpui::test]
+    fn left_and_right_step_over_a_disabled_button_and_stop_at_the_ends(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down up right"), vec!["Delete"]);
+    }
+
+    #[gpui::test]
+    fn right_stops_at_the_last_button(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down up right right"), vec!["Delete"]);
+    }
+
+    #[gpui::test]
+    fn left_goes_back_and_down_leaves_the_buttons(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down up right left left"), vec!["Cut"]);
+    }
+
+    #[gpui::test]
+    fn down_from_a_button_goes_to_the_row_below(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down up right down"), vec!["Open"]);
+    }
+
+    #[gpui::test]
+    fn left_and_right_do_nothing_on_a_plain_row(cx: &mut TestAppContext) {
+        assert_eq!(picked_with(cx, "down right left"), vec!["Open"]);
     }
 
     // palette_menu_test.dart: Open (enabled), divider, Rename (disabled).

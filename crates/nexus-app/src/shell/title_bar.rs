@@ -61,31 +61,36 @@ pub fn dart_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut 
         if window.root::<Root>().flatten().is_some_and(|root| root.read(cx).menu_open()) {
             return gpui::AppContext::new(cx, |_| gpui::EmptyView).into();
         }
-        let light = cx.global::<Theme>().palette().is_light;
-        let (bg, fg) = if light {
-            (Rgba8::hex(0x616161).with_alpha(0.9), Rgba8::WHITE)
-        } else {
-            (Rgba8::WHITE.with_alpha(0.9), Rgba8::BLACK)
-        };
-        // A tooltip is drawn outside the root's tree and so does not
-        // inherit the root's font.
-        let tooltip = Tooltip::new(text.clone());
-        let tooltip = match InterfaceFont::family(cx) {
-            Some(family) => tooltip.font_family(family),
-            None => tooltip,
-        };
-        tooltip
-            .bg(bg.hsla())
-            .text_color(fg.hsla())
-            .border_0()
-            .shadow_none()
-            .rounded(px(4.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .min_h(px(24.0))
-            .text_size(px(12.0))
-            .build(window, cx)
+        tooltip_view(text.clone(), window, cx)
     }
+}
+
+/// The card of [`dart_tooltip`], also over a menu (for the menu's own buttons).
+pub fn tooltip_view(text: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    let light = cx.global::<Theme>().palette().is_light;
+    let (bg, fg) = if light {
+        (Rgba8::hex(0x616161).with_alpha(0.9), Rgba8::WHITE)
+    } else {
+        (Rgba8::WHITE.with_alpha(0.9), Rgba8::BLACK)
+    };
+    // A tooltip is drawn outside the root's tree and so does not
+    // inherit the root's font.
+    let tooltip = Tooltip::new(text);
+    let tooltip = match InterfaceFont::family(cx) {
+        Some(family) => tooltip.font_family(family),
+        None => tooltip,
+    };
+    tooltip
+        .bg(bg.hsla())
+        .text_color(fg.hsla())
+        .border_0()
+        .shadow_none()
+        .rounded(px(4.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .min_h(px(24.0))
+        .text_size(px(12.0))
+        .build(window, cx)
 }
 
 /// What the title bar shows; read from the root and the window each frame.

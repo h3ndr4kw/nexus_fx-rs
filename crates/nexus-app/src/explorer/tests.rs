@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use nexus_core::files::{Density, NodeTarget, SortKey, TYPED_PATH_POSIX, TYPED_PATH_WINDOWS};
 
+use crate::explorer::clipboard::FILES_CUT;
 use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDialog, HelpDialog, PromptDialog};
 use crate::explorer::model::{Body, Prefs, Side, stored_password};
 use crate::explorer::page::ExplorerPage;
@@ -932,6 +933,167 @@ fn ctrl_c_and_ctrl_v_carry_files_through_the_clipboard(cx: &mut TestAppContext) 
     assert!(dir.join("beta.txt").exists());
 }
 
+/// The files on the clipboard, and whether they were cut.
+fn clipboard_files(cx: &mut VisualTestContext) -> (Vec<PathBuf>, bool) {
+    let mut held = (Vec::new(), false);
+    for entry in cx.read_from_clipboard().iter().flat_map(|item| item.entries()) {
+        match entry {
+            gpui::ClipboardEntry::ExternalPaths(paths) => held.0.extend(paths.paths().iter().cloned()),
+            gpui::ClipboardEntry::String(text) => held.1 |= text.metadata.as_deref() == Some(FILES_CUT),
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The left pane on `home/<name>`, made if it is not there.
+fn left_at(page: &Entity<ExplorerPage>, home: &Path, name: &str, cx: &mut VisualTestContext) -> PathBuf {
+    let dir = home.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Left, to, cx));
+    wait(cx, page, name, loaded);
+    dir
+}
+
+#[gpui::test]
+fn ctrl_x_and_ctrl_v_move_the_files_once(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let dir = home.join("work");
+    cx.simulate_keystrokes("ctrl-x");
+    assert_eq!(status(&page, cx), "No item selected to cut.");
+
+    cx.simulate_keystrokes("j j shift-down ctrl-x");
+    assert_eq!(status(&page, cx), "Cut 2 item(s). Ctrl+V moves them.");
+    assert_eq!(clipboard_files(cx), (vec![dir.join("beta.txt"), dir.join("gamma.log")], true));
+    assert!(dir.join("beta.txt").exists(), "nothing moves before it is pasted");
+
+    let dest = left_at(&page, &home, "dest", cx);
+    cx.simulate_keystrokes("ctrl-v");
+    finished(cx, &page, &format!("Moved 2 item(s) to {}", dest.display()));
+    assert_eq!(std::fs::read(dest.join("beta.txt")).unwrap(), b"12345");
+    assert!(dest.join("gamma.log").exists());
+    assert!(!dir.join("beta.txt").exists() && !dir.join("gamma.log").exists());
+
+    // A cut is pasted once.
+    assert!(clipboard_files(cx).0.is_empty());
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(status(&page, cx), "Clipboard has no files or image to paste.");
+}
+
+#[gpui::test]
+fn a_cut_pasted_where_it_is_does_nothing_and_stays_cut(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("j j ctrl-x ctrl-v");
+    assert_eq!(status(&page, cx), "The cut items are already in this folder.");
+    assert!(root.read_with(cx, |r, _| r.workspace().transfers()).is_empty());
+    assert_eq!(clipboard_files(cx), (vec![home.join("work").join("beta.txt")], true));
+}
+
+#[gpui::test]
+fn files_copied_after_a_cut_are_copied(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    cx.simulate_keystrokes("j j ctrl-x ctrl-c");
+    let dest = left_at(&page, &home, "dest", cx);
+    cx.simulate_keystrokes("ctrl-v");
+    finished(cx, &page, &format!("Copied 1 item(s) to {}", dest.display()));
+    assert!(home.join("work").join("beta.txt").exists());
+}
+
+/// The left pane on a node nothing answers for, with the two files
+/// `/srv/a.txt` and `/srv/b.txt` as if they had been listed.
+fn on_a_node(root: &Entity<Root>, page: &Entity<ExplorerPage>, cx: &mut VisualTestContext) -> NodeTarget {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let node = root.read_with(cx, |r, _| r.workspace().custom_node("127.0.0.1", Some(port), "tester", "made-up"));
+    let (tab, target) = (page.read_with(cx, |p, _| p.tab().id), node.clone());
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Left, target, window, cx));
+    wait(cx, page, "the refusal", loaded);
+    page.update(cx, |p, cx| {
+        let pane = p.tab_mut().pane_mut(Side::Left);
+        pane.error = None;
+        pane.path = "/srv".to_string();
+        let entry = |name: &str| nexus_core::files::FileEntry {
+            name: name.to_string(),
+            path: format!("/srv/{name}"),
+            is_dir: false,
+            size: 1,
+            modified: None,
+            modified_text: None,
+        };
+        pane.state.set_entries(vec![entry("a.txt"), entry("b.txt")], SortKey::Name, false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    node
+}
+
+#[gpui::test]
+fn a_cut_on_a_node_is_moved_from_the_node(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let node = on_a_node(&root, &page, cx);
+    page.update(cx, |p, _| p.tab_mut().pane_mut(Side::Left).state.focus_index(1));
+    cx.simulate_keystrokes("ctrl-x");
+    assert_eq!(status(&page, cx), "Cut 1 item(s). Ctrl+V moves them.");
+    assert!(root.read_with(cx, |r, _| r.workspace().transfers()).is_empty(), "nothing is downloaded");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("/srv/b.txt"));
+    // In the folder it is in: nothing.
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(status(&page, cx), "The cut items are already in this folder.");
+
+    let here = NodeTarget::Local;
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Left, here, window, cx));
+    wait(cx, &page, "this computer", loaded);
+    let dest = left_at(&page, &home, "dest", cx);
+    cx.simulate_keystrokes("ctrl-v");
+    let jobs = root.read_with(cx, |r, _| r.workspace().transfers());
+    let request = &jobs.first().expect("a job").request;
+    assert!(request.is_move && request.src.same_target(&node) && request.dst.is_local());
+    assert_eq!((request.src_dir.as_str(), request.dst_dir.as_str()), ("/srv", dest.to_string_lossy().as_ref()));
+    assert_eq!(request.items.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["/srv/b.txt"]);
+    // Once.
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(root.read_with(cx, |r, _| r.workspace().transfers()).len(), 1);
+}
+
+#[gpui::test]
+fn what_is_copied_after_a_cut_on_a_node_is_what_is_pasted(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    on_a_node(&root, &page, cx);
+    page.update(cx, |p, _| p.tab_mut().pane_mut(Side::Left).state.focus_index(0));
+    cx.simulate_keystrokes("ctrl-x");
+    // Another program copies a text, then a file.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("text".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(status(&page, cx), "Clipboard has no files or image to paste.");
+    let file = home.join("work").join("beta.txt");
+    let files = gpui::ExternalPaths(vec![file.clone()].into());
+    cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(files)] });
+    let tab = page.read_with(cx, |p, _| p.tab().id);
+    page.update_in(cx, |p, window, cx| p.switch_node(tab, Side::Left, NodeTarget::Local, window, cx));
+    wait(cx, &page, "this computer", loaded);
+    let dest = left_at(&page, &home, "dest", cx);
+    cx.simulate_keystrokes("ctrl-v");
+    finished(cx, &page, &format!("Copied 1 item(s) to {}", dest.display()));
+    assert!(file.exists());
+}
+
+#[gpui::test]
+fn a_cut_of_another_window_on_a_node_is_not_guessed_at(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    on_a_node(&root, &page, cx);
+    page.update(cx, |p, _| p.tab_mut().pane_mut(Side::Left).state.focus_index(0));
+    cx.simulate_keystrokes("ctrl-x");
+    page.update(cx, |p, _| p.node_cut = None);
+    left_at(&page, &home, "dest", cx);
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(status(&page, cx), "What was cut is not known here any more. Cut it again.");
+    assert!(root.read_with(cx, |r, _| r.workspace().transfers()).is_empty());
+}
+
 // ---- dragging rows ----
 
 /// Presses on `from`, drags to `to` and lets go.
@@ -1057,6 +1219,13 @@ use crate::explorer::viewer::ViewerDialog;
 struct Fake {
     calls: Mutex<Vec<String>>,
     installed: Vec<Editor>,
+    /// Windows cannot show the files.
+    blind: bool,
+}
+
+/// The names of the files, for [`Fake::calls`].
+fn leaves(files: &[PathBuf]) -> String {
+    files.iter().map(|f| f.file_name().unwrap().to_string_lossy()).collect::<Vec<_>>().join(", ")
 }
 
 impl Launcher for Fake {
@@ -1080,6 +1249,14 @@ impl Launcher for Fake {
     fn open_default(&self, file: &StdPath) -> bool {
         self.calls.lock().unwrap().push(format!("default {}", file.file_name().unwrap().to_string_lossy()));
         true
+    }
+    fn show_in_explorer(&self, files: &[PathBuf]) -> bool {
+        self.calls.lock().unwrap().push(format!("show {}", leaves(files)));
+        !self.blind
+    }
+    fn show_properties(&self, files: &[PathBuf]) -> bool {
+        self.calls.lock().unwrap().push(format!("properties {}", leaves(files)));
+        !self.blind
     }
 }
 
@@ -1476,6 +1653,7 @@ fn menu_labels(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &s
         .iter()
         .map(|item| match item {
             MenuItem::Action { label, shortcut, .. } => format!("{label}|{}", shortcut.unwrap_or("")),
+            MenuItem::Buttons(buttons) => buttons.iter().map(|b| b.label.as_ref()).collect::<Vec<_>>().join(" + "),
             MenuItem::Divider => "-".to_string(),
         })
         .collect()
@@ -1493,12 +1671,11 @@ fn the_row_menu_offers_compress_and_extract_where_they_apply(cx: &mut TestAppCon
     assert_eq!(file[compress - 1], "-");
     assert!(at(&file, "Extract Here").is_none());
     assert!(at(&file, "Select for Compare").unwrap() > compress);
-    assert!(at(&file, "Delete").unwrap() > compress);
-    // A folder has no compare group, and a divider still sets Delete apart.
+    // A folder has no compare group: a divider and what is new follow.
     let folder = menu_labels(&page, cx, "alpha");
     let compress = at(&folder, "Compress...").unwrap();
     assert_eq!(folder[compress + 1], "-");
-    assert!(folder[compress + 2].starts_with("Delete"));
+    assert_eq!(folder[compress + 2], "New File|N");
     assert!(at(&folder, "Extract Here").is_none());
     // An archive: Extract Here right after Compress.
     std::fs::write(home.join("work").join("a.tar.gz"), b"x").unwrap();
@@ -1932,4 +2109,140 @@ fn the_accent_edge_is_where_the_keyboard_is(cx: &mut TestAppContext) {
     // One pane: nothing to tell apart.
     cx.simulate_keystrokes("ctrl-d");
     assert_eq!(lit(cx), None);
+}
+
+// ---- the buttons and the Windows items of the row menu ----
+
+/// The buttons of the menu of the row `name`: name, hint, whether it is on.
+fn menu_buttons(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str) -> Vec<(String, String, bool)> {
+    use crate::widgets::menu::MenuItem;
+    let index = names(page, cx).iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}"));
+    let items = page.update(cx, |p, cx| p.row_menu_items(Side::Left, index, cx)).expect("a menu");
+    let Some(MenuItem::Buttons(buttons)) = items.first() else { panic!("no buttons") };
+    buttons.iter().map(|b| (b.label.to_string(), b.hint.to_string(), b.enabled)).collect()
+}
+
+#[gpui::test]
+fn the_row_menu_begins_with_buttons_and_ends_with_what_windows_shows(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    for name in ["beta.txt", "alpha"] {
+        let menu = menu_labels(&page, cx, name);
+        assert_eq!(menu[..2], ["Cut + Copy + Rename + Delete", "-"], "{name}");
+        assert!(menu[2].starts_with("Open"), "{name}");
+        if cfg!(windows) {
+            assert_eq!(menu[menu.len() - 3..], ["-", "Show in Windows File Explorer|", "Properties|Alt+Enter"], "{name}");
+        }
+        // What is a button is not a row too, and no divider is doubled.
+        assert!(!menu[1..].iter().any(|l| ["Copy to Clipboard", "Rename", "Delete"].iter().any(|b| l.starts_with(b))), "{menu:?}");
+        assert!(menu.windows(2).all(|w| w != ["-", "-"]), "{menu:?}");
+    }
+    // The way up is not a file.
+    let up = menu_labels(&page, cx, "..");
+    assert_eq!((up[0].as_str(), up.last().unwrap().as_str()), ("Open|Enter", "Refresh|"));
+}
+
+#[gpui::test]
+fn the_buttons_say_how_many_and_rename_takes_one(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let button = |label: &str, hint: &str, on| (label.to_string(), hint.to_string(), on);
+    assert_eq!(
+        menu_buttons(&page, cx, "beta.txt"),
+        [
+            button("Cut", "Cut (Ctrl+X)", true),
+            button("Copy", "Copy to Clipboard (Ctrl+C)", true),
+            button("Rename", "Rename (R)", true),
+            button("Delete", "Delete (Del)", true),
+        ]
+    );
+    cx.simulate_keystrokes("home j j shift-down");
+    assert_eq!(
+        menu_buttons(&page, cx, "beta.txt"),
+        [
+            button("Cut", "Cut 2 items (Ctrl+X)", true),
+            button("Copy", "Copy 2 items to Clipboard (Ctrl+C)", true),
+            button("Rename", "Rename takes one item at a time", false),
+            button("Delete", "Delete 2 items (Del)", true),
+        ]
+    );
+}
+
+/// Opens the menu of the row `name` and presses its button number `button`.
+fn press_button(page: &Entity<ExplorerPage>, cx: &mut VisualTestContext, name: &str, button: &'static str) {
+    let index = names(page, cx).iter().position(|n| n == name).unwrap_or_else(|| panic!("no {name}"));
+    let at = point(px(200.0), px(120.0));
+    cx.update(|window, cx| page.update(cx, |p, cx| p.row_menu(Side::Left, index, at, window, cx)));
+    cx.run_until_parked();
+    click(cx, button);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_buttons_do_what_their_keys_do(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let file = home.join("work").join("beta.txt");
+    press_button(&page, cx, "beta.txt", "popup-menu-button-0-0");
+    assert_eq!(clipboard_files(cx), (vec![file.clone()], true));
+    press_button(&page, cx, "beta.txt", "popup-menu-button-0-1");
+    assert_eq!(clipboard_files(cx), (vec![file.clone()], false));
+    assert_eq!(modal_count(&root, cx), 0);
+    press_button(&page, cx, "beta.txt", "popup-menu-button-0-2");
+    assert!(top_modal::<PromptDialog>(&root, cx).is_some(), "the new name is asked for");
+    cx.simulate_keystrokes("escape");
+    // Delete asks, and No leaves the file.
+    press_button(&page, cx, "beta.txt", "popup-menu-button-0-3");
+    assert_eq!(modal_count(&root, cx), 1);
+    cx.simulate_keystrokes("n");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(file.exists());
+}
+
+#[gpui::test]
+fn alt_enter_shows_the_properties_of_the_marked_files(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let fake = with_fake(&page, vec![], cx);
+    cx.simulate_keystrokes("home alt-enter");
+    assert_eq!(status(&page, cx), "No item selected.");
+    cx.simulate_keystrokes("j j alt-enter");
+    cx.simulate_keystrokes("shift-down alt-enter");
+    assert_eq!(*fake.calls.lock().unwrap(), ["properties beta.txt", "properties beta.txt, gamma.log"]);
+}
+
+#[gpui::test]
+fn show_in_windows_explorer_takes_the_marked_files(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let fake = with_fake(&page, vec![], cx);
+    cx.simulate_keystrokes("home j j shift-down");
+    page.update(cx, |p, cx| p.show_in_explorer(Side::Left, cx));
+    until(cx, "the call", |_| (!fake.calls.lock().unwrap().is_empty()).then_some(()));
+    assert_eq!(*fake.calls.lock().unwrap(), ["show beta.txt, gamma.log"]);
+}
+
+#[gpui::test]
+fn what_windows_cannot_show_is_told(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let fake = Arc::new(Fake { blind: true, ..Default::default() });
+    page.update(cx, |p, _| p.set_launcher(fake));
+    cx.simulate_keystrokes("home j j alt-enter");
+    wait(cx, &page, "the word", |p| p.status_text().as_deref() == Some("Windows could not show the properties of 'beta.txt'."));
+    page.update(cx, |p, cx| p.show_in_explorer(Side::Left, cx));
+    wait(cx, &page, "the word", |p| p.status_text().as_deref() == Some("Windows Explorer could not show 'beta.txt'."));
+}
+
+#[gpui::test]
+fn windows_shows_nothing_of_a_node(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    on_a_node(&root, &page, cx);
+    let fake = with_fake(&page, vec![], cx);
+    let menu = menu_labels(&page, cx, "a.txt");
+    assert_eq!(menu[0], "Cut + Copy + Rename + Delete");
+    assert_eq!(menu.last().unwrap(), "Refresh|");
+    cx.simulate_keystrokes("alt-enter");
+    assert_eq!(status(&page, cx), "Windows knows only the files of this computer.");
+    assert!(fake.calls.lock().unwrap().is_empty());
 }

@@ -171,6 +171,17 @@ pub trait Launcher: Send + Sync {
     fn launch_wireshark(&self, file: &Path) -> bool;
     /// Opens the file with the application Windows has for it.
     fn open_default(&self, file: &Path) -> bool;
+    /// Opens the folder the files are in with Windows Explorer, the files
+    /// picked. They are all in one folder. Only Windows can.
+    fn show_in_explorer(&self, _files: &[PathBuf]) -> bool {
+        false
+    }
+    /// The property sheet Windows has for the files, one for all of them.
+    /// Call it on the thread of the windows, outside an update: the sheet
+    /// needs its message loop. Only Windows can.
+    fn show_properties(&self, _files: &[PathBuf]) -> bool {
+        false
+    }
 
     fn is_installed(&self, editor: Editor) -> bool {
         editor == Editor::Builtin || self.editor_path(editor).is_some()
@@ -182,7 +193,8 @@ pub struct System;
 
 #[cfg(windows)]
 mod win {
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::{OsStr, OsString, c_void};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -191,6 +203,107 @@ mod win {
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILCreateFromPathW(path: *const u16) -> *mut c_void;
+        fn ILFindLastID(ids: *const c_void) -> *const c_void;
+        fn ILFree(ids: *mut c_void);
+        fn SHOpenFolderAndSelectItems(folder: *const c_void, count: u32, items: *const *const c_void, flags: u32) -> i32;
+        fn SHObjectProperties(hwnd: isize, kind: u32, name: *const u16, page: *const u16) -> i32;
+        fn SHCreateDataObject(
+            folder: *const c_void,
+            count: u32,
+            items: *const *const c_void,
+            inner: *const c_void,
+            id: *const Guid,
+            out: *mut *mut c_void,
+        ) -> i32;
+        fn SHMultiFileProperties(data: *mut c_void, flags: u32) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *const c_void, model: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    const IID_IDATAOBJECT: Guid = Guid(0x0000_010E, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// The path as the shell reads it: with backslashes only.
+    pub(super) fn shell_path(path: &Path) -> PathBuf {
+        let units: Vec<u16> = path.as_os_str().encode_wide().map(|u| if u == u16::from(b'/') { u16::from(b'\\') } else { u }).collect();
+        OsString::from_wide(&units).into()
+    }
+
+    /// The name the shell has for a file: a list of item ids.
+    struct Ids(*mut c_void);
+
+    impl Ids {
+        fn of(path: &Path) -> Option<Ids> {
+            let path = wide(shell_path(path).as_os_str());
+            // SAFETY: the string ends in NUL and lives across the call.
+            let ids = unsafe { ILCreateFromPathW(path.as_ptr()) };
+            (!ids.is_null()).then_some(Ids(ids))
+        }
+
+        /// The part that names the file in its folder. It lives as long as `self`.
+        fn in_folder(&self) -> *const c_void {
+            // SAFETY: a list the shell made.
+            unsafe { ILFindLastID(self.0) }
+        }
+    }
+
+    impl Drop for Ids {
+        fn drop(&mut self) {
+            // SAFETY: made by `ILCreateFromPathW` and freed once.
+            unsafe { ILFree(self.0) }
+        }
+    }
+
+    /// The folder the files are in, and the files. `None` when one of them
+    /// is gone: the shell is not asked then, as it would put up a message.
+    fn picked(files: &[PathBuf]) -> Option<(Ids, Vec<Ids>)> {
+        let folder = files.first()?.parent()?;
+        if files.iter().any(|file| std::fs::symlink_metadata(file).is_err()) {
+            return None;
+        }
+        Some((Ids::of(folder)?, files.iter().map(|file| Ids::of(file)).collect::<Option<_>>()?))
+    }
+
+    fn open_folder_of(files: &[PathBuf]) -> bool {
+        let Some((folder, files)) = picked(files) else { return false };
+        let items: Vec<*const c_void> = files.iter().map(Ids::in_folder).collect();
+        // SAFETY: the folder and the items live across the call.
+        unsafe { SHOpenFolderAndSelectItems(folder.0, items.len() as u32, items.as_ptr(), 0) >= 0 }
+    }
+
+    /// One property sheet for more than one file.
+    fn merged_properties(folder: &Ids, files: &[Ids]) -> bool {
+        let items: Vec<*const c_void> = files.iter().map(Ids::in_folder).collect();
+        let mut data: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the folder and the items live across the call, which makes an `IDataObject` in `data`.
+        let made = unsafe {
+            SHCreateDataObject(folder.0, items.len() as u32, items.as_ptr(), std::ptr::null(), &IID_IDATAOBJECT, &mut data)
+        };
+        if made < 0 || data.is_null() {
+            return false;
+        }
+        // SAFETY: `data` is the object made above. The sheet takes a reference of its own; ours is given
+        // back through the third entry of the table every COM object begins with, `Release`.
+        unsafe {
+            let shown = SHMultiFileProperties(data, 0) >= 0;
+            let table = *data.cast::<*const [unsafe extern "system" fn(*mut c_void) -> u32; 3]>();
+            ((*table)[2])(data);
+            shown
+        }
+    }
 
     fn env(name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -343,13 +456,38 @@ mod win {
             unsafe extern "system" {
                 fn ShellExecuteW(hwnd: isize, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
             }
-            let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain(std::iter::once(0)).collect() };
-            let verb = wide(std::ffi::OsStr::new("open"));
+            let verb = wide(OsStr::new("open"));
             let target = wide(file.as_os_str());
             // SAFETY: both strings end in NUL and live across the call; the other
             // arguments are null or plain numbers. The result above 32 means success.
             let result = unsafe { ShellExecuteW(0, verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
             result > 32
+        }
+
+        fn show_in_explorer(&self, files: &[PathBuf]) -> bool {
+            // On a thread of its own, where COM is started for this alone.
+            let work = || {
+                const APARTMENT_THREADED: u32 = 2;
+                // SAFETY: each start that succeeds is ended on the same thread, after the work.
+                let started = unsafe { CoInitializeEx(std::ptr::null(), APARTMENT_THREADED) } >= 0;
+                let shown = open_folder_of(files);
+                if started {
+                    unsafe { CoUninitialize() };
+                }
+                shown
+            };
+            std::thread::scope(|scope| scope.spawn(work).join().unwrap_or(false))
+        }
+
+        fn show_properties(&self, files: &[PathBuf]) -> bool {
+            let Some((folder, ids)) = picked(files) else { return false };
+            if let [file] = files {
+                const FILE_PATH: u32 = 2;
+                let name = wide(shell_path(file).as_os_str());
+                // SAFETY: the string ends in NUL and lives across the call; no window owns the sheet.
+                return unsafe { SHObjectProperties(0, FILE_PATH, name.as_ptr(), std::ptr::null()) != 0 };
+            }
+            merged_properties(&folder, &ids)
         }
     }
 }
@@ -436,6 +574,28 @@ mod tests {
         assert!(remote_folder_args(Editor::Zed, "h;ls", 22, "u", "/p").is_none());
         assert!(remote_folder_args(Editor::NotepadPlusPlus, "h", 22, "u", "/p").is_none());
         assert!(remote_folder_args(Editor::Builtin, "h", 22, "u", "/p").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_shell_gets_backslashes() {
+        // A typed path may have the others, which the shell does not read.
+        // Two paths are equal with either, so the texts are compared.
+        let shell = |path: &str| win::shell_path(Path::new(path)).to_string_lossy().into_owned();
+        assert_eq!(shell("C:/Dev/a b.txt"), r"C:\Dev\a b.txt");
+        assert_eq!(shell(r"\\host\share\x"), r"\\host\share\x");
+    }
+
+    // The files are looked for first: the shell would put up a message of its own.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_gone_is_not_shown() {
+        let home = tempfile::tempdir().unwrap();
+        let gone = [home.path().join("gone.txt"), home.path().join("gone too.txt")];
+        for files in [&gone[..0], &gone[..1], &gone[..]] {
+            assert!(!System.show_in_explorer(files));
+            assert!(!System.show_properties(files));
+        }
     }
 
     #[test]

@@ -2,20 +2,43 @@
 //! `_finishClipboardDownload`, `_pasteFromClipboard` of
 //! `file_explorer_view.dart`, commit eec7d17): files go to and come from
 //! Windows Explorer and other apps; an image on the clipboard is saved as a
-//! file first.
+//! file first. Ctrl+X is not in Dart (owner, 2026-12-25).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use gpui::{ClipboardEntry, ClipboardItem, Context, ExternalPaths, ImageFormat};
+use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Context, ExternalPaths, ImageFormat};
 use nexus_core::files::transfer::{TransferRequest, TransferSnapshot, TransferStatus};
 use nexus_core::files::{FileEntry, NodeTarget};
 
 use crate::explorer::model::Side;
+use crate::explorer::ops::same_dir;
 use crate::explorer::page::{ExplorerPage, Tone};
 
-/// What a download for the clipboard is to put there once it is whole.
+/// Beside files on the clipboard: they were cut, so pasting them moves them.
+#[cfg(windows)]
+pub(super) use gpui_windows::FILES_CUT;
+#[cfg(not(windows))]
+pub(super) const FILES_CUT: &str = "nexusfx:cut";
+
+/// Rows cut on a node. Windows cannot hold them, so the clipboard has their
+/// paths as a text with a mark, and the page keeps the rest. Whatever is
+/// copied later, here or elsewhere, takes the mark away.
+pub(super) struct NodeCut {
+    mark: String,
+    src: NodeTarget,
+    src_dir: String,
+    items: Vec<FileEntry>,
+}
+
+/// What the marks of [`NodeCut`] begin with.
+const NODE_CUT: &str = "nexusfx:cut-on-node:";
+
+/// What pasting a cut where it was made says.
+const ALREADY_HERE: &str = "The cut items are already in this folder.";
+
+/// How old a folder of the clipboard is when it is removed.
 const OLD_TEMP: Duration = Duration::from_secs(24 * 3600);
 
 /// A new folder for what the clipboard moves through this computer
@@ -114,6 +137,57 @@ impl ExplorerPage {
         self.set_status(format!("Downloading {} item(s) for clipboard (see transfer bar)...", targets.len()), Tone::Info, cx);
     }
 
+    /// `Ctrl+X`: the rows on the clipboard, to be moved to where they are
+    /// pasted. Until then nothing happens to them.
+    pub(super) fn cut_to_clipboard(&mut self, side: Side, cx: &mut Context<Self>) {
+        let targets = self.targets(side);
+        if targets.is_empty() {
+            return self.set_status("No item selected to cut.", Tone::Info, cx);
+        }
+        let count = targets.len();
+        let pane = self.tab().pane(side);
+        if pane.target.is_local() {
+            let mut item = files_item(targets.iter().map(|t| PathBuf::from(&t.path)).collect());
+            item.entries.push(ClipboardEntry::String(ClipboardString { text: String::new(), metadata: Some(FILES_CUT.to_string()) }));
+            cx.write_to_clipboard(item);
+        } else {
+            // Another window, or this app started again, must not take the
+            // mark for one of its own.
+            let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let mark = format!("{NODE_CUT}{}-{nanos}", std::process::id());
+            let text = targets.iter().map(|t| t.path.as_str()).collect::<Vec<_>>().join("\n");
+            let cut = NodeCut { mark: mark.clone(), src: pane.target.clone(), src_dir: pane.path.clone(), items: targets };
+            cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, mark));
+            self.node_cut = Some(cut);
+        }
+        self.set_status(format!("Cut {count} item(s). Ctrl+V moves them."), Tone::Success, cx);
+    }
+
+    /// The rows cut on a node, into the folder of the pane.
+    fn paste_node_cut(&mut self, side: Side, mark: &str, cx: &mut Context<Self>) {
+        let Some(cut) = self.node_cut.take_if(|cut| cut.mark == mark) else {
+            return self.set_status("What was cut is not known here any more. Cut it again.", Tone::Info, cx);
+        };
+        let tab = self.tab();
+        let dest = tab.pane(side);
+        if dest.target.same_target(&cut.src) && same_dir(&dest.path, &cut.src_dir, false) {
+            self.node_cut = Some(cut);
+            return self.set_status(ALREADY_HERE, Tone::Info, cx);
+        }
+        let (count, dir) = (cut.items.len(), dest.path.clone());
+        self.workspace.enqueue_transfer(TransferRequest {
+            items: cut.items,
+            src: cut.src,
+            src_dir: cut.src_dir,
+            dst: dest.target.clone(),
+            dst_dir: dir.clone(),
+            is_move: true,
+            owner: Some(tab.id),
+        });
+        cx.write_to_clipboard(ClipboardItem { entries: Vec::new() });
+        self.set_status(format!("Moving {count} item(s) into {dir} (see transfer bar)"), Tone::Info, cx);
+    }
+
     /// The download for the clipboard ended: what arrived goes there.
     pub(super) fn finish_clipboard_download(&mut self, job: &TransferSnapshot, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if job.status != TransferStatus::Completed {
@@ -130,14 +204,20 @@ impl ExplorerPage {
     }
 
     /// `Ctrl+V`: the files on the clipboard (or an image, saved as a file)
-    /// into the folder of the pane.
+    /// into the folder of the pane. Files that were cut, here or in Windows
+    /// Explorer, are moved, and the clipboard is empty then.
     pub(super) fn paste_from_clipboard(&mut self, side: Side, cx: &mut Context<Self>) {
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut image = None;
+        let mut cut = false;
         if let Some(item) = cx.read_from_clipboard() {
+            if let Some(mark) = item.metadata().filter(|m| m.starts_with(NODE_CUT)) {
+                return self.paste_node_cut(side, mark, cx);
+            }
             for entry in item.entries() {
                 match entry {
                     ClipboardEntry::ExternalPaths(files) => paths.extend(files.paths().iter().cloned()),
+                    ClipboardEntry::String(text) => cut |= text.metadata.as_deref() == Some(FILES_CUT),
                     ClipboardEntry::Image(picture) if image.is_none() => image = Some(picture.clone()),
                     _ => {}
                 }
@@ -163,6 +243,9 @@ impl ExplorerPage {
         let tab = self.tab();
         let dest = tab.pane(side);
         let (target, dir, owner) = (dest.target.clone(), dest.path.clone(), tab.id);
+        if cut && target.is_local() && groups.keys().all(|from| same_dir(from, &dir, true)) {
+            return self.set_status(ALREADY_HERE, Tone::Info, cx);
+        }
         let mut count = 0;
         for (from, items) in groups {
             count += items.len();
@@ -172,11 +255,15 @@ impl ExplorerPage {
                 src_dir: from,
                 dst: target.clone(),
                 dst_dir: dir.clone(),
-                is_move: false,
+                is_move: cut,
                 owner: Some(owner),
             });
         }
-        self.set_status(format!("Pasting {count} item(s) into {dir} (see transfer bar)"), Tone::Info, cx);
+        if cut {
+            cx.write_to_clipboard(ClipboardItem { entries: Vec::new() });
+        }
+        let verb = if cut { "Moving" } else { "Pasting" };
+        self.set_status(format!("{verb} {count} item(s) into {dir} (see transfer bar)"), Tone::Info, cx);
     }
 }
 

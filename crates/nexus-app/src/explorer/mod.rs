@@ -16,6 +16,7 @@ pub mod model;
 pub mod ops;
 pub mod page;
 pub mod picker;
+pub mod reveal;
 pub mod transfer;
 pub mod view;
 

@@ -40,6 +40,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
+pub use clipboard::FILES_CUT;
 pub use platform::WindowsPlatform;
 pub use taskbar_progress::set_taskbar_progress;
 pub use ui_zoom::{set_ui_zoom, ui_zoom};
