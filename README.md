@@ -142,7 +142,7 @@ Not there yet, though the Dart app's screen has them:
   sessions folder (so OneDrive carries them to other PCs). Under `Terminal` the sidebar lists each group with its open
   tabs and, dimmed, the members not open yet (a click selects one, a double-click opens it; the count is open/total; the
   right button on a session offers `Connect` or `Disconnect`, as it is), then `Lainnya` for tabs in no group (it has the
-  menu of a group: a name or other sessions make a new group of it, and `Delete…` closes its tabs); the `+` in the
+  menu of a group: a name or other sessions make a new group of it, and `Delete` closes its tabs); the `+` in the
   `Terminal` row makes one (its sessions open), the chevron folds a group, a double-click opens a group's sessions, and
   a right-click renames, edits or deletes it. Picking a group (or `Lainnya`) shows only its tabs in the strip and makes
   it the broadcast target; `Terminal` shows every tab and targets all. The row picked last is the one highlighted: a tab
