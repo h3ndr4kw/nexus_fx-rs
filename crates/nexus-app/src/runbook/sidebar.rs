@@ -1,5 +1,5 @@
 //! The sidebar of the Nexus page: a Files tab and one tab for each open
-//! document, in a framed panel (`InteractiveRunbookSidebar`,
+//! document (`InteractiveRunbookSidebar`,
 //! `interactive_runbook_sidebar.dart`, `_view.dart`). The Files tab is in
 //! `files_tab.rs`, the document tab in `doc_tab.rs`.
 
@@ -29,7 +29,7 @@ use crate::shell::toast::ToastKind;
 use crate::terminal::view::terminal_font_family;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
-use crate::widgets::tab_strip::{TabSlot, tab_frame, tab_slot};
+use crate::widgets::tab_strip::{TabSlot, bare_tab_frame, tab_slot};
 
 /// `StyledTabBarFrame` height of the Nexus Notebook (as the other strips).
 pub const STRIP_HEIGHT: f32 = 36.0;
@@ -513,7 +513,7 @@ impl RunbookSidebar {
             .pl(px(pad))
             .children(slots);
         let row = div().size_full().flex().flex_row().items_center().child(list).child(self.caption_close(p, cx));
-        tab_frame(style, STRIP_HEIGHT, p, row)
+        bare_tab_frame(style, STRIP_HEIGHT, p, row)
     }
 
     fn hover_tab(&mut self, slot: usize, hovered: bool, cx: &mut Context<Self>) {
@@ -552,7 +552,8 @@ impl Render for RunbookSidebar {
         .size_full();
         self.follow_find(cx);
         let body = if self.active == 0 { self.files_tab(&look, p, cx) } else { self.document_tab(&look, p, window, cx) };
-        // `Material` with the border at 60% of the input border, radius 8.
+        // Dart: a `Material` with a border and radius 8. Here it lies on the
+        // window without either, like the left sidebar (owner, 2026-12-26).
         div()
             .id("runbook-sidebar")
             .debug_selector(|| "runbook-sidebar".to_string())
@@ -571,10 +572,6 @@ impl Render for RunbookSidebar {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(p.input_border.with_alpha(0.6).hsla())
-                    .bg(p.background.hsla())
                     .child(self.tab_bar(&look, p, cx))
                     .child(div().flex_1().min_h_0().child(body)),
             )

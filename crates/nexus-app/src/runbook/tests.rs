@@ -75,6 +75,33 @@ fn ctrl_shift_b_shows_and_hides_the_sidebar_and_the_keyboard_goes_in(cx: &mut Te
     assert!(!drawn("runbook-sidebar", cx));
 }
 
+/// The owner, 2026-12-26: like the left sidebar it lies on the window. The
+/// frame of the page ends before it, and the handle is the gap between them.
+#[gpui::test]
+fn the_sidebar_lies_beside_the_frame_of_the_page(cx: &mut TestAppContext) {
+    let (_root, _dir, cx) = window(cx);
+    assert!(!drawn("page-sheet", cx), "without the sidebar the frame of the window's page is the only one");
+    show(cx);
+    let at = |s: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} is not drawn"));
+    let [page, sheet, handle, side] = ["body", "page-sheet", "runbook_sidebar_drag_handle", "runbook-sidebar"].map(|s| at(s, cx));
+    assert_eq!((sheet.left(), sheet.top(), sheet.bottom()), (page.left(), page.top(), page.bottom()));
+    assert_eq!((handle.left(), handle.right()), (sheet.right(), side.left()));
+    assert_eq!((side.top(), side.bottom(), side.right()), (page.top(), page.bottom(), page.right()));
+    show(cx);
+    assert!(!drawn("page-sheet", cx));
+}
+
+/// The line of the handle is thin; what the pointer can catch is not.
+#[gpui::test]
+fn the_handle_has_a_thin_line_in_its_middle(cx: &mut TestAppContext) {
+    let (_root, _dir, cx) = window(cx);
+    show(cx);
+    let handle = cx.debug_bounds("runbook_sidebar_drag_handle").expect("the handle");
+    let line = cx.debug_bounds("runbook-handle-line").expect("its line");
+    assert_eq!((f32::from(handle.size.width), f32::from(line.size.width)), (5.0, 2.0));
+    assert_eq!((line.center().x, line.top(), line.bottom()), (handle.center().x, handle.top(), handle.bottom()));
+}
+
 #[gpui::test]
 fn the_close_button_hides_it(cx: &mut TestAppContext) {
     let (_root, _dir, cx) = window(cx);

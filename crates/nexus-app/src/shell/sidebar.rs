@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
@@ -118,8 +118,6 @@ pub fn render_sidebar(
         .flex_col()
         .pt(px(8.0))
         .overflow_hidden()
-        .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.on_sidebar_pointer(cx)))
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.on_sidebar_pointer(cx)))
         .child(if compact {
             compact_item(terminal_selected, focused == Some(0), p, cx).into_any_element()
         } else {

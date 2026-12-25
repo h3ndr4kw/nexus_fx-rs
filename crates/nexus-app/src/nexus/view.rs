@@ -36,7 +36,8 @@ use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::runbook::{RunbookEvent, RunbookSidebar};
-use crate::shell::resize_handle::PANEL_GAP;
+use crate::shell::resize_handle::{HANDLE_WIDTH, handle_line, line_color};
+use crate::shell::root::page_frame;
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::{TerminalEvent, TerminalView, log_failed_text};
@@ -116,7 +117,7 @@ const RUNBOOK_DEFAULT_WIDTH: f32 = 440.0;
 /// The step of the Alt+Shift keys.
 const RUNBOOK_STEP: f32 = 40.0;
 /// `SidebarResizeHandle.width`.
-const RUNBOOK_HANDLE: f32 = 5.0;
+const RUNBOOK_HANDLE: f32 = HANDLE_WIDTH;
 /// The terminals keep at least this much of the page.
 const RUNBOOK_KEEP_MAIN: f32 = 400.0;
 
@@ -430,6 +431,11 @@ impl NexusView {
         self.runbook_width.clamp(0.0, room.max(240.0))
     }
 
+    /// Whether the right sidebar is drawn beside the page.
+    pub fn runbook_docks(&self) -> bool {
+        self.runbook_visible && self.runbook.is_some() && self.fullscreen.is_none()
+    }
+
     fn runbook_handle(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let dragging = self.runbook_drag.is_some();
         div()
@@ -438,9 +444,15 @@ impl NexusView {
             .flex_shrink_0()
             .w(px(RUNBOOK_HANDLE))
             .h_full()
+            .relative()
+            .group("runbook-handle")
             .cursor(CursorStyle::ResizeLeftRight)
-            .hover(|s| s.bg(p.primary.with_alpha(0.35).hsla()))
-            .when(dragging, |d| d.bg(p.primary.with_alpha(0.5).hsla()))
+            .child(
+                handle_line()
+                    .debug_selector(|| "runbook-handle-line".to_string())
+                    .group_hover("runbook-handle", |s| s.bg(line_color(p).hsla()))
+                    .when(dragging, |d| d.bg(line_color(p).hsla())),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -1358,7 +1370,7 @@ impl Render for NexusView {
         }
         let docked = self.runbook_docked(window, p, cx);
         if self.tabs.left().is_empty() && self.tabs.right().is_empty() {
-            return root.flex().flex_row().child(div().flex_1().min_w_0().h_full().child(empty_state(p))).children(docked);
+            return root.flex().flex_row().child(page_sheet(docked.is_some(), p).child(empty_state(p))).children(docked);
         }
         let style = self.tab_style();
         let panes = if self.tabs.is_split() {
@@ -1377,14 +1389,22 @@ impl Render for NexusView {
         let room = if command.is_some() { PANE_ROOM } else { 0.0 };
         let picker = self.node_picker(p, cx);
         let panes = div().relative().flex_1().min_h_0().flex().flex_col().child(panes.pb(px(room))).children(command).children(picker);
-        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx));
+        let main = page_sheet(docked.is_some(), p).flex().flex_col().child(self.tab_bar(style, p, body, cx)).child(panes).children(self.status_bar(p, cx));
         root.flex().flex_row().child(main).children(docked)
     }
 }
 
+/// What is left of the right sidebar. With that sidebar beside it, it has the
+/// frame of the page, which the window draws around the whole page otherwise.
+fn page_sheet(beside_sidebar: bool, p: &AppPalette) -> Div {
+    div().flex_1().min_w_0().h_full().when(beside_sidebar, |d| {
+        page_frame(d, p).overflow_hidden().debug_selector(|| "page-sheet".to_string())
+    })
+}
+
 impl NexusView {
-    /// The sidebar docked beside the page: its drag handle and the framed panel.
-    /// Empty when it is hidden.
+    /// The sidebar docked beside the page: its drag handle and the sidebar,
+    /// both on the window. Empty when it is hidden.
     fn runbook_docked(&mut self, window: &Window, p: &AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.runbook_visible {
             return None;
@@ -1400,7 +1420,7 @@ impl NexusView {
                 .flex()
                 .flex_row()
                 .child(self.runbook_handle(p, cx))
-                .child(div().w(px(width)).h_full().pt(px(PANEL_GAP)).pb(px(PANEL_GAP)).pr(px(PANEL_GAP)).child(sidebar))
+                .child(div().w(px(width)).h_full().child(sidebar))
                 .into_any_element(),
         )
     }

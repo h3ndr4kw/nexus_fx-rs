@@ -146,7 +146,16 @@ fn apply_border(mut el: Stateful<Div>, style: TabStyle, border: &[Side; 4]) -> S
 
 /// `StyledTabBarFrame` around the strip's `row`, `height` tall.
 pub fn tab_frame(style: TabStyle, height: f32, p: &AppPalette, row: impl IntoElement) -> AnyElement {
-    let frame = div().flex_shrink_0().h(px(height)).bg(p.surface.hsla());
+    frame_on(div().bg(p.surface.hsla()), style, height, p, row)
+}
+
+/// [`tab_frame`] without a fill, for a strip that lies on the window.
+pub fn bare_tab_frame(style: TabStyle, height: f32, p: &AppPalette, row: impl IntoElement) -> AnyElement {
+    frame_on(div(), style, height, p, row)
+}
+
+fn frame_on(ground: Div, style: TabStyle, height: f32, p: &AppPalette, row: impl IntoElement) -> AnyElement {
+    let frame = ground.flex_shrink_0().h(px(height));
     if style == TabStyle::Attached {
         // The edge sits behind the tabs so the active one covers it.
         frame

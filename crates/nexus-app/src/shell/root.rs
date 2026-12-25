@@ -30,13 +30,13 @@ use crate::agents::sounds::{AgentSounds, system_player};
 use crate::shell::notify::{TransferNotifier, system_toaster};
 use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::transfer_bar::TransferBar;
-use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, PANEL_GAP, render_resize_handle};
+use crate::shell::resize_handle::{HandleState, LINE_DELAY, PANEL_GAP, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, mode_labels_shown, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
 use crate::shortcuts::{GlobalAction, RouteContext, route_global, step_sidebar_width};
 use crate::theme::{InterfaceFont, Theme};
-use crate::theme::palette::Rgba8;
+use crate::theme::palette::{AppPalette, Rgba8};
 use crate::assets::IconName;
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::dialog::{Backdrop, ModalOptions, ModalStack};
@@ -157,11 +157,7 @@ pub struct Root {
     /// When the pointer came to rest on the resize handle.
     handle_hovered_since: Option<Instant>,
     /// Redraws once the handle's accent bar is due; replacing it cancels it.
-    handle_bar_timer: Option<Task<()>>,
-    /// The grip dots of the resize handle.
-    dots: DotsState,
-    /// Hides the dots after `DOTS_IDLE`; replacing it cancels it.
-    dots_timer: Option<Task<()>>,
+    handle_line_timer: Option<Task<()>>,
     /// Newest sidebar width waiting to be written (see `save_sidebar_width`).
     pending_width: Arc<Mutex<Option<f64>>>,
     banners: Vec<Banner>,
@@ -254,9 +250,7 @@ impl Root {
             sidebar_focus_pending: false,
             sash_drag: None,
             handle_hovered_since: None,
-            handle_bar_timer: None,
-            dots: DotsState::default(),
-            dots_timer: None,
+            handle_line_timer: None,
             pending_width: Arc::default(),
             banners,
             retrying: false,
@@ -516,13 +510,11 @@ impl Root {
     }
 
     /// The sidebar went away and its handle with it: nothing is hovered or
-    /// dragged, and there are no dots to hide later (Dart `_detach`).
+    /// dragged (Dart `_detach`).
     fn forget_handle(&mut self) {
         self.sash_drag = None;
         self.handle_hovered_since = None;
-        self.handle_bar_timer = None;
-        self.dots.reset();
-        self.dots_timer = None;
+        self.handle_line_timer = None;
     }
 
     /// The title bar's button and Ctrl+Shift+B.
@@ -850,46 +842,14 @@ impl Root {
         }
     }
 
-    /// Pointer over or down on the sidebar or the resize handle: the grip
-    /// dots show, also after the user worked in the page.
-    pub fn on_sidebar_pointer(&mut self, cx: &mut Context<Self>) {
-        self.update_dots(cx, DotsState::sidebar_pointer);
-    }
-
-    /// Applies a pointer event to the dots and starts the idle timer again
-    /// when the event asks for it.
-    fn update_dots(&mut self, cx: &mut Context<Self>, event: fn(&mut DotsState) -> bool) {
-        if !self.sidebar_visible {
-            return;
-        }
-        let was = self.dots.visible();
-        let restart = event(&mut self.dots);
-        if self.dots.visible() != was {
-            cx.notify();
-        }
-        if restart {
-            self.dots_timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(DOTS_IDLE).await;
-                let _ = this.update(cx, |this, cx| {
-                    let busy = this.sash_drag.is_some() || this.handle_hovered_since.is_some();
-                    let was = this.dots.visible();
-                    this.dots.idle(busy);
-                    if this.dots.visible() != was {
-                        cx.notify();
-                    }
-                });
-            }));
-        }
-    }
-
-    /// The pointer came onto or left the resize handle. The accent bar
-    /// follows after `BAR_DELAY`, so the handle is drawn again then.
+    /// The pointer came onto or left the resize handle. The line
+    /// follows after `LINE_DELAY`, so the handle is drawn again then.
     pub fn on_handle_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
         self.handle_hovered_since = hovered.then(Instant::now);
-        self.handle_bar_timer = hovered.then(|| {
+        self.handle_line_timer = hovered.then(|| {
             cx.spawn(async move |this, cx| {
                 // A little over the delay: the redraw must find it elapsed.
-                cx.background_executor().timer(BAR_DELAY + Duration::from_millis(15)).await;
+                cx.background_executor().timer(LINE_DELAY + Duration::from_millis(15)).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
@@ -898,13 +858,10 @@ impl Root {
 
     pub fn start_sash_drag(&mut self, x: f32, cx: &mut Context<Self>) {
         self.sash_drag = Some((x, self.sidebar_width));
-        self.on_sidebar_pointer(cx);
         cx.notify();
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        // `MouseRegion.onHover` around the whole window.
-        self.update_dots(cx, DotsState::pointer_moved);
         // The release can be missed (e.g. over the caption drag area): end
         // the drag once the left button is no longer down.
         if self.sash_drag.is_some() && e.pressed_button != Some(MouseButton::Left) {
@@ -926,7 +883,7 @@ impl Root {
             if self.sidebar_width != start_width {
                 self.save_sidebar_width(cx);
             }
-            self.on_sidebar_pointer(cx);
+            cx.notify();
         }
     }
 
@@ -972,13 +929,6 @@ impl Root {
     fn select_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_focus.is_focused(window) {
             window.focus(&self.focus, cx);
-        }
-        // Working in the page: the dots go until a sidebar is touched.
-        let was = self.dots.visible();
-        self.dots.select_main();
-        self.dots_timer = None;
-        if was {
-            cx.notify();
         }
     }
 
@@ -1114,6 +1064,11 @@ impl Root {
     }
 }
 
+/// The frame of a page: the one sheet that lies on the window.
+pub(crate) fn page_frame<E: Styled>(el: E, p: &AppPalette) -> E {
+    el.rounded(px(8.0)).border_1().border_color(p.border_subtle().with_alpha(0.6).hsla()).bg(p.surface.hsla())
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
@@ -1168,22 +1123,26 @@ impl Render for Root {
         );
         let page = self.nav.page;
         let page_layer = |view: AnyView, shown: bool| div().absolute().inset_0().when(!shown, |d| d.hidden()).child(view);
-        // The page frame. In Dart the Nexus page draws this same frame
-        // itself, because there it depends on the right sidebar; until that
-        // sidebar exists one frame here serves every page.
+        // The page frame, one for every page; but beside the right sidebar
+        // the Terminal page draws it itself, because it ends before that
+        // sidebar, which lies on the window like the left one.
+        let framed_inside = page == Page::Nexus && self.nexus_page.read(cx).runbook_docks();
         let body = div()
             .debug_selector(|| "body".to_string())
             .id("body")
             .flex_1()
             .min_w_0()
             .when(!full, |d| {
-                d.ml(px(if self.sidebar_drawn() { 0.0 } else { PANEL_GAP })).mr(px(PANEL_GAP)).mb(px(PANEL_GAP)).rounded(px(8.0)).border_1()
+                d.ml(px(if self.sidebar_drawn() { 0.0 } else { PANEL_GAP })).mr(px(PANEL_GAP)).mb(px(PANEL_GAP))
+            })
+            .map(|d| match (full, framed_inside) {
+                (true, _) => d.bg(p.surface.hsla()),
+                (false, true) => d,
+                (false, false) => page_frame(d, p),
             })
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(p.surface.hsla())
-            .border_color(p.border_subtle().with_alpha(0.6).hsla())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.select_main(window, cx)))
             .child(self.render_banners(cx))
             .child(
@@ -1219,7 +1178,6 @@ impl Render for Root {
                     &HandleState {
                         hovered_since: self.handle_hovered_since,
                         dragging: self.sash_drag.is_some(),
-                        dots: self.dots.visible(),
                     },
                     p,
                     cx,
@@ -1620,43 +1578,6 @@ mod shortcut_tests {
         cx.run_until_parked();
     }
 
-    fn dots(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
-        root.read_with(cx, |r, _| r.dots.visible())
-    }
-
-    #[gpui::test]
-    fn the_grip_dots_follow_the_pointer_and_hide_after_three_idle_seconds(cx: &mut TestAppContext) {
-        let (root, cx) = root_window(cx);
-        // No sidebar, no handle: nothing to show.
-        move_to(900.0, 500.0, cx);
-        assert!(!dots(&root, cx));
-        cx.simulate_keystrokes("ctrl-b");
-        move_to(910.0, 500.0, cx);
-        assert!(dots(&root, cx), "any movement in the window shows them");
-        cx.executor().advance_clock(Duration::from_millis(2900));
-        cx.run_until_parked();
-        assert!(dots(&root, cx));
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-        assert!(!dots(&root, cx));
-    }
-
-    #[gpui::test]
-    fn working_in_the_page_hides_the_grip_dots_until_a_sidebar_is_touched(cx: &mut TestAppContext) {
-        let (root, cx) = root_window(cx);
-        cx.simulate_keystrokes("ctrl-b");
-        move_to(900.0, 500.0, cx);
-        assert!(dots(&root, cx));
-        cx.simulate_click(point(px(900.0), px(500.0)), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert!(!dots(&root, cx));
-        move_to(950.0, 520.0, cx);
-        assert!(!dots(&root, cx), "moving over the page does not bring them back");
-        let sidebar = cx.debug_bounds("sidebar").expect("the sidebar").center();
-        move_to(f32::from(sidebar.x), f32::from(sidebar.y), cx);
-        assert!(dots(&root, cx));
-    }
-
     #[gpui::test]
     fn the_handle_sits_between_the_sidebar_and_the_page(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
@@ -1669,7 +1590,7 @@ mod shortcut_tests {
         assert_eq!((f32::from(sidebar.left()), f32::from(sidebar.size.width)), (PANEL_GAP, width));
         assert_eq!((handle.left(), f32::from(handle.size.width)), (sidebar.right(), 5.0));
         assert_eq!(body.left(), handle.right(), "the page gives up the sidebar and the handle, nothing more");
-        // Hovering the handle marks it busy at once; the bar follows after its delay.
+        // Hovering the handle marks it at once; the line follows after its delay.
         let on = handle.center();
         move_to(f32::from(on.x), f32::from(on.y), cx);
         assert!(root.read_with(cx, |r, _| r.handle_hovered_since.is_some()));
@@ -1682,6 +1603,22 @@ mod shortcut_tests {
         assert!(cx.debug_bounds("resize-handle").is_none());
     }
 
+    /// The owner, 2026-12-26: a thin line in the middle of the handle, as
+    /// tall as the page, and nothing while the handle is left alone.
+    #[gpui::test]
+    fn the_handle_has_a_thin_line_only_while_it_is_used(cx: &mut TestAppContext) {
+        let (_root, cx) = root_window(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        move_to(900.0, 500.0, cx);
+        assert!(cx.debug_bounds("resize-line").is_none());
+        let [handle, body] = ["resize-handle", "body"].map(|id| cx.debug_bounds(id).expect(id));
+        cx.simulate_mouse_down(handle.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let line = cx.debug_bounds("resize-line").expect("the line of a dragged handle");
+        assert_eq!((f32::from(handle.size.width), f32::from(line.size.width)), (5.0, 2.0));
+        assert_eq!((line.center().x, line.top(), line.bottom()), (handle.center().x, body.top(), body.bottom()));
+    }
+
     #[gpui::test]
     fn hiding_the_sidebar_forgets_the_handle(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
@@ -1691,14 +1628,13 @@ mod shortcut_tests {
         move_to(f32::from(on.x), f32::from(on.y), cx);
         cx.simulate_mouse_down(on, MouseButton::Left, gpui::Modifiers::default());
         cx.run_until_parked();
-        assert!(root.read_with(cx, |r, _| r.sash_drag.is_some() && r.handle_hovered_since.is_some() && r.dots.visible()));
+        assert!(root.read_with(cx, |r, _| r.sash_drag.is_some() && r.handle_hovered_since.is_some()));
         // Ctrl+B while the handle is hovered and dragged: no handle is left.
         cx.simulate_keystrokes("ctrl-b");
         cx.run_until_parked();
         root.read_with(cx, |r, _| {
             assert!(r.sash_drag.is_none(), "the drag ends");
-            assert!(r.handle_hovered_since.is_none(), "a new handle must not start with its bar drawn");
-            assert_eq!(r.dots, DotsState::default());
+            assert!(r.handle_hovered_since.is_none(), "a new handle must not start with its line drawn");
         });
     }
 

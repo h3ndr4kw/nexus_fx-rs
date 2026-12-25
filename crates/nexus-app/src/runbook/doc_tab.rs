@@ -267,7 +267,6 @@ impl RunbookSidebar {
             .flex()
             .flex_row()
             .items_center()
-            .bg(p.surface.with_alpha(0.6).hsla())
             .border_b_1()
             .border_color(p.input_border.hsla())
             .child(svg().path(file_icon(name).path()).size(px(14.0)).flex_shrink_0().mr(px(6.0)).text_color(p.primary.hsla()))

@@ -683,7 +683,6 @@ impl RunbookSidebar {
             .flex_shrink_0()
             .px(px(10.0))
             .py(px(6.0))
-            .bg(p.surface.with_alpha(0.5).hsla())
             .border_b_1()
             .border_color(p.input_border.with_alpha(0.5).hsla())
             .map(|d| {
