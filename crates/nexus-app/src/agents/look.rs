@@ -95,6 +95,16 @@ pub fn status_mark(state: AgentState) -> Option<StatusMark> {
     }
 }
 
+/// Golden as in herdr, not the theme's warning: that is orange in some themes.
+const RING_COLOR: Rgba8 = Rgba8::hex(0xE5C07B);
+
+fn mark_color(mark: StatusMark, p: &AppPalette) -> Rgba8 {
+    match mark {
+        StatusMark::Ring => p.adaptive(RING_COLOR),
+        StatusMark::Dot => p.error,
+    }
+}
+
 /// The drawing of the ring, `step` steps into its turn.
 fn ring_path(step: u8) -> SharedString {
     IconName::ProgressRing.turned_path(u16::from(step % SPIN_STEPS) * 360 / u16::from(SPIN_STEPS))
@@ -113,7 +123,7 @@ pub fn agent_icon(selector: String, look: &AgentLook) -> AnyElement {
 /// that nothing moves when the state changes. `place` names it for the tests.
 pub fn agent_status(place: &'static str, session: SessionId, state: AgentState, step: u8, p: &AppPalette) -> AnyElement {
     let selector = move |part: &str| format!("{place}-{part}-{}", session.0);
-    let color = p.warning.hsla();
+    let mark = status_mark(state);
     div()
         .debug_selector(move || selector("status"))
         .flex_shrink_0()
@@ -121,17 +131,19 @@ pub fn agent_status(place: &'static str, session: SessionId, state: AgentState, 
         .flex()
         .items_center()
         .justify_center()
-        .map(|d| match status_mark(state) {
-            Some(StatusMark::Ring) => d.child(
-                div()
-                    .debug_selector(move || selector("ring"))
-                    .size(px(STATUS_SIZE))
-                    .child(svg().path(ring_path(step)).size(px(STATUS_SIZE)).text_color(color)),
-            ),
-            Some(StatusMark::Dot) => {
-                d.child(div().debug_selector(move || selector("dot")).size(px(DOT_SIZE)).rounded_full().bg(color))
+        .when_some(mark, |d, mark| {
+            let color = mark_color(mark, p).hsla();
+            match mark {
+                StatusMark::Ring => d.child(
+                    div()
+                        .debug_selector(move || selector("ring"))
+                        .size(px(STATUS_SIZE))
+                        .child(svg().path(ring_path(step)).size(px(STATUS_SIZE)).text_color(color)),
+                ),
+                StatusMark::Dot => {
+                    d.child(div().debug_selector(move || selector("dot")).size(px(DOT_SIZE)).rounded_full().bg(color))
+                }
             }
-            None => d,
         })
         .into_any_element()
 }
@@ -183,6 +195,21 @@ mod tests {
         assert_eq!(agent_tooltip("Debian", &info), "Debian · Claude Code · Working");
         assert_eq!(state_label(AgentState::Waiting), "Waiting");
         assert_eq!(state_label(AgentState::Idle), "Idle");
+    }
+
+    /// The ring is golden as herdr's, whatever the theme calls a warning, and
+    /// an agent that waits is not taken for one that works.
+    #[test]
+    fn the_ring_is_golden_and_the_dot_red_in_every_theme() {
+        for p in AppTheme::ALL.iter().map(|t| palette(*t)) {
+            let ring = mark_color(StatusMark::Ring, p);
+            if p.is_light {
+                assert_eq!(ring, p.adaptive(Rgba8::hex(0xE5C07B)), "{:?}", p.theme);
+            } else {
+                assert_eq!(ring, Rgba8::hex(0xE5C07B), "{:?}", p.theme);
+            }
+            assert_eq!(mark_color(StatusMark::Dot, p), p.error, "{:?}", p.theme);
+        }
     }
 
     #[test]

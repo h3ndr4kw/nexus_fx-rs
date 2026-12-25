@@ -154,6 +154,8 @@ memakai kata Indonesia)*: `Agents`, `Waiting`, `Working`, `Idle`.
   selalu kembali saat koneksi putus. Ikon tidak bergerak; saat Idle diredupkan.
 - Tanda status 12 px di antara nama dan tombol tutup. Working: lingkaran yang berputar. Waiting: titik.
   Keduanya warna peringatan. Idle: kosong, tetapi tempatnya tetap ada agar tab tidak bergeser.
+- Warna tanda status, di tab, baris atas, dan panel *(diminta pemilik 2026-12-25)*: lingkaran `#E5C07B` seperti di
+  herdr, disesuaikan di tema terang; titik Waiting memakai warna `error` tema, supaya beda dari Working.
 - Di atas terminal yang punya agent ada baris 28 px: ikon, nama agent, nama sesi, dan tanda status di
   ujung kanan. Tidak ada saat layar penuh. *(Lingkaran dan baris ini diminta pemilik 2026-12-25 dari
   gambar herdr; semula ikonnya sendiri yang berputar.)*
