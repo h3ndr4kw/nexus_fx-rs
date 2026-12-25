@@ -64,6 +64,10 @@ patterns! {
     PICKED = r"^\s*❯\s*\d+\.\s";
     FORM_FOOTER = r"(?i)^\s*enter to (?:confirm|select)\b.*esc to cancel\s*$";
     YES_LINE = r"(?i)^\s*❯?\s*(?:1\.\s*)?yes\b";
+    // OpenCode's title at its start, and in a session.
+    OPENCODE_TITLE = r"^(?:OpenCode$|OC \| )";
+    OPENCODE_ASKS = r"^\s*┃\s+△ Permission required\b";
+    OPENCODE_BUSY = r"\besc (?:again to )?interrupt\b|[■⬝]{4,}";
     AGY_FOOTER = r"(?m)^\s*─{3,}\s*esc to cancel\b";
     AGY_SPINNER = r"^\s*[\x{2801}-\x{28FF}]+\s+\S";
 }
@@ -113,10 +117,20 @@ static ANTIGRAVITY: &[Rule] = &[
     rule(WORKING, Region::LastFilled(12), |t| a_line(t, &AGY_SPINNER)),
 ];
 
+/// Design §5.3, O1 to O3. A question takes the place of the prompt box, and
+/// its keys that of the row below it.
+static OPENCODE: &[Rule] = &[
+    rule(WAITING, Region::LastFilled(3), |t| has(t, "enter confirm") || has(t, "esc dismiss")),
+    // Without the prompt box below, a message with these words is none.
+    rule(WAITING, Region::Screen, |t| a_line(t, &OPENCODE_ASKS) && !has(t, "ctrl+p commands")),
+    rule(WORKING, Region::LastFilled(3), |t| a_line(t, &OPENCODE_BUSY)),
+];
+
 fn rules(kind: AgentKind) -> &'static [Rule] {
     match kind {
         AgentKind::Claude => CLAUDE,
         AgentKind::Antigravity => ANTIGRAVITY,
+        AgentKind::OpenCode => OPENCODE,
     }
 }
 
@@ -178,9 +192,12 @@ pub(crate) fn look(kind: AgentKind, title: &str, screen: &str) -> Seen {
 }
 
 /// The agent a title tells of, where no process can be seen (design §4.2).
-/// Only the star starts one: Codex turns the same signs as a busy Claude.
+/// Only the star starts a Claude: Codex turns the same signs as a busy one.
 pub(crate) fn by_title(current: Option<AgentKind>, title: &str) -> Option<AgentKind> {
     let title = own_title(title);
+    if OPENCODE_TITLE.is_match(title) {
+        return Some(AgentKind::OpenCode);
+    }
     let claude = TITLE_IDLE.is_match(title) || (current == Some(AgentKind::Claude) && TITLE_BUSY.is_match(title));
     claude.then_some(AgentKind::Claude)
 }
@@ -189,10 +206,14 @@ pub(crate) fn by_title(current: Option<AgentKind>, title: &str) -> Option<AgentK
 /// they are not used.
 pub(crate) fn task_title(kind: AgentKind, title: &str) -> Option<String> {
     let title = own_title(title);
-    if kind != AgentKind::Claude || !(TITLE_IDLE.is_match(title) || TITLE_BUSY.is_match(title)) {
-        return None;
-    }
-    let task: String = title.chars().skip(1).filter(|c| !c.is_control()).collect();
+    let task = match kind {
+        AgentKind::Claude if TITLE_IDLE.is_match(title) || TITLE_BUSY.is_match(title) => {
+            title.split_once(' ').map_or("", |(_, task)| task)
+        }
+        AgentKind::OpenCode => title.strip_prefix("OC | ")?,
+        _ => return None,
+    };
+    let task: String = task.chars().filter(|c| !c.is_control()).collect();
     let task = task.trim();
     (!task.is_empty() && task != kind.label()).then(|| task.to_string())
 }
@@ -232,7 +253,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::AgentKind::{Antigravity, Claude};
+    use crate::agents::AgentKind::{Antigravity, Claude, OpenCode};
     use crate::agents::AgentState::{Idle, Waiting, Working};
 
     /// Claude Code at its prompt, in a session with a name.
@@ -359,6 +380,59 @@ mod tests {
         assert_eq!(look(Claude, "✳ Single word reply", &done), Seen::State(Idle));
         assert_eq!(look(Claude, "", &done), Seen::State(Idle));
         assert_eq!(look(Claude, "◐ Single word reply", &done), Seen::State(Working));
+    }
+
+    /// Recorded from OpenCode 2.5.1, 150 columns wide; its sidebar cut short.
+    #[test]
+    fn opencode_screens() {
+        let see = |screen: &str| look(OpenCode, "OC | Penjelasan project", screen);
+        let sent = "   New session                   +\n\n  ┃\n  ┃  Use the shell tool to run: echo hi. Nothing else.         991Z\n  ┃\n";
+        let edge = format!("  ╹{}", "▀".repeat(103));
+        let input = format!("  ┃                                                     Claude, GPT, Gemini etc\n  ┃\n  ┃                                                     Connect provider        /connect\n  ┃  Build · Big Pickle OpenCode\n{edge}");
+
+        let working = |bar: &str| format!("{sent}\n{input}\n   {bar} esc interrupt             shift+tab agents  ctrl+p commands    /tmp/work");
+        assert_eq!(see(&working("■⬝⬝⬝⬝⬝⬝⬝")), Seen::State(Working));
+        assert_eq!(see(&working("⬝⬝⬝■■■■■")), Seen::State(Working));
+        // Esc was pressed once, and with the animations switched off.
+        assert_eq!(see(&working("").replace("esc interrupt", "esc again to interrupt")), Seen::State(Working));
+
+        let permission = format!("{sent}  ┃  ⠇ echo hi\n  ┃\n\n  ┃\n  ┃  △ Permission required                              use other models, including\n  ┃\n  ┃  $ echo hi\n  ┃\n  ┃\n  ┃   Allow once   Always allow   Reject                     ctrl+f fullscreen  ⇆ select  enter confirm\n  ┃                                                     /tmp/work");
+        assert_eq!(see(&permission), Seen::State(Waiting));
+        // The next step of the same box has another heading.
+        assert_eq!(see(&permission.replace("Permission required", "Always allow")), Seen::State(Waiting));
+        // A narrow window has no room for the keys.
+        assert_eq!(see(&permission.replace("ctrl+f fullscreen  ⇆ select  enter confirm", "")), Seen::State(Waiting));
+
+        let question = format!("{sent}     + 1 thought\n     → Asked 1 question\n\n  ┃\n  ┃  Questions\n  ┃\n  ┃  What's your favourite colour?\n  ┃\n  ┃  1. Red\n  ┃     The colour red\n  ┃  2. Blue\n  ┃     The colour blue\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃                                                     /tmp/work");
+        assert_eq!(see(&question), Seen::State(Waiting));
+
+        // Nothing says so: the tracker takes it for idle.
+        let footer = "  /tmp/work                             3.9K (2%)  ctrl+p commands    /tmp/work";
+        assert_eq!(see(&format!("{sent}\n     hi\n\n     Build · Big Pickle · 7.1s · 45.1 tok/s\n\n{input}\n{footer}")), Seen::Nothing);
+        // A message about it is no question.
+        let quoted = sent.replace("Use the shell tool to run: echo hi. Nothing else.", "△ Permission required, enter confirm: what is that?");
+        assert_eq!(see(&format!("{quoted}\n{input}\n{footer}")), Seen::Nothing);
+    }
+
+    #[test]
+    fn opencode_is_known_by_its_title() {
+        assert_eq!(by_title(None, "OpenCode"), Some(OpenCode));
+        assert_eq!(by_title(None, "OC | Penjelasan project"), Some(OpenCode));
+        assert_eq!(by_title(Some(Claude), "OpenCode"), Some(OpenCode));
+        assert_eq!(by_title(Some(OpenCode), "✳ Fix login"), Some(Claude));
+        // What it leaves behind, and what others may set.
+        for other in ["", "hendra@debian: ~", "opencode", "OpenCode docs", "OC", "OC |", "⠋ x"] {
+            assert_eq!(by_title(Some(OpenCode), other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn opencodes_task_is_its_sessions_title() {
+        assert_eq!(task_title(OpenCode, "OC | Penjelasan project").as_deref(), Some("Penjelasan project"));
+        assert_eq!(task_title(OpenCode, "OC | a\u{1b}\u{7}b").as_deref(), Some("ab"));
+        assert_eq!(task_title(OpenCode, "OpenCode"), None);
+        assert_eq!(task_title(OpenCode, r"C:\WINDOWS\system32\cmd.exe"), None);
+        assert_eq!(task_title(Claude, "OC | x"), None);
     }
 
     #[test]

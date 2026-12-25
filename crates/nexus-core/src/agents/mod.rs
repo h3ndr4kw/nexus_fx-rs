@@ -1,9 +1,9 @@
-//! The coding agents (Claude Code, Antigravity) that run in the sessions:
+//! The coding agents (Claude Code, Antigravity, OpenCode) that run in the sessions:
 //! which one a session has, what it is doing and what it is working on
 //! (`docs/superpowers/specs/2026-12-25-nexus-fx-rs-agent-tabs-design.md`).
 //!
-//! Another agent takes a variant here, its rules in `rules.rs` and its
-//! process name in `process.rs`.
+//! Another agent takes a variant here, its rules and its title in `rules.rs`
+//! and its process name in `process.rs`.
 
 mod process;
 mod rules;
@@ -13,6 +13,7 @@ pub(crate) mod watch;
 pub enum AgentKind {
     Claude,
     Antigravity,
+    OpenCode,
 }
 
 impl AgentKind {
@@ -21,6 +22,7 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "Claude Code",
             AgentKind::Antigravity => "Antigravity",
+            AgentKind::OpenCode => "OpenCode",
         }
     }
 }

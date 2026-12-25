@@ -44,6 +44,23 @@ Claude Code is **not installed there**, so its titles were written with `printf`
   and showed `Select login method`; it had set no title by then. Its Working and Waiting screens are
   still those of herdr's rules, never seen here.
 
+## 3b. OpenCode 2.5.1, over SSH on the Debian server
+
+Added after the owner tried it there and nothing changed. It ran in a home folder of its own with updates
+off, over a real `Workspace` connection:
+
+| Moment | Raw title | Shown |
+|---|---|---|
+| first screen | `OpenCode` | OpenCode, Idle |
+| at work | `OpenCode` (the session has no name yet) | OpenCode, **Working** |
+| "Permission required" | `OpenCode` | OpenCode, **Waiting** |
+| done; it names the session | `OC \| Run echo hi` | Run echo hi, **Idle** |
+| its question with numbered answers | `OC \| Run echo hi` | Run echo hi, **Waiting** |
+| after `/rename` | `OC \| Penjelasan project` | Penjelasan project, Idle |
+| after Ctrl+C | empty, then `hendra@debian:~` | the session's name again |
+
+Not checked: OpenCode in a local tab with the real program (it is not on this PC), and in tmux.
+
 ## 4. Looks
 
 Pill (dark), Classic (light, Tab Width `Auto`, sidebar 260 px), Attached (dark, sidebar 110 px), and

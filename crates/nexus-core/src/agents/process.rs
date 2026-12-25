@@ -23,6 +23,7 @@ fn by_name(name: &str) -> Option<AgentKind> {
     match name {
         "claude" => Some(AgentKind::Claude),
         "agy" | "antigravity-cli" => Some(AgentKind::Antigravity),
+        "opencode" => Some(AgentKind::OpenCode),
         _ => None,
     }
 }
@@ -158,7 +159,7 @@ impl Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::AgentKind::{Antigravity, Claude};
+    use crate::agents::AgentKind::{Antigravity, Claude, OpenCode};
 
     /// The shell of every test; its own process is not in the lists.
     const SHELL: u32 = 1;
@@ -186,6 +187,7 @@ mod tests {
             assert_eq!(found(&[proc(2, SHELL, editor), proc(3, 2, "claude.exe")]), None, "{editor}");
         }
         assert_eq!(found(&[proc(2, SHELL, "agy.exe")]), Some(Antigravity));
+        assert_eq!(found(&[proc(2, SHELL, "opencode.exe")]), Some(OpenCode));
         assert_eq!(found(&[proc(2, SHELL, "antigravity-cli")]), Some(Antigravity));
     }
 
@@ -202,6 +204,13 @@ mod tests {
         assert_eq!(with(&["node", r"C:\n\node_modules\@anthropic-ai\claude-code\cli.js"]), Some(Claude));
         assert_eq!(with(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"]), Some(Claude));
         assert_eq!(with(&["node", "server.js"]), None);
+    }
+
+    #[test]
+    fn opencode_is_found_below_npms_launcher() {
+        let tree = [proc(2, SHELL, "node.exe"), proc(3, 2, "opencode.exe")];
+        let launcher = |_: u32| vec!["node".to_string(), r"C:\n\node_modules\opencode-ai\bin\opencode".to_string()];
+        assert_eq!(find(&tree, SHELL, &mut { launcher }), Some(OpenCode));
     }
 
     /// Asking Windows for the arguments of one process costs as much as for

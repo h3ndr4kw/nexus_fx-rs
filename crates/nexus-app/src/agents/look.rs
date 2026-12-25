@@ -59,6 +59,7 @@ pub fn agent_look(info: &AgentInfo, p: &AppPalette) -> AgentLook {
     let (icon, color) = match info.kind {
         AgentKind::Claude => (IconName::AgentClaude, Rgba8::hex(0xD97757)),
         AgentKind::Antigravity => (IconName::AgentAntigravity, Rgba8::hex(0x4F8DF7)),
+        AgentKind::OpenCode => (IconName::AgentOpenCode, p.text),
     };
     AgentLook {
         icon,
@@ -146,5 +147,8 @@ mod tests {
         assert_eq!(icon_path(&look(AgentKind::Claude, AgentState::Idle), 3), IconName::AgentClaude.path());
         let agy = look(AgentKind::Antigravity, AgentState::Working);
         assert_eq!((agy.icon, agy.color), (IconName::AgentAntigravity, Rgba8::hex(0x4F8DF7)));
+        // OpenCode has no colour of its own: black and white, as the theme is.
+        let opencode = look(AgentKind::OpenCode, AgentState::Working);
+        assert_eq!((opencode.icon, opencode.color), (IconName::AgentOpenCode, p().text));
     }
 }

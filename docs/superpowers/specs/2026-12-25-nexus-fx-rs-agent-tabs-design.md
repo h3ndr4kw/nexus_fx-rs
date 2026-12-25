@@ -16,7 +16,8 @@ Tujuan:
 - Nama dan ikon tab berubah selama agent berjalan, ikon berputar selama agent bekerja, dan semuanya
   kembali seperti semula saat agent keluar.
 - Panel `Agents` di bawah sidebar halaman Terminal: semua agent di semua tab, yang menunggu di atas.
-- Tab lokal didukung penuh. Tab SSH: hanya Claude Code yang judul terminalnya sampai ke NexusFX.
+- Tab lokal didukung penuh. Tab SSH: hanya Claude Code dan OpenCode yang judul terminalnya sampai ke
+  NexusFX. (OpenCode ditambahkan 2026-12-25 atas permintaan pemilik, setelah rancangan disetujui.)
 - Agent lain mudah ditambah: satu varian, satu baris nama proses, satu tabel aturan.
 
 Bukan tujuan: notifikasi, suara, riwayat agent, status agent di File Explorer, memasang hook di
@@ -46,7 +47,7 @@ dipertimbangkan saat menulis dokumen ini, tidak ditawarkan terpisah.
 - Koneksi lokal mencatat PID shell-nya. Pohon proses di bawah PID itu ditelusuri dari yang terdekat;
   agent pertama yang ditemukan menang (agent yang dijalankan agent lain tidak dihitung).
 - Nama proses (tanpa `.exe`, tanpa beda huruf besar/kecil): `claude` = Claude Code; `agy` dan
-  `antigravity-cli` = Antigravity. `node` dan `bun` = Claude Code bila salah satu argumennya memuat
+  `antigravity-cli` = Antigravity; `opencode` = OpenCode. `node` dan `bun` = Claude Code bila salah satu argumennya memuat
   `@anthropic-ai/claude-code/` (pemasangan lewat npm).
 - `antigravity` **tidak** dihitung, berbeda dari herdr: di PC pemilik `Antigravity.exe` adalah IDE,
   dan bisa dibuka dari shell. Proses di bawah editor (`antigravity`, `antigravity ide`, `code`,
@@ -60,7 +61,9 @@ dipertimbangkan saat menulis dokumen ini, tidak ditawarkan terpisah.
 
 - Claude dikenali saat judul diawali `✳ `. Setelah dikenali, judul berawalan simbol berputar juga
   miliknya. Judul lain, atau judul kosong, berarti Claude sudah keluar.
-- Simbol berputar saja tidak cukup untuk mengenali: Codex memakai simbol yang sama. Akibatnya
+- OpenCode dikenali saat judul persis `OpenCode` (layar awal, atau sesi yang belum punya nama) atau
+  diawali `OC | `. Saat keluar ia mengosongkan judulnya.
+- Simbol berputar saja tidak cukup untuk mengenali Claude: Codex memakai simbol yang sama. Akibatnya
   `claude "tugas"` baru dikenali saat pertama kali idle.
 - Batas yang diketahui: tmux hanya meneruskan judul dengan `set-titles on` dan `set-titles-string '#T'`; dan bila shell di server
   tidak pernah mengganti judul, tab bisa tetap bernama Claude setelah Claude keluar.
@@ -78,7 +81,7 @@ dipertimbangkan saat menulis dokumen ini, tidak ditawarkan terpisah.
 Tiga status: **Waiting** (butuh jawaban), **Working**, **Idle**. Dibaca dari judul dan layar *hidup*
 (baris terbawah buffer), bukan dari bagian yang sedang digulir. Aturan diperiksa berurutan; yang
 pertama cocok menang. "Memuat" tidak membedakan huruf besar/kecil. Diringkas dari
-`distribution/agent-detection/{claude,antigravity}.toml` herdr. Di tabel, `\|` dibaca `|`.
+`distribution/agent-detection/{claude,antigravity,opencode}.toml` herdr. Di tabel, `\|` dibaca `|`.
 
 "Garis" = baris yang diawali `─` dan seluruhnya `─`, atau diawali sedikitnya tiga `─` (garis bernama
 seperti `─── Release build ─` termasuk). "Kotak prompt" = baris di antara dua garis terbawah. "Pertanyaan" = semua di bawah garis
@@ -113,7 +116,19 @@ Claude Code 2.1.358.
 | A4 | Working | 2 baris isi terakhir | `(?m)^\s*─{3,}\s*esc to cancel\b` |
 | A5 | Working | 12 baris isi terakhir | satu baris cocok `^\s*[\x{2801}-\x{28FF}]+\s+\S` |
 
-### 5.3 Bila tidak ada yang cocok
+### 5.3 OpenCode
+
+| # | Status | Di mana | Syarat |
+|---|---|---|---|
+| O1 | Waiting | 3 baris isi terakhir | memuat `enter confirm` atau `esc dismiss` |
+| O2 | Waiting | seluruh layar | satu baris cocok `^\s*┃\s+△ Permission required\b`, dan tidak memuat `ctrl+p commands` |
+| O3 | Working | 3 baris isi terakhir | satu baris cocok `\besc (?:again to )?interrupt\b\|[■⬝]{4,}` |
+
+Direkam dari OpenCode 2.5.1 di server Debian. Pertanyaan OpenCode menggantikan kotak prompt, jadi
+tombolnya ada di baris paling bawah. OpenCode bisa membuka beberapa sesi sekaligus; yang dibaca hanya
+sesi yang sedang tampil.
+
+### 5.4 Bila tidak ada yang cocok
 
 Agent dianggap Idle, tetapi perpindahan dari Working atau Waiting baru berlaku setelah dua pemeriksaan
 berturut-turut, agar layar yang sedang digambar ulang tidak membuat status berkedip.
@@ -129,14 +144,15 @@ memakai kata Indonesia)*: `Agents`, `Waiting`, `Working`, `Idle`.
 [◐ Release build ×]  [● Debian ×]
 ```
 
-- Nama: judul dari Claude tanpa simbol depannya. Bila judul kosong atau hanya `Claude Code`, dan selalu
+- Nama: judul dari Claude tanpa simbol depannya, atau judul sesi OpenCode tanpa `OC | ` (OpenCode
+  memotongnya pada 40 karakter). Bila judul kosong atau hanya `Claude Code` atau `OpenCode`, dan selalu
   untuk Antigravity, dipakai nama agent. *(Keputusan Claude: perilaku judul `agy` belum pernah
   terekam, jadi judulnya tidak dipakai agar path shell tidak muncul sebagai nama tab.)*
 - Karakter kontrol dibuang. Dengan Tab Width `Auto`, nama dipotong pada 40 karakter dengan `…`.
 - Ikon 14 px menggantikan titik status sambungan; agent hanya ada selama tersambung, jadi titik merah
   selalu kembali saat koneksi putus. Working: berputar. Waiting: diam dengan titik kecil warna
   peringatan. Idle: diam dan diredupkan.
-- Ikon digambar sendiri untuk aplikasi ini, bukan logo resmi Claude atau Antigravity.
+- Ikon digambar sendiri untuk aplikasi ini, bukan logo resmi Claude, Antigravity, atau OpenCode.
 - Tooltip tab: `<nama sesi> · <nama agent> · <status>`.
 
 ### 6.2 Yang tetap memakai nama sesi

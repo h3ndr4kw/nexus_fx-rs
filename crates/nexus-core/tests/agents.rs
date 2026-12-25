@@ -108,6 +108,26 @@ async fn claude_over_ssh_is_followed_by_its_title() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn opencode_over_ssh_is_followed_by_its_title_and_screen() {
+    let (_dir, ws) = workspace();
+    let (_server, id) = over_ssh(&ws).await;
+    let opencode = |state, title: Option<&str>| {
+        Some(AgentInfo { kind: AgentKind::OpenCode, state, title: title.map(str::to_string) })
+    };
+    title(&ws, id, "OpenCode");
+    eventually("OpenCode", || ws.agent(id) == opencode(AgentState::Idle, None)).await;
+    title(&ws, id, "OC | Fix login");
+    ws.write_local(id, "\x1b[2J\x1b[H  \u{2503}  Build\r\n   \u{25a0}\u{2b1d}\u{2b1d}\u{2b1d} esc interrupt");
+    eventually("OpenCode at work", || ws.agent(id) == opencode(AgentState::Working, Some("Fix login"))).await;
+    ws.write_local(id, "\x1b[2J\x1b[H  \u{2503}  \u{25b3} Permission required\r\n  \u{2503}  enter confirm");
+    eventually("OpenCode's question", || ws.agent(id) == opencode(AgentState::Waiting, Some("Fix login"))).await;
+    // It empties its title when it ends.
+    title(&ws, id, "");
+    eventually("the end of OpenCode", || ws.agent(id).is_none()).await;
+    ws.close_session(id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turning_title_alone_makes_no_agent() {
     let (_dir, ws) = workspace();
     let (_server, id) = over_ssh(&ws).await;

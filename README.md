@@ -150,13 +150,14 @@ Not there yet, though the Dart app's screen has them:
   can tick several groups, and Nexus Notebook cells synced with the Command Pane follow. `Add to group…` is in the menu
   of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
   still in the old `sessions.json`.
-- **Agents (the owner's, not Dart's):** a tab in which Claude Code or Antigravity (`agy`) runs shows the agent's icon
-  and what Claude says it works on, else the agent's name; the icon turns while the agent works and has a dot while it
-  waits for an answer. The `Agents` panel at the bottom of the `Terminal` sidebar lists every agent under `Waiting`,
+- **Agents (the owner's, not Dart's):** a tab in which Claude Code, OpenCode or Antigravity (`agy`) runs shows the
+  agent's icon and what Claude or OpenCode says it works on, else the agent's name; the icon turns while the agent works
+  and has a dot while it waits for an answer. The `Agents` panel at the bottom of the `Terminal` sidebar lists every
+  agent under `Waiting`,
   `Working` and `Idle`, those in tabs the picked group hides too; a click goes to the tab. Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code
-  is found, by the title it sets, from the first time it is idle; tmux passes that title on only with
+  (from the first time it is idle) and OpenCode are found, by the title they set; tmux passes that title on only with
   `set -g set-titles on` and `set -g set-titles-string '#T'`.
 - **The tab beacon:** the feature itself is not built.
 - **Reduce motion:** the only animation is the turning icon of a working agent; there is no setting for it.
