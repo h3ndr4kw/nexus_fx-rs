@@ -1129,8 +1129,9 @@ impl Render for Root {
 
         let mut row = div().flex_1().min_h_0().flex().flex_row();
         if self.sidebar_drawn() && !full {
-            let groups = (page == Page::Nexus && !sidebar::is_compact(self.sidebar_width))
-                .then(|| crate::groups::sidebar::render_group_section(self, p, cx));
+            let wide = page == Page::Nexus && !sidebar::is_compact(self.sidebar_width);
+            let groups = wide.then(|| crate::groups::sidebar::render_group_section(self, p, cx));
+            let agents = if wide { crate::agents::panel::render_agents_panel(self, p, cx) } else { None };
             row = row
                 .child(render_sidebar(
                     self.sidebar_width,
@@ -1142,6 +1143,7 @@ impl Render for Root {
                     &self.sidebar_focus,
                     p,
                     groups,
+                    agents,
                     cx,
                 ))
                 .child(render_resize_handle(

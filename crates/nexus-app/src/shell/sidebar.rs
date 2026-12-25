@@ -74,6 +74,8 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(300);
 /// `focused` is the keyboard-focused item while the sidebar has focus.
 /// `terminal_selected`: the Terminal item is the pick (its page, every tab
 /// shown); a picked group is drawn as the pick instead.
+/// `agents`: the Agents panel, at the bottom.
+#[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
     width: f32,
     terminal_selected: bool,
@@ -81,6 +83,7 @@ pub fn render_sidebar(
     focus: &FocusHandle,
     p: &AppPalette,
     groups: Option<crate::groups::sidebar::GroupSection>,
+    agents: Option<AnyElement>,
     cx: &mut Context<Root>,
 ) -> impl IntoElement + use<> {
     let compact = is_compact(width);
@@ -112,6 +115,7 @@ pub fn render_sidebar(
         .when_some(groups, |d, groups| {
             d.child(div().id("sidebar-groups").flex_shrink_1().min_h_0().overflow_y_scroll().child(groups))
         })
+        .when_some(agents, |d, agents| d.child(div().flex_1()).child(agents))
         // The File Explorer is opened from the title bar; on its page there
         // is no sidebar (owner, 2026-12-21).
 }

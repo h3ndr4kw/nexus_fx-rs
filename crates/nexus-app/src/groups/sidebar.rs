@@ -646,7 +646,7 @@ fn row_name(selector: String, lit: bool, name: String) -> gpui::Div {
 
 /// A sidebar line `indent` px in; `selector` is its id and debug selector.
 /// A `lit` one looks the same under the mouse, as every sidebar item does.
-fn row_base(selector: String, indent: f32, lit: bool, p: &AppPalette) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn row_base(selector: String, indent: f32, lit: bool, p: &AppPalette) -> gpui::Stateful<gpui::Div> {
     let (look, hover) = (nav_item_look(lit, false, false, p), nav_item_look(lit, true, false, p));
     let debug = selector.clone();
     div()

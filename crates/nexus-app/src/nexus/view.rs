@@ -21,6 +21,7 @@ use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
 use crate::agents::look::{self, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_tooltip};
+use crate::agents::model::AgentRow;
 use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
 use crate::nexus::runbook_run::Run;
@@ -170,6 +171,24 @@ impl NexusView {
             settings.get().nexus_tab_width <= 0
         };
         look::tab_text(&tab.title, self.workspace.agent(tab.session).as_ref(), auto_width)
+    }
+
+    /// The tabs with an agent, in the order of `strip_tabs`; those the filter
+    /// hides are among them.
+    pub fn agent_rows(&self) -> Vec<AgentRow> {
+        let row = |t: TabRow| Some(AgentRow { session: t.session, info: self.workspace.agent(t.session)?, session_name: t.title });
+        self.strip_tabs().into_iter().filter_map(row).collect()
+    }
+
+    /// Goes to a tab from outside the strip. One the filter hides brings
+    /// every tab back; the broadcast target stays (only a choice of the person
+    /// moves it).
+    pub fn show_tab(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_hidden(session) {
+            self.filter = TabFilter::All;
+            self.refresh_filter();
+        }
+        self.activate(session, window, cx);
     }
 
     fn an_agent_works(&self) -> bool {
