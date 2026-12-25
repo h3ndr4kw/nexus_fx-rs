@@ -1035,9 +1035,9 @@ impl NexusView {
         .into_any_element()
     }
 
-    fn new_tab_button(&self, pane: Pane, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn new_tab_button(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = if pane == Pane::Right { "nexus-new-tab-right" } else { "nexus-new-tab" };
-        new_tab_button(id, style, (NEW_TAB_WIDTH, STRIP_HEIGHT), 16.0, "New SSH session", p)
+        new_tab_button(id, (NEW_TAB_WIDTH, STRIP_HEIGHT), 16.0, "New SSH session", p)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.new_session_palette(pane, window, cx)))
     }
 
@@ -1086,7 +1086,7 @@ impl NexusView {
                         .text_color(p.dim_text(0.5).hsla())
                         .child(label),
                 )
-                .child(self.new_tab_button(pane, style, p, cx));
+                .child(self.new_tab_button(pane, p, cx));
         }
         let active = self.tabs.active(pane);
         let pad = list_pad_left(style);
@@ -1117,7 +1117,7 @@ impl NexusView {
                 .pl(px(pad))
                 .children(items),
         )
-        .child(self.new_tab_button(pane, style, p, cx))
+        .child(self.new_tab_button(pane, p, cx))
     }
 
     fn split_button(&self, style: TabStyle, p: &AppPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1702,12 +1702,13 @@ mod tests {
         assert_eq!(plus.left(), last.right());
         assert_eq!(f32::from(plus.size.width), 36.0);
         // What lights up under the pointer is a small square around the icon,
-        // on the line of the tab's label.
+        // on the line of the tab's label, in the middle of the strip.
         let square = cx.debug_bounds("nexus-new-tab-box").expect("the square of the +");
         assert_eq!(square.size, gpui::size(px(24.0), px(24.0)));
         assert_eq!(square.center().x, plus.center().x);
         let label_line = cx.debug_bounds("nexus-tab-close-2").expect("the close button").center().y;
-        assert!((square.center().y - label_line).abs() <= px(1.0), "{square:?} {label_line:?}");
+        assert!((square.center().y - label_line).abs() <= px(0.5), "{square:?} {label_line:?}");
+        assert_eq!(square.center().y, plus.center().y);
         // The close button sits at the right edge of a fixed-width tab.
         let close = cx.debug_bounds("nexus-tab-close-2").expect("the close button");
         assert!(close.right() > last.right() - px(16.0));
@@ -1716,8 +1717,8 @@ mod tests {
 
     // 'in a real strip a hovered attached tab keeps every tab where it was':
     // the hover area is the tab's whole slot, so the pill a hovered attached
-    // tab turns into (2 px lower, 2 px shorter) cannot slip from under the
-    // pointer and flicker.
+    // tab turns into (6 px shorter) cannot slip from under the pointer and
+    // flicker.
     #[gpui::test]
     fn a_hovered_attached_tab_keeps_its_hover_area(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
@@ -1730,8 +1731,8 @@ mod tests {
         let before = tab_bounds(0, cx);
         assert_eq!(f32::from(before.size.height), 36.0, "the slot is the strip's height");
         assert_eq!(f32::from(before.size.width), 200.0);
-        // The top edge of the inactive tab: inside the idle tab, above the pill.
-        let at = gpui::point(before.center().x, before.top() + px(6.5));
+        // The foot of the inactive tab: inside the idle tab, below the pill.
+        let at = gpui::point(before.center().x, before.bottom() - px(3.0));
         for _ in 0..3 {
             cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
             cx.run_until_parked();

@@ -12,7 +12,7 @@ use gpui::{
 use nexus_core::settings::TabStyle;
 
 use crate::assets::IconName;
-use crate::nexus::tab_strip::{ATTACHED_TOP, NEW_TAB_BOX, Side, TabLook, close_all_look};
+use crate::nexus::tab_strip::{NEW_TAB_BOX, Side, TabLook, close_all_look};
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::AppPalette;
 
@@ -77,6 +77,7 @@ pub fn tab_slot(tab: TabSlot) -> Stateful<Div> {
         .ml(px(ml))
         .pl(px(look.pad_left))
         .pr(px(look.pad_right))
+        .pb(px(look.pad_bottom))
         .flex()
         .flex_row()
         .items_center()
@@ -160,11 +161,10 @@ pub fn tab_frame(style: TabStyle, height: f32, p: &AppPalette, row: impl IntoEle
 
 /// The "+" after the last tab, a slot of `size`; the caller adds the click.
 /// In Dart the whole slot lights up under the pointer, from the panel's top
-/// to the strip's edge; here a small square around the icon does, on the line
-/// of the tabs' labels (owner, 2026-12-25).
+/// to the strip's edge; here a small square around the icon does, as high as
+/// a hovered tab (owner, 2026-12-25).
 pub fn new_tab_button(
     id: &'static str,
-    style: TabStyle,
     size: (f32, f32),
     icon_size: f32,
     tooltip: &'static str,
@@ -178,7 +178,6 @@ pub fn new_tab_button(
         .flex_shrink_0()
         .w(px(size.0))
         .h(px(size.1))
-        .when(style == TabStyle::Attached, |d| d.pt(px(ATTACHED_TOP)))
         .flex()
         .items_center()
         .justify_center()

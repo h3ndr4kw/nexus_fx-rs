@@ -138,7 +138,7 @@ impl ExplorerPage {
             })
             .collect();
         let new_tab =
-            new_tab_button("fe-new-tab", style, (NEW_TAB_WIDTH, STRIP_HEIGHT), 18.0, "New File Explorer Tab (Ctrl+T)", p)
+            new_tab_button("fe-new-tab", (NEW_TAB_WIDTH, STRIP_HEIGHT), 18.0, "New File Explorer Tab (Ctrl+T)", p)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_for_new_tab(window, cx)));
         let list = div()
             .debug_selector(|| "fe-tab-list".to_string())

@@ -17,8 +17,11 @@ pub const NEW_TAB_WIDTH: f32 = 36.0;
 /// The square around the "+" that lights up under the pointer; the button
 /// itself is the whole slot.
 pub const NEW_TAB_BOX: f32 = 24.0;
-/// The strip above an attached tab. Its label is centred below it.
-pub const ATTACHED_TOP: f32 = 6.0;
+/// The strip above an attached tab, and below the pill it is while hovered.
+/// Its label is in the middle of the strip, like the buttons at the right,
+/// not of the tab, which reaches the page below (Dart does the latter, which
+/// leaves the pill 1 px above the strip's edge; owner, 2026-12-25).
+const ATTACHED_TOP: f32 = 6.0;
 /// Narrowest a tab gets before the strip scrolls instead.
 pub const MIN_TAB_WIDTH: f32 = 110.0;
 /// What the strip keeps free per tab when it shares its width out.
@@ -51,6 +54,8 @@ pub struct TabLook {
     pub margin: [f32; 4],
     pub pad_left: f32,
     pub pad_right: f32,
+    /// Below the label, where the box reaches further down than up.
+    pub pad_bottom: f32,
     pub background: Option<Rgba8>,
     /// Border sides: top, right, bottom, left.
     pub border: [Side; 4],
@@ -85,6 +90,7 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
         margin: [0.0; 4],
         pad_left: 0.0,
         pad_right: 0.0,
+        pad_bottom: 0.0,
         background: None,
         border: [None; 4],
         radius_top: 0.0,
@@ -143,21 +149,27 @@ pub fn tab_metrics(style: TabStyle, active: bool, hovered: bool, p: &AppPalette,
             look.margin = [ATTACHED_TOP, 0.0, 0.0, 2.0];
             look.pad_left = 12.0;
             look.pad_right = 8.0;
+            look.pad_bottom = ATTACHED_TOP;
             look.radius_top = 6.0;
             if hovered {
                 // A hovered inactive tab is a pill, not a half-attached tab.
-                // Its box is centred on the same line as the attached tab's
-                // label and has the same horizontal padding less the 1 px
-                // border, so nothing moves when the pointer arrives.
-                look.margin = [8.0, 0.0, 2.0, 2.0];
+                // Its box is centred on the line of the labels and has the
+                // same horizontal padding less the 1 px border, so nothing
+                // moves when the pointer arrives.
+                look.margin = [ATTACHED_TOP, 0.0, ATTACHED_TOP, 2.0];
                 look.pad_left = 11.0;
                 look.pad_right = 7.0;
+                look.pad_bottom = 0.0;
                 look.background = hover_fill;
                 look.border = [hover_edge; 4];
                 look.radius_bottom = 6.0;
             } else {
                 look.background = active.then_some(attached_background);
                 let edge = active.then_some((p.input_border, 1.0));
+                if active {
+                    // For the border at the top.
+                    look.pad_bottom += 1.0;
+                }
                 look.border = [edge, edge, None, edge];
             }
         }
@@ -299,15 +311,28 @@ mod tests {
         assert_eq!(attached.background, Some(p().text.with_alpha(0.06)));
         assert_eq!(attached.border, [Some((p().text.with_alpha(0.08), 1.0)); 4]);
         assert_eq!((attached.radius_top, attached.radius_bottom), (6.0, 6.0));
-        assert_eq!(attached.margin, [8.0, 0.0, 2.0, 2.0]);
+        // As much room below the pill as above it (owner, 2026-12-25).
+        assert_eq!(attached.margin, [6.0, 0.0, 6.0, 2.0]);
         // 'hovering an attached tab does not move its label or close button':
-        // border + padding stay 12 and 8, and the box stays centred on the
-        // same line (6..36 and 8..34 of the 36 px strip).
+        // border + padding stay 12 and 8.
         let idle = look(TabStyle::Attached, false, false);
         assert_eq!((attached.pad_left + 1.0, attached.pad_right + 1.0), (idle.pad_left, idle.pad_right));
         assert_eq!(idle.margin, [6.0, 0.0, 0.0, 2.0]);
         // 'the active attached tab stays attached while another is hovered'
         assert_eq!(look(TabStyle::Attached, true, true), look(TabStyle::Attached, true, false));
+    }
+
+    #[test]
+    fn the_labels_are_on_the_middle_line_of_the_strip() {
+        for style in [TabStyle::Pill, TabStyle::Attached] {
+            for (active, hovered) in [(false, false), (false, true), (true, false)] {
+                let l = look(style, active, hovered);
+                let edge = |side: Side| side.map_or(0.0, |(_, width)| width);
+                let above = l.margin[0] + edge(l.border[0]);
+                let below = l.margin[2] + edge(l.border[2]) + l.pad_bottom;
+                assert_eq!(above, below, "{style:?} active {active} hovered {hovered}");
+            }
+        }
     }
 
     #[test]
