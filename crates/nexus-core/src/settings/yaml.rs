@@ -35,6 +35,7 @@ const KNOWN_KEYS: &[&str] = &[
     "auto_check_updates",
     "auto_download_updates",
     "transfer_notifications",
+    "agent_sounds",
     "reduce_motion",
     "show_session_dialog_at_startup",
     "update_remote_path",
@@ -255,6 +256,7 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     flag(m, "auto_check_updates", &mut s.auto_check_updates);
     flag(m, "auto_download_updates", &mut s.auto_download_updates);
     flag(m, "transfer_notifications", &mut s.transfer_notifications);
+    flag(m, "agent_sounds", &mut s.agent_sounds);
     flag(m, "reduce_motion", &mut s.reduce_motion);
     flag(m, "show_session_dialog_at_startup", &mut s.show_session_dialog_at_startup);
     if let Some(v) = text(m, "update_remote_path") {
@@ -455,6 +457,10 @@ pub fn render_settings(s: &Settings) -> String {
     line!("auto_check_updates: {}", s.auto_check_updates);
     line!("auto_download_updates: {}", s.auto_download_updates);
     line!("transfer_notifications: {}", s.transfer_notifications);
+    // Not a key of Dart: a file without a change stays as Dart writes it.
+    if !s.agent_sounds {
+        line!("agent_sounds: false");
+    }
     line!("reduce_motion: {}", s.reduce_motion);
     line!("show_session_dialog_at_startup: {}", s.show_session_dialog_at_startup);
     line!("update_remote_path: {}", dq(&s.update_remote_path));
@@ -511,6 +517,18 @@ mod tests {
         // Dart starts with Pill tabs; this port with Attached (owner's choice).
         let dart = Settings { nexus_tab_style: TabStyle::Pill, ..Default::default() };
         assert_eq!(render_settings(&dart), DEFAULT);
+    }
+
+    /// Dart does not know the key, so a file without a change has none.
+    #[test]
+    fn the_agents_sounds_are_written_only_when_off() {
+        assert!(parse_settings("").unwrap().agent_sounds);
+        assert!(!render_settings(&Settings::default()).contains("agent_sounds"));
+        let off = render_settings(&Settings { agent_sounds: false, ..Default::default() });
+        assert_eq!(off.matches("agent_sounds: false\n").count(), 1, "{off}");
+        let read = parse_settings(&off).unwrap();
+        assert!(!read.agent_sounds && read.unknown_blocks.is_empty());
+        assert!(!render_settings(&Settings { agent_sounds: true, ..read }).contains("agent_sounds"));
     }
 
     #[test]

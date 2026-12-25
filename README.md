@@ -47,7 +47,8 @@ cargo build --release
 ```
 
 The local shell is `$SHELL`. Not there on Linux: the zoom of the whole window,
-desktop notifications, the taskbar progress, and opening files in other programs.
+desktop notifications, the sounds of the agents, the taskbar progress, and opening
+files in other programs.
 
 ## Data
 
@@ -116,6 +117,7 @@ holds.
 | Runbooks | The runbook folder (`Choose Folder…`, `Use Default`); `Show send progress` |
 | Notebook Typography | Render Markdown, the fonts and sizes of headings, text and script cells, line height, content width, `Reset to defaults`, and a sample |
 | Startup & Sessions | Whether the Sessions dialog opens at the start |
+| Agents | Sounds from agents on or off (on by default) |
 | File Transfers | Desktop notifications for file transfers on or off (on by default) |
 | Keyboard Shortcuts & Assistance | `View Shortcuts (F1)`, which opens the list of shortcuts |
 | Export / Import Sessions | All sessions to one JSON file, and from one (sessions the app already has are kept) |
@@ -155,7 +157,9 @@ Not there yet, though the Dart app's screen has them:
   while the agent works, and a dot is there while it waits for an answer. A line above the terminal has the agent's
   name, the session's name and the same mark at its right end. The `Agents` panel at the bottom of the `Terminal`
   sidebar lists every agent under `Waiting`, `Working` and `Idle` with the time it has been so (`<1m`, `11m`, `2h`,
-  `3d`), those in tabs the picked group hides too; a click goes to the tab. Everything else (the Command
+  `3d`), those in tabs the picked group hides too; a click goes to the tab. One sound tells that an agent needs an
+  answer, another that one finished while its terminal was not before you (Settings, `Agents`; Windows only).
+  Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code
   (from the first time it is idle) and OpenCode are found, by the title they set; tmux passes that title on only with

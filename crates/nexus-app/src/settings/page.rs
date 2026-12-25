@@ -864,6 +864,12 @@ impl SettingsPage {
         self.save(move |s| s.transfer_notifications = on, cx);
     }
 
+    pub(crate) fn toggle_agent_sounds(&mut self, cx: &mut Context<Self>) {
+        let on = !self.stored.agent_sounds;
+        self.stored.agent_sounds = on;
+        self.save(move |s| s.agent_sounds = on, cx);
+    }
+
     /// The Terminal Font Size row: the list, "−", "+", and a sample of the
     /// terminal font at that size.
     fn render_font_size_row(&self, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -1201,16 +1207,45 @@ impl SettingsPage {
                     ),
             )
     }
-    /// `CheckboxListTile` with a subtitle (dense, leading box): the whole
-    /// line toggles. Desktop notifications for file transfers.
     fn render_notifications_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.render_noted_tile(
+            "settings_transfer_notifications",
+            self.stored.transfer_notifications,
+            "Desktop notifications for file transfers",
+            "Only while NexusFX is in the background: when a copy/move longer than 10 s finishes, any transfer fails, or a name conflict needs your decision.",
+            Self::toggle_transfer_notifications,
+            cx,
+        )
+    }
+
+    fn render_agent_sounds_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.render_noted_tile(
+            "settings_agent_sounds",
+            self.stored.agent_sounds,
+            "Sounds from agents",
+            "When an agent needs your answer, and when one finishes while you are not looking at it.",
+            Self::toggle_agent_sounds,
+            cx,
+        )
+    }
+
+    /// `CheckboxListTile` with a subtitle (dense, leading box): the whole
+    /// line toggles.
+    fn render_noted_tile(
+        &self,
+        name: &'static str,
+        checked: bool,
+        title: &'static str,
+        note: &'static str,
+        toggle: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = cx.global::<Theme>().palette();
-        let checked = self.stored.transfer_notifications;
         let this = cx.weak_entity();
         let box_this = this.clone();
         div()
-            .id("settings-transfer-notifications-tile")
-            .debug_selector(|| "settings_transfer_notifications_tile".to_string())
+            .id(SharedString::from(format!("{name}_tile")))
+            .debug_selector(move || format!("{name}_tile"))
             .py(px(8.0))
             .flex()
             .flex_row()
@@ -1218,32 +1253,23 @@ impl SettingsPage {
             .flex_shrink_0()
             .cursor_pointer()
             .on_click(move |_: &ClickEvent, _, cx| {
-                let _ = this.update(cx, |page, cx| page.toggle_transfer_notifications(cx));
+                let _ = this.update(cx, toggle);
             })
-            .child(div().debug_selector(|| "settings_transfer_notifications".to_string()).child(
-                checkbox("settings-transfer-notifications-box", checked).on_change(move |_, _, cx| {
+            .child(div().debug_selector(move || name.to_string()).child(
+                checkbox(SharedString::from(format!("{name}_box")), checked).on_change(move |_, _, cx| {
                     cx.stop_propagation();
-                    let _ = box_this.update(cx, |page, cx| page.toggle_transfer_notifications(cx));
+                    let _ = box_this.update(cx, toggle);
                 }),
             ))
             .child(
                 div()
-                    .debug_selector(|| "settings_transfer_notifications_label".to_string())
+                    .debug_selector(move || format!("{name}_label"))
                     .ml(px(16.0))
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.primary_text().hsla())
-                            .child("Desktop notifications for file transfers"),
-                    )
-                    .child(
-                        div().text_size(px(11.0)).text_color(p.muted().hsla()).child(
-                            "Only while NexusFX is in the background: when a copy/move longer than 10 s finishes, any transfer fails, or a name conflict needs your decision.",
-                        ),
-                    ),
+                    .child(div().text_size(px(12.0)).text_color(p.primary_text().hsla()).child(title))
+                    .child(div().text_size(px(11.0)).text_color(p.muted().hsla()).child(note)),
             )
     }
 
@@ -1363,6 +1389,9 @@ impl Render for SettingsPage {
             .child(space(24.0))
             .child(section_title("Startup & Sessions", p))
             .child(self.render_startup_tile(cx))
+            .child(space(24.0))
+            .child(section_title("Agents", p))
+            .child(self.render_agent_sounds_tile(cx))
             .child(space(24.0))
             .child(section_title("File Transfers", p))
             .child(self.render_notifications_tile(cx))
@@ -1693,6 +1722,21 @@ mod tests {
         let text = std::fs::read_to_string(root.read_with(cx, |r, _| r.workspace().paths().settings_file())).unwrap();
         assert!(text.contains("transfer_notifications: false"), "{text}");
         assert!(stored(&root, cx).show_session_dialog_at_startup);
+    }
+
+    #[gpui::test]
+    fn the_agent_sounds_box_is_on_and_its_box_and_line_toggle_and_save(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        assert!(stored(&root, cx).agent_sounds, "on by default, as in herdr");
+        let b = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        assert_eq!(b("settings_section:Agents", cx).top() - b("settings_startup_tile", cx).bottom(), px(24.0));
+        assert_eq!(b("settings_section:File Transfers", cx).top() - b("settings_agent_sounds_tile", cx).bottom(), px(24.0));
+        click("settings_agent_sounds", cx);
+        assert!(!stored(&root, cx).agent_sounds);
+        assert!(!page.read_with(cx, |p, _| p.stored.agent_sounds));
+        click("settings_agent_sounds_label", cx);
+        assert!(stored(&root, cx).agent_sounds, "the line toggles too");
+        assert!(stored(&root, cx).transfer_notifications, "the other box is not touched");
     }
 
     #[gpui::test]
@@ -3299,7 +3343,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_has_exactly_the_ten_sections(cx: &mut TestAppContext) {
+    fn the_page_has_exactly_the_eleven_sections(cx: &mut TestAppContext) {
         let (_root, _page, cx) = shown(cx);
         let tops: Vec<_> = [
             "settings_section:Theme & Font",
@@ -3309,6 +3353,7 @@ mod tests {
             "settings_section:Local Terminal",
             "settings_section:Logs",
             "settings_section:Startup & Sessions",
+            "settings_section:Agents",
             "settings_section:File Transfers",
             "settings_section:Keyboard Shortcuts & Assistance",
             "settings_section:Export / Import Sessions",

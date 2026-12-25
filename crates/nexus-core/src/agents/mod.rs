@@ -7,7 +7,10 @@
 
 mod process;
 mod rules;
+mod sound;
 pub(crate) mod watch;
+
+pub use sound::{AgentSound, sound_of};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AgentKind {

@@ -19,8 +19,10 @@ Tujuan:
 - Tab lokal didukung penuh. Tab SSH: hanya Claude Code dan OpenCode yang judul terminalnya sampai ke
   NexusFX. (OpenCode ditambahkan 2026-12-25 atas permintaan pemilik, setelah rancangan disetujui.)
 - Agent lain mudah ditambah: satu varian, satu baris nama proses, satu tabel aturan.
+- Suara saat agent selesai dan saat agent butuh jawaban (§6.5). (Ditambahkan 2026-12-25 atas permintaan
+  pemilik; semula bukan tujuan.)
 
-Bukan tujuan: notifikasi, suara, riwayat agent, status agent di File Explorer, memasang hook di
+Bukan tujuan: notifikasi, riwayat agent, status agent di File Explorer, memasang hook di
 Claude Code, dan mengenali `agy` lewat SSH.
 
 Anti-tujuan (gagal walau "jalan"):
@@ -197,11 +199,29 @@ Pengecualian dari aturan "tanpa animasi", atas permintaan pemilik (2026-12-25), 
 agent yang Working: 8 langkah per putaran, 125 ms per langkah, satu jam untuk semua lingkaran, dan berhenti saat
 tidak ada yang Working. Tidak ada pengaturan untuk mematikannya.
 
+### 6.5 Suara
+
+Aturan herdr, disetujui pemilik 2026-12-25:
+
+| Perubahan status | Suara |
+|---|---|
+| apa pun → Waiting | "butuh jawaban", langsung, juga saat agent sedang dilihat |
+| Working atau Waiting → Idle | "selesai", setelah 1 detik tetap Idle, hanya bila agent tidak dilihat |
+| lainnya, termasuk agent keluar atau koneksi putus | tidak ada |
+
+- "Dilihat": jendela NexusFX di depan, halaman Terminal terbuka, dan sesinya tampil di salah satu belahan
+  (atau sendirian di layar penuh). Dilihat saat ia berhenti atau 1 detik sesudahnya sudah cukup untuk diam.
+- Satu kotak di Settings, bagian `Agents`: `Sounds from agents`, awalnya aktif. Kuncinya `agent_sounds`, bukan
+  kunci Dart, jadi hanya ditulis ke file saat dimatikan.
+- Suaranya dua berkas herdr (Apache-2.0), diubah dari MP3 ke WAV agar Windows memutarnya dari memori.
+  Suara baru menggantikan yang masih berbunyi.
+- Belum ada: notifikasi, berkas suara sendiri, dan suara di Linux/macOS.
+
 ## 7. Letak kode
 
-- `nexus-core/src/agents/`: jenis dan status, aturan (§5), penelusuran proses, pemantau. Hasilnya
+- `nexus-core/src/agents/`: jenis dan status, aturan (§5), penelusuran proses, pemantau, dan aturan suara. Hasilnya
   lewat `Workspace::agent(id)` dan `WorkspaceEvent::AgentChanged`.
-- `nexus-app/src/agents/`: ikon dan nama, isi panel, panel.
+- `nexus-app/src/agents/`: ikon dan nama, isi panel, panel, pemutar suara.
 - Dependensi baru di `nexus-core`: `sysinfo` 0.31 (sudah ada di `Cargo.lock` lewat crate lain).
 - Aturan yang diambil dari herdr disertai salinan lisensi Apache-2.0 dan catatan bahwa isinya diubah.
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, AppContext, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    App, AnyView, AppContext, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, prelude::FluentBuilder, px,
 };
@@ -24,6 +24,7 @@ use crate::palette::view::CommandPalette;
 use crate::sessions::dialog::SessionsDialog;
 use crate::settings::page::{SettingsEvent, SettingsPage};
 use crate::explorer::page::ExplorerPage;
+use crate::agents::sounds::{AgentSounds, system_player};
 use crate::shell::notify::{TransferNotifier, system_toaster};
 use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::transfer_bar::TransferBar;
@@ -171,6 +172,7 @@ pub struct Root {
     transfer_bar: Entity<TransferBar>,
     /// Tells of transfers while the window is in the background; it lives as long as the window.
     _transfer_notifier: Entity<TransferNotifier>,
+    _agent_sounds: Entity<AgentSounds>,
     settings_page: Entity<SettingsPage>,
     _settings_events: gpui::Subscription,
     /// Ids of the sidebar groups shown folded (`OTHERS_ID` for `Lainnya`);
@@ -214,6 +216,13 @@ impl Root {
             let workspace = workspace.clone();
             cx.new(|cx| TransferNotifier::new(workspace, system_toaster(), window, cx))
         };
+        let agent_sounds = {
+            let (workspace, root) = (workspace.clone(), cx.weak_entity());
+            let looked_at = move |session, window: &Window, cx: &App| {
+                root.upgrade().is_some_and(|root| root.read(cx).is_looked_at(session, window, cx))
+            };
+            cx.new(|cx| AgentSounds::new(workspace, system_player(), Box::new(looked_at), window, cx))
+        };
         // Alt+F4 and the system menu ask like the close button does.
         window.on_window_should_close(cx, |window, cx| {
             let Some(Some(root)) = window.root::<Root>() else { return true };
@@ -251,6 +260,7 @@ impl Root {
             file_explorer_page,
             transfer_bar,
             _transfer_notifier: transfer_notifier,
+            _agent_sounds: agent_sounds,
             settings_page,
             _settings_events: settings_events,
             workspace,
@@ -539,6 +549,11 @@ impl Root {
         self.nav.select(page);
         self.page_shown(cx);
         cx.notify();
+    }
+
+    /// Whether the user has the terminal of this session before them.
+    pub(crate) fn is_looked_at(&self, session: SessionId, window: &Window, cx: &App) -> bool {
+        window.is_window_active() && self.nav.page == Page::Nexus && self.nexus_page.read(cx).has_in_view(session)
     }
 
     /// The window's key focus holder: global shortcuts are caught on its
