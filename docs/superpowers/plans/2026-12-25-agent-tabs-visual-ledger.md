@@ -12,10 +12,19 @@ its own empty home folder. Titles and states come from a small program that drov
 | "Trust this folder?" | `claude` | Claude Code, **Waiting** |
 | at work | `◐ Ping localhost seven times`, `◑ …` (about one change a second) | the task, **Working** |
 | "Do you want to proceed?" | `✳ Ping localhost seven times` | the task, **Waiting** |
+| "Do you want to create / make this edit to …?" | `✳ …` | the task, **Waiting** |
+| "Do you want to allow Claude to fetch this content?" | `✳ …` | the task, **Waiting** |
+| a plan: "Would you like to proceed?" | `✳ …` | the task, **Waiting** |
+| a form, and its "Submit answers" | `✳ …` | the task, **Waiting** |
+| the create question and a form in a named session (`-n Probe`) | `✳ Probe` | Probe, **Waiting** |
 | done | `✳ Single word reply` | the task, **Idle** |
 | after `/exit` | empty, then `C:\WINDOWS\system32\cmd.exe` | the session's name again |
 
-Each change was shown within 0.5 s. In the app itself a Claude Code in a tab that was not in front
+- **Found and mended after the final review:** the questions to create, edit and fetch, plans, "Submit
+  answers" and every question of a named session were shown as Idle. Their screens were recorded and
+  are tests now (`recorded_screens`). They were left with Esc; no file was changed.
+
+Each change was shown within about 0.5 s. In the app itself a Claude Code in a tab that was not in front
 was shown as `Lighthouse story`, Working, in the strip and in the panel.
 
 ## 2. Over SSH, on the Debian server
@@ -54,6 +63,9 @@ titles end in `…`; with 14 agents the panel stops at 45 % and scrolls, the gro
 | 1 working agent, its icon turning | 11.1 % |
 
 The turning icon draws the window 8 times a second. A release build was not measured.
+
+Looking for an agent among 12 processes named `node` under one shell: 0.4 ms a round (9 ms the first
+time) in a debug build. Before, the reviewer had measured 73 ms every round, in a release build.
 
 ## To compare by the owner
 

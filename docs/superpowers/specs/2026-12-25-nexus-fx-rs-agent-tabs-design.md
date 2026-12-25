@@ -49,7 +49,10 @@ dipertimbangkan saat menulis dokumen ini, tidak ditawarkan terpisah.
   `antigravity-cli` = Antigravity. `node` dan `bun` = Claude Code bila salah satu argumennya memuat
   `@anthropic-ai/claude-code/` (pemasangan lewat npm).
 - `antigravity` **tidak** dihitung, berbeda dari herdr: di PC pemilik `Antigravity.exe` adalah IDE,
-  dan bisa dibuka dari shell.
+  dan bisa dibuka dari shell. Proses di bawah editor (`antigravity`, `antigravity ide`, `code`,
+  `cursor`) juga tidak ditelusuri: agent di dalamnya bukan milik tab.
+- Argumen sebuah proses dibaca sekali saja, dan semua yang belum diketahui dibaca bersamaan: di Windows
+  setiap pembacaan menelusuri seluruh proses komputer.
 - Anak yang mulai lebih dulu dari induknya diabaikan (Windows memakai ulang PID).
 - Agent yang berjalan di dalam `ssh` yang diketik di tab lokal tidak dikenali.
 
@@ -78,7 +81,13 @@ pertama cocok menang. "Memuat" tidak membedakan huruf besar/kecil. Diringkas dar
 `distribution/agent-detection/{claude,antigravity}.toml` herdr. Di tabel, `\|` dibaca `|`.
 
 "Garis" = baris yang diawali `─` dan seluruhnya `─`, atau diawali sedikitnya tiga `─` (garis bernama
-seperti `─── Release build ─` termasuk). "Kotak prompt" = baris di antara dua garis terbawah.
+seperti `─── Release build ─` termasuk). "Kotak prompt" = baris di antara dua garis terbawah. "Pertanyaan" = semua di bawah garis
+terakhir; bila di bawahnya kosong, baris di antara dua garis terbawah, sebab sesi yang diberi nama
+menggambar garis bernama di bawah pertanyaannya.
+
+C3b ditambahkan setelah tinjauan akhir. Claude bertanya dengan banyak kalimat (membuat file, mengedit,
+mengambil halaman web, menyetujui rencana), dan C7 hanya mengenal satu. Contoh layarnya direkam dari
+Claude Code 2.1.358.
 
 ### 5.1 Claude Code
 
@@ -86,7 +95,8 @@ seperti `─── Release build ─` termasuk). "Kotak prompt" = baris di antar
 |---|---|---|---|
 | C1 | Working | judul | `^[\x{2800}-\x{28FF}\x{25D0}-\x{25D3}] ` |
 | C2 | tidak berubah | 3 baris isi terakhir | memuat `showing detailed transcript` |
-| C3 | Waiting | setelah garis terakhir | memuat `esc to cancel`, dan (`enter to confirm`, atau `enter to select` dengan `to navigate`) |
+| C3 | Waiting | pertanyaan | memuat `esc to cancel`, dan (`enter to confirm`, atau `enter to select` dengan `to navigate`) |
+| C3b | Waiting | pertanyaan | satu baris cocok `^\s*❯\s*\d+\.\s` (jawaban bernomor yang sedang dipilih), dan memuat salah satu dari `esc to cancel`, `do you want to`, `would you like to` |
 | C4 | Working | 12 baris isi terakhir | satu baris cocok `^\s*[⏸⏵].*esc to interrupt(?:\s\|·\|$)`, atau `^\s*[*·✢✳✶✻✽]\s+\S.*…(?:\s+\(\d+[smh](?:\s\|·)\|\s*$)`, atau `^\s*[*·✢✶✻✽]\s+Waiting for [1-9]\d* background agents? to finish\s*$` |
 | C5 | Idle | kotak prompt | satu baris cocok `^\s*❯`, dan tidak memuat `esc to cancel`, `enter to select`, `to navigate` |
 | C6 | Waiting | 15 baris isi terakhir | satu baris cocok `(?i)^\s*enter to (?:confirm\|select)\b.*esc to cancel\s*$` |

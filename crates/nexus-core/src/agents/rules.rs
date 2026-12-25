@@ -26,8 +26,10 @@ enum Region {
     Title,
     /// The rows from the n-th filled one, counted from the bottom.
     LastFilled(usize),
-    /// What is below the last horizontal line.
-    AfterLastLine,
+    /// What is below the last horizontal line. In a named session a question
+    /// has the line with the name below it: with nothing under the last line
+    /// it is what is above that one.
+    Question,
     /// What is between the last two horizontal lines; without two of them
     /// the rule does not match.
     PromptBox,
@@ -58,6 +60,8 @@ patterns! {
     SPINNER_LINE = r"^\s*[*·✢✳✶✻✽]\s+\S.*…(?:\s+\(\d+[smh](?:\s|·)|\s*$)";
     BACKGROUND = r"^\s*[*·✢✶✻✽]\s+Waiting for [1-9]\d* background agents? to finish\s*$";
     PROMPT = r"^\s*❯";
+    // The picked one of numbered answers.
+    PICKED = r"^\s*❯\s*\d+\.\s";
     FORM_FOOTER = r"(?i)^\s*enter to (?:confirm|select)\b.*esc to cancel\s*$";
     YES_LINE = r"(?i)^\s*❯?\s*(?:1\.\s*)?yes\b";
     AGY_FOOTER = r"(?m)^\s*─{3,}\s*esc to cancel\b";
@@ -72,8 +76,14 @@ const IDLE: Seen = Seen::State(AgentState::Idle);
 static CLAUDE: &[Rule] = &[
     rule(WORKING, Region::Title, |t| TITLE_BUSY.is_match(t)),
     rule(Seen::Unchanged, Region::LastFilled(3), |t| has(t, "showing detailed transcript")),
-    rule(WAITING, Region::AfterLastLine, |t| {
+    rule(WAITING, Region::Question, |t| {
         has(t, "esc to cancel") && (has(t, "enter to confirm") || (has(t, "enter to select") && has(t, "to navigate")))
+    }),
+    // Every question with numbered answers, whatever its words: may it edit,
+    // create, fetch, is the plan good. Before the prompt box, for which the
+    // rows between two older lines can be taken.
+    rule(WAITING, Region::Question, |t| {
+        a_line(t, &PICKED) && (has(t, "esc to cancel") || has(t, "do you want to") || has(t, "would you like to"))
     }),
     rule(WORKING, Region::LastFilled(12), |t| {
         a_line(t, &ESC_INTERRUPT) || a_line(t, &SPINNER_LINE) || a_line(t, &BACKGROUND)
@@ -138,7 +148,13 @@ fn region(region: &Region, title: &str, screen: &str) -> Option<String> {
         Region::LastFilled(n) => {
             from((0..rows.len()).rev().filter(|&i| !rows[i].trim().is_empty()).take(*n).last().unwrap_or(rows.len()))
         }
-        Region::AfterLastLine => from(lines.next().map_or(0, |i| i + 1)),
+        Region::Question => {
+            let Some(last) = lines.next() else { return from(0) };
+            if rows[last + 1..].iter().any(|row| !row.trim().is_empty()) {
+                return from(last + 1);
+            }
+            Some(rows[lines.next().map_or(0, |i| i + 1)..last].join("\n"))
+        }
         Region::PromptBox => {
             let (bottom, top) = (lines.next()?, lines.next()?);
             Some(rows[top + 1..bottom].join("\n"))
@@ -243,6 +259,20 @@ mod tests {
     }
 
     #[test]
+    fn a_question_below_older_lines_and_messages_is_waiting() {
+        // An earlier line and the person's message are still on the screen:
+        // what is between the lines is no prompt box.
+        let screen = "──── Release build ─\n❯ Fix the login\n\n● Bash(ping)\n────────\nBash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend";
+        assert_eq!(look(Claude, "✳ x", screen), Seen::State(Waiting));
+    }
+
+    #[test]
+    fn a_numbered_list_in_the_prompt_box_is_no_question() {
+        let screen = "────\n❯ 1. Yes, do you want to\n────\n  ? for shortcuts";
+        assert_eq!(look(Claude, "✳ x", screen), Seen::State(Idle));
+    }
+
+    #[test]
     fn a_choice_form_is_waiting_with_and_without_a_named_line_below() {
         assert_eq!(look(Claude, "✳ x", FORM), Seen::State(Waiting));
         assert_eq!(look(Claude, "✳ x", &format!("{FORM}\n──── Release build ─")), Seen::State(Waiting));
@@ -287,6 +317,41 @@ mod tests {
             "❯ Run exactly this one Bash command\n\n  Pinging localhost 7 times, output suppressed\n  ⎿  $ ping -n 7 127.0.0.1 > /dev/null\n\n{line}\n Bash command\n Ping localhost 7 times, output suppressed\n\n{dashes}\n ping -n 7 127.0.0.1 > /dev/null\n{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don’t ask again for: ping *\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
         );
         assert_eq!(look(Claude, "✳ Ping localhost seven times", &permission), Seen::State(Waiting));
+
+        // The other questions have other words, and only this in common.
+        let ask = |question: &str| {
+            format!(
+                "❯ Do it\n\n● Update(src\\main.rs)\n\n{line}\n Edit file\n src\\main.rs\n\n{dashes}\n 36 -/// The agent of a session.\n 36 +/// An agent.\n{dashes}\n\n {question}\n ❯ 1. Yes\n   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session\n      (shift+tab)\n   3. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+            )
+        };
+        assert_eq!(look(Claude, "✳ x", &ask("Do you want to make this edit to main.rs?")), Seen::State(Waiting));
+        assert_eq!(look(Claude, "✳ x", &ask("Do you want to create zz_probe.txt?")), Seen::State(Waiting));
+        // The second answer is picked.
+        let second = ask("Do you want to create zz_probe.txt?").replace(" ❯ 1. Yes\n   2.", "   1. Yes\n ❯ 2.");
+        assert_eq!(look(Claude, "✳ x", &second), Seen::State(Waiting));
+        // A named session has the line with its name below the question.
+        let named = |screen: &str| format!("{screen}\n{} Probe ─", "─".repeat(102));
+        let create = named(&ask("Do you want to create zz_probe.txt?"));
+        assert_eq!(look(Claude, "✳ Probe", &create), Seen::State(Waiting));
+        let form = named(&format!(
+            "{line}\n  Ask · Colour\n\n  What is your favourite colour?\n  ❯ 1. Red\n       Red as your favourite colour\n    2. Blue\n       Blue as your favourite colour\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel"
+        ));
+        assert_eq!(look(Claude, "✳ Probe", &form), Seen::State(Waiting));
+
+        let plan = format!(
+            "  ⎿  /plan to preview\n{}\n   Ready to code?\n   Here is Claude's plan:\n\n  {dashes}\n   1. Add one blank line at the end of README.md\n   2. Verify with git diff\n  {dashes}\n\n  {line}\n   Would you like to proceed?\n\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in Notepad · …ippling-stardust.md · esc to cancel",
+            "▔".repeat(110)
+        );
+        assert_eq!(look(Claude, "✳ README.md trailing blank line", &plan), Seen::State(Waiting));
+
+        let fetch = format!(
+            "{line}\n Fetch · from the web-fetch agent      ctrl+x r to report unwanted prompt\n Claude wants to fetch content from example.com\n\n{dashes}\n url: https://example.com/\n{dashes}\n\n Do you want to allow Claude to fetch this content?\n ❯ 1. Yes\n   2. Yes, and don't ask again for example.com\n   3. No, and tell Claude what to do differently\n\n enter to confirm · esc to cancel"
+        );
+        assert_eq!(look(Claude, "✳ x", &fetch), Seen::State(Waiting));
+        let submit = format!(
+            "{line}\n  Ask  Colour ✔   Size ✔   Submit\n\n  Colour:  Red\n  Size:    Small\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+        );
+        assert_eq!(look(Claude, "✳ x", &submit), Seen::State(Waiting));
 
         let done = format!(
             "❯ Reply with the single word ok\n\n● ok\n\n✻ Sautéed for 1s · done 9:25 AM\n\n{line}\n❯ \n{line}\n  ⏸ manual mode on · ? for shortcuts · ← for agents"

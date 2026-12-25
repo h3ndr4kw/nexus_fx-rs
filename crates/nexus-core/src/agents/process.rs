@@ -27,6 +27,11 @@ fn by_name(name: &str) -> Option<AgentKind> {
     }
 }
 
+/// Editors with agents of their own, which are not the tab's.
+fn is_editor(name: &str) -> bool {
+    matches!(name, "antigravity" | "antigravity ide" | "code" | "cursor")
+}
+
 /// Whether these are the arguments of Claude Code as npm installs it.
 fn runs_claude_code(args: &[String]) -> bool {
     args.iter().any(|arg| arg.replace('\\', "/").contains("@anthropic-ai/claude-code/"))
@@ -61,21 +66,62 @@ pub(crate) fn find(procs: &[Proc], shell: u32, args_of: &mut dyn FnMut(u32) -> V
             if agent.is_some() {
                 return agent;
             }
-            queue.push_back((proc.pid, proc.started));
+            if !is_editor(name) {
+                queue.push_back((proc.pid, proc.started));
+            }
         }
     }
     None
+}
+
+/// The arguments read so far, by PID, with the start of the process they
+/// belong to.
+type Known = HashMap<u32, (u64, Vec<String>)>;
+
+/// Reads the arguments of processes, given and answered by PID.
+type ReadArgs<'a> = dyn FnMut(&[u32]) -> Vec<(u32, Vec<String>)> + 'a;
+
+/// [`find`] with the arguments in `known`. `read` gets those that are missing,
+/// all at once: on Windows sysinfo goes through every process of the computer
+/// for each call, however few it is asked for.
+fn find_known(
+    procs: &[Proc],
+    shell: u32,
+    known: &mut Known,
+    read: &mut ReadArgs,
+) -> Option<AgentKind> {
+    let started: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.started)).collect();
+    known.retain(|pid, (at, _)| started.get(pid) == Some(at));
+    let mut missing = Vec::new();
+    let found = find(procs, shell, &mut |pid| match known.get(&pid) {
+        Some((_, args)) => args.clone(),
+        None => {
+            missing.push(pid);
+            Vec::new()
+        }
+    });
+    if missing.is_empty() {
+        return found;
+    }
+    for (pid, args) in read(&missing) {
+        // None yet: the process has only just started.
+        if let (false, Some(&at)) = (args.is_empty(), started.get(&pid)) {
+            known.insert(pid, (at, args));
+        }
+    }
+    find(procs, shell, &mut |pid| known.get(&pid).map(|(_, args)| args.clone()).unwrap_or_default())
 }
 
 /// The processes of this computer as of the last `refresh`.
 pub(crate) struct Processes {
     system: System,
     list: Vec<Proc>,
+    known: Known,
 }
 
 impl Processes {
     pub(crate) fn new() -> Processes {
-        Processes { system: System::new(), list: Vec::new() }
+        Processes { system: System::new(), list: Vec::new(), known: Known::new() }
     }
 
     pub(crate) fn refresh(&mut self) {
@@ -95,13 +141,16 @@ impl Processes {
 
     /// The agent under the shell with this PID.
     pub(crate) fn agent_under(&mut self, shell: u32) -> Option<AgentKind> {
-        let Processes { system, list } = self;
-        find(list, shell, &mut |pid| {
-            let pid = Pid::from_u32(pid);
+        let Processes { system, list, known } = self;
+        find_known(list, shell, known, &mut |pids| {
+            let ids: Vec<Pid> = pids.iter().map(|&pid| Pid::from_u32(pid)).collect();
             let kind = ProcessRefreshKind::new().with_cmd(UpdateKind::Always);
-            system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), kind);
-            let args = system.process(pid).map(|p| p.cmd()).unwrap_or_default();
-            args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+            system.refresh_processes_specifics(ProcessesToUpdate::Some(&ids), kind);
+            let args = |pid: Pid| {
+                let args = system.process(pid).map(|p| p.cmd()).unwrap_or_default();
+                args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+            };
+            ids.iter().map(|&pid| (pid.as_u32(), args(pid))).collect()
         })
     }
 }
@@ -132,6 +181,10 @@ mod tests {
     #[test]
     fn the_ide_is_not_an_agent() {
         assert_eq!(found(&[proc(2, SHELL, "Antigravity.exe")]), None);
+        // Nor is what runs inside an editor the tab's agent.
+        for editor in ["Antigravity.exe", "Antigravity IDE.exe", "Code.exe", "cursor"] {
+            assert_eq!(found(&[proc(2, SHELL, editor), proc(3, 2, "claude.exe")]), None, "{editor}");
+        }
         assert_eq!(found(&[proc(2, SHELL, "agy.exe")]), Some(Antigravity));
         assert_eq!(found(&[proc(2, SHELL, "antigravity-cli")]), Some(Antigravity));
     }
@@ -149,6 +202,40 @@ mod tests {
         assert_eq!(with(&["node", r"C:\n\node_modules\@anthropic-ai\claude-code\cli.js"]), Some(Claude));
         assert_eq!(with(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"]), Some(Claude));
         assert_eq!(with(&["node", "server.js"]), None);
+    }
+
+    /// Asking Windows for the arguments of one process costs as much as for
+    /// all of them.
+    #[test]
+    fn arguments_are_read_once_and_together() {
+        let mut known = Known::new();
+        let mut look = |tree: &[Proc], answer: &str| {
+            let mut asked = Vec::new();
+            let found = find_known(tree, SHELL, &mut known, &mut |pids| {
+                asked.push(pids.to_vec());
+                pids.iter().map(|&pid| (pid, vec!["node".to_string(), answer.to_string()])).collect()
+            });
+            (found, asked)
+        };
+        let mut tree = vec![proc(2, SHELL, "node.exe"), proc(3, 2, "node.exe"), proc(4, SHELL, "bun")];
+        assert_eq!(look(&tree, "server.js"), (None, vec![vec![2, 4, 3]]));
+        assert_eq!(look(&tree, "server.js"), (None, vec![]));
+        tree.push(proc(5, 3, "node.exe"));
+        let cli = "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+        assert_eq!(look(&tree, cli), (Some(Claude), vec![vec![5]]));
+        assert_eq!(look(&tree, "server.js"), (Some(Claude), vec![]));
+        // The number is another process's now.
+        tree[3].started = 200;
+        assert_eq!(look(&tree, "server.js"), (None, vec![vec![5]]));
+    }
+
+    #[test]
+    fn arguments_that_cannot_be_read_yet_are_asked_for_again() {
+        let mut known = Known::new();
+        let tree = [proc(2, SHELL, "node.exe")];
+        assert_eq!(find_known(&tree, SHELL, &mut known, &mut |_| vec![(2, vec![])]), None);
+        let cli = vec!["node".to_string(), r"C:\n\@anthropic-ai\claude-code\cli.js".to_string()];
+        assert_eq!(find_known(&tree, SHELL, &mut known, &mut |_| vec![(2, cli.clone())]), Some(Claude));
     }
 
     #[test]
