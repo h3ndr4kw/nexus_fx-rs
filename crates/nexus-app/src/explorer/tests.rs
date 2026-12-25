@@ -10,7 +10,7 @@ use crate::explorer::dialogs::{AppearanceDialog, CredentialsDialog, CustomSshDia
 use crate::explorer::model::{Body, Prefs, Side, stored_password};
 use crate::explorer::page::ExplorerPage;
 use crate::explorer::picker::NodePicker;
-use crate::shell::root::test_support::{modal_count, root_window_with, top_modal};
+use crate::shell::root::test_support::{modal_count, press_and_release, root_window_with, top_modal};
 use crate::shell::root::{Page, Root};
 
 /// `home/work`: a folder, two files.
@@ -1798,4 +1798,51 @@ fn a_shell_that_exits_with_tabs_left_hands_the_keyboard_to_another_terminal(cx: 
     // So a key typed now is still the terminal's.
     cx.simulate_keystrokes("d");
     assert_eq!(modal_count(&root, cx), 0);
+}
+
+/// The keyboard moves in the dialog: the panes behind it stay as they are.
+#[gpui::test]
+fn tab_moves_in_the_explorers_dialogs(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    let got: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>> = Default::default();
+    let log = got.clone();
+    cx.update(|window, cx| {
+        CredentialsDialog::open(window, cx, "Credentials".into(), "Connect", "root".into(), "old".into(), move |user, password, _, _| {
+            log.borrow_mut().push((user, password));
+        })
+    });
+    cx.run_until_parked();
+    // It opens on the password.
+    cx.simulate_keystrokes("shift-tab ctrl-a");
+    cx.simulate_input("me");
+    cx.simulate_keystrokes("tab ctrl-a");
+    cx.simulate_input("new");
+    press_and_release(cx, "enter");
+    assert_eq!(*got.borrow(), [("me".to_string(), "new".to_string())]);
+
+    cx.update(|window, cx| AppearanceDialog::open(window, cx, page.clone()));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab tab");
+    press_and_release(cx, "space");
+    assert_eq!(page.read_with(cx, |p, _| p.prefs().density), Density::Large);
+    // Backwards from the first tile: Close.
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    press_and_release(cx, "enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert_eq!(page.read_with(cx, |p, _| p.tab().active), Side::Left);
+}
+
+#[gpui::test]
+fn enter_on_the_cancel_of_a_prompt_cancels(cx: &mut TestAppContext) {
+    let (root, _page, _home, cx) = open(cx, work);
+    let got: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let log = got.clone();
+    cx.update(|window, cx| {
+        PromptDialog::open_path(window, cx, "/tmp".into(), false, move |path, _, _| log.borrow_mut().push(path));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    press_and_release(cx, "enter");
+    assert_eq!(modal_count(&root, cx), 0);
+    assert!(got.borrow().is_empty());
 }

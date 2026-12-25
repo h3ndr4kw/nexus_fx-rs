@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TextRun,
+    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TextRun,
     WeakEntity, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -35,6 +35,7 @@ use crate::theme::Theme;
 use crate::theme::palette::AppPalette;
 use crate::widgets::field::{checkbox, text_field};
 use crate::widgets::fuzzy_dropdown::FuzzyDropdown;
+use crate::widgets::key_focus::reveal_in;
 
 /// What of the font the page is drawn in places the lines of a tile
 /// ([`tile_lines`]). The page is drawn inside the root, whose font is the
@@ -350,6 +351,7 @@ pub struct SettingsPage {
     /// hits no control, and Enter in the field (Flutter's fields give the
     /// focus up on both, and a field is saved when it loses the focus).
     focus: FocusHandle,
+    scroll: ScrollHandle,
     /// The fonts of this PC, for the sample of the terminal font.
     installed_fonts: Vec<String>,
     /// The theme can change elsewhere (the palette, a retried import).
@@ -423,6 +425,7 @@ impl SettingsPage {
             writing: false,
             fields_stale: false,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             installed_fonts: window.text_system().all_font_names(),
             workspace,
             stored,
@@ -660,7 +663,7 @@ impl SettingsPage {
 
     /// The page or one of its text fields has the focus.
     pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus.is_focused(window)
+        self.focus.contains_focused(window, cx)
             || TextSetting::ALL.iter().any(|setting| self.typed(*setting).input.read(cx).focus_handle(cx).is_focused(window))
     }
 
@@ -1043,8 +1046,12 @@ impl SettingsPage {
                         d.child(div().w(px(8.0)).flex_shrink_0()).child(text_button(
                             "settings_local_shell_reset",
                             "Use Default",
-                            move |_, cx| {
-                                let _ = reset.update(cx, |page, cx| page.reset_shell(cx));
+                            // The button goes away: the page has the keyboard.
+                            move |window, cx| {
+                                let _ = reset.update(cx, |page, cx| {
+                                    window.focus(&page.focus, cx);
+                                    page.reset_shell(cx);
+                                });
                             },
                             &self.taps,
                             p,
@@ -1079,8 +1086,12 @@ impl SettingsPage {
             move |_, cx| {
                 let _ = choose.update(cx, |page, cx| page.choose_folder(setting, cx));
             },
-            move |_, cx| {
-                let _ = reset.update(cx, |page, cx| page.set_folder(setting, String::new(), cx));
+            // The button goes away: the page has the keyboard.
+            move |window, cx| {
+                let _ = reset.update(cx, |page, cx| {
+                    window.focus(&page.focus, cx);
+                    page.set_folder(setting, String::new(), cx);
+                });
             },
             &self.taps,
             p,
@@ -1284,6 +1295,12 @@ impl SettingsPage {
     }
 }
 
+impl Focusable for SettingsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().palette();
@@ -1374,7 +1391,7 @@ impl Render for SettingsPage {
             .child(space(8.0))
             .child(self.render_export_import(p, cx));
         // `SingleChildScrollView`.
-        div()
+        let page = div()
             .debug_selector(|| "settings_page".to_string())
             .id("settings-page")
             .track_focus(&self.focus)
@@ -1396,7 +1413,9 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .child(content)
+            .track_scroll(&self.scroll)
+            .child(content);
+        div().size_full().relative().child(page).child(reveal_in(&self.focus, &self.scroll))
     }
 }
 
@@ -3501,5 +3520,85 @@ mod tests {
         import(None, cx);
         assert_eq!((session_names(&root, cx), tree(&folder)), before);
         assert_eq!(toast(&root, cx), None);
+    }
+
+    fn inside(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        let page = cx.debug_bounds("settings_page").unwrap();
+        let at = cx.debug_bounds(selector).unwrap();
+        at.top() >= page.top() && at.bottom() <= page.bottom()
+    }
+
+    /// App Theme, Terminal Theme, Terminal Font, the sizes, "−", "+".
+    #[gpui::test]
+    fn tab_walks_the_controls_of_the_page(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        let before = stored(&root, cx).nexus_terminal_font_size;
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1, "the list of App Theme");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab");
+        press_and_release(cx, "space");
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, before + 1.0);
+        cx.simulate_keystrokes("shift-tab");
+        press_and_release(cx, "enter");
+        press_and_release(cx, "enter");
+        assert_eq!(stored(&root, cx).nexus_terminal_font_size, before - 1.0);
+    }
+
+    #[gpui::test]
+    fn shift_tab_goes_to_the_end_of_the_page_and_scrolls_there(cx: &mut TestAppContext) {
+        let (root, _page, cx) = shown(cx);
+        assert!(!inside("settings_import_sessions", cx), "it starts out of view");
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert!(inside("settings_import_sessions", cx));
+        // Export, then View Shortcuts: a Material button from the keyboard.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Round to the first control, and back up to it.
+        cx.simulate_keystrokes("tab tab tab");
+        cx.run_until_parked();
+        assert!(inside("settings_app_theme", cx));
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1);
+    }
+
+    /// `Use Default` goes away once pressed; the keyboard stays on the page.
+    #[gpui::test]
+    fn a_button_that_goes_away_leaves_the_keyboard_on_the_page(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        page.update(cx, |p, cx| p.save(|s| s.local_shell = "cmd.exe".into(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let focus = page.read(cx).local_shell.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "enter");
+        assert_eq!(stored(&root, cx).local_shell, "");
+        assert!(cx.update(|window, cx| page.read(cx).holds_focus(window, cx)));
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 1, "Tab starts at the first control again");
+    }
+
+    #[gpui::test]
+    fn a_hidden_page_does_not_keep_the_keyboard_on_a_button(cx: &mut TestAppContext) {
+        let (root, page, cx) = shown(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| page.read(cx).holds_focus(window, cx)));
+        root.update(cx, |r, cx| r.toggle_settings(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 0, "nothing of the hidden page is pressed");
+        assert!(!cx.update(|window, cx| page.read(cx).holds_focus(window, cx)));
     }
 }

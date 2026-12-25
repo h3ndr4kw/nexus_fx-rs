@@ -4,6 +4,7 @@
 pub mod app_dialog;
 pub mod dialog;
 pub mod field;
+pub mod key_focus;
 pub mod menu;
 pub mod fuzzy;
 pub mod fuzzy_dropdown;

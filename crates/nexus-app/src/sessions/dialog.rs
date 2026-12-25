@@ -37,6 +37,7 @@ use crate::theme::palette::{AppPalette, Rgba8};
 use crate::widgets::app_dialog::{AppDialogSpec, ConfirmSpec, DIALOG_WIDTH, app_button, app_confirm, app_dialog, dialog_layer};
 use crate::widgets::dialog::{DraggableDialog, close_modal, close_modal_view, open_modal};
 use crate::widgets::field::text_field;
+use crate::widgets::key_focus::key_stop;
 use crate::widgets::menu::{MenuItem, show_popup_menu};
 
 /// `_buildTableHeader` / row flex weights: Name, Host, User Name, Protocol,
@@ -268,6 +269,8 @@ pub struct SessionsDialog {
     list: SessionList,
     search: Entity<InputState>,
     focus: FocusHandle,
+    /// The startup box, Connect and Close.
+    footer: [FocusHandle; 3],
     scroll: ScrollHandle,
     show_at_startup: bool,
     /// The drop target under a dragged row that accepts it.
@@ -353,7 +356,8 @@ impl SessionsDialog {
             settings,
             list,
             search,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
+            footer: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             scroll: ScrollHandle::new(),
             show_at_startup,
             drop_hover: None,
@@ -375,6 +379,13 @@ impl SessionsDialog {
 
     /// `_handleKeyEvent`, before the search box sees the key.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter and Space on a control of the footer press that control.
+        if matches!(e.keystroke.key.as_str(), "enter" | "space")
+            && !e.keystroke.modifiers.modified()
+            && self.footer.iter().any(|f| f.is_focused(window))
+        {
+            return;
+        }
         let in_search = self.search_focused(window, cx);
         self.list.set_search_focused(in_search);
         let k = &e.keystroke;
@@ -1372,7 +1383,8 @@ impl SessionsDialog {
             .bg(p.surface_secondary().hsla())
             .border_t_1()
             .border_color(p.input_border.hsla())
-            .child(
+            .child(key_stop(
+                "sessions-startup",
                 div()
                     .id("sessions-startup")
                     .px(px(4.0))
@@ -1385,7 +1397,7 @@ impl SessionsDialog {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_show_at_startup(!checked, cx)))
                     .child(check)
                     .child(div().ml(px(8.0)).mr(px(2.0)).text_size(px(12.0)).text_color(p.text.hsla()).child("Show this dialog box at startup")),
-            )
+            ).focus(&self.footer[0]))
             .child(div().flex_1())
             .when(selected.len() > 1, |d| {
                 d.child(
@@ -1407,10 +1419,11 @@ impl SessionsDialog {
                     let _ = this.update(cx, |d, cx| d.connect_many(ids, window, cx));
                 })
                 .primary()
+                .focus(&self.footer[1])
                 .enabled(enabled)
             })
             .child(div().w(px(10.0)).flex_none())
-            .child(app_button("sessions-close", "Close", close_modal))
+            .child(app_button("sessions-close", "Close", close_modal).focus(&self.footer[2]))
     }
 }
 
@@ -1794,7 +1807,7 @@ mod tests {
 #[cfg(test)]
 mod view_tests {
     use super::*;
-    use crate::shell::root::test_support::{modal_count, root_window, top_modal};
+    use crate::shell::root::test_support::{modal_count, press_and_release, root_window, top_modal};
     use gpui::TestAppContext;
 
     /// Opens the dialog and returns its content.
@@ -2431,5 +2444,47 @@ mod view_tests {
         assert_eq!(lock(&sessions).folders().iter().find(|f| f.id == folder.id).unwrap().name, "Bench");
         // The toolbar still acts on a selection after the refresh.
         assert!(cx.debug_bounds("sessions-properties").is_some());
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_list_the_search_and_the_footer(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        add_sessions(&root, &["web"], cx);
+        let (dialog, asked) = recording_dialog(&root, cx);
+        pick(&dialog, &["web"], cx);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("web");
+        cx.run_until_parked();
+        assert_eq!(dialog.read_with(cx, |d, _| d.list.query().to_string()), "web");
+        // "Show this dialog box at startup".
+        cx.simulate_keystrokes("tab");
+        let before = dialog.read_with(cx, |d, _| d.show_at_startup);
+        press_and_release(cx, "space");
+        assert_eq!(dialog.read_with(cx, |d, _| d.show_at_startup), !before);
+        // Connect, then Close: Enter there closes, and connects nothing.
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 0);
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn tab_moves_between_the_fields_of_the_folder_dialog(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let sessions = root.read_with(cx, |r, _| r.workspace().sessions());
+        let made: Rc<std::cell::RefCell<Vec<(String, String)>>> = Rc::default();
+        let log = made.clone();
+        cx.update(|window, cx| {
+            FolderDialog::open(FolderForm::create(), sessions, None, None, window, cx, move |name, description, _, _| {
+                log.borrow_mut().push((name, description));
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("the lab");
+        cx.simulate_keystrokes("tab tab");
+        press_and_release(cx, "enter");
+        assert_eq!(modal_count(&root, cx), 0);
+        assert_eq!(*made.borrow(), [("New Folder".to_string(), "the lab".to_string())]);
     }
 }

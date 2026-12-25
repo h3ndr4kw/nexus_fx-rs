@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, AppContext, FocusHandle, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyView, AppContext, FocusHandle, Focusable, KeyDownEvent, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, prelude::FluentBuilder, px,
 };
+use gpui_component::input::{IndentInline, OutdentInline};
 use nexus_core::known_hosts::HostKeyDecision;
 use nexus_core::paths::FirstRunImport;
 use nexus_core::settings::{AppTheme, SettingsStore};
@@ -37,6 +38,7 @@ use crate::theme::palette::Rgba8;
 use crate::assets::IconName;
 use crate::widgets::app_dialog::{ConfirmSpec, app_confirm};
 use crate::widgets::dialog::{Backdrop, ModalOptions, ModalStack};
+use crate::widgets::key_focus::advance;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -142,6 +144,8 @@ pub struct Root {
     /// Focus of the sidebar card (`_sidebarFocusNode`) and the item the
     /// keyboard is on (`_sidebarIndex`).
     sidebar_focus: FocusHandle,
+    /// Around the modal on top: Tab stays inside it.
+    modal_focus: FocusHandle,
     sidebar_index: usize,
     /// Alt+S asked for sidebar focus; applied on the next render, once the
     /// sidebar is on screen.
@@ -232,6 +236,7 @@ impl Root {
             group_collapsed: HashSet::new(),
             focus,
             sidebar_focus: cx.focus_handle(),
+            modal_focus: cx.focus_handle(),
             sidebar_index: 0,
             sidebar_focus_pending: false,
             sash_drag: None,
@@ -796,6 +801,29 @@ impl Root {
         }
     }
 
+    /// Tab or Shift+Tab that nothing on screen took for itself: the next
+    /// control of the dialog on top, or of the Settings page. `false` where
+    /// there is no form (a terminal sends Tab to the shell, the File
+    /// Explorer changes panes).
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let form = if self.modals.is_open() {
+            self.modal_focus.clone()
+        } else if self.nav.page == Page::Settings {
+            self.settings_page.focus_handle(cx)
+        } else {
+            return false;
+        };
+        advance(&form, forward, window, cx);
+        true
+    }
+
+    fn on_tab_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        if e.keystroke.key == "tab" && !m.control && !m.alt && !m.platform && self.move_focus(!m.shift, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
     /// Pointer over or down on the sidebar or the resize handle: the grip
     /// dots show, also after the user worked in the page.
     pub fn on_sidebar_pointer(&mut self, cx: &mut Context<Self>) {
@@ -1031,9 +1059,16 @@ impl Root {
     /// The top modal over everything: a barrier (Flutter's `Colors.black54`
     /// for dialogs, clear for menus) that closes it when clicked, and Escape
     /// closes it unless the dialog handled the key itself.
-    fn render_modal_layer(index: usize, view: AnyView, options: &ModalOptions, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_modal_layer(
+        index: usize,
+        view: AnyView,
+        form: Option<&FocusHandle>,
+        options: &ModalOptions,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         div()
             .id(("modal-layer", index))
+            .when_some(form, |d, form| d.track_focus(form))
             .absolute()
             .inset_0()
             .occlude()
@@ -1162,6 +1197,19 @@ impl Render for Root {
             .flex_col()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key_capture(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_tab_key(e, window, cx)))
+            // A text field has Tab bound to its indent, which a multi-line
+            // one runs: in a form the key leaves the field.
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.move_focus(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.move_focus(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .bg(p.background.hsla())
             .text_color(p.text.hsla())
             .when_some(interface_font, |d, family| d.font_family(family))
@@ -1175,7 +1223,10 @@ impl Render for Root {
                 self.modals
                     .layers()
                     .enumerate()
-                    .map(|(i, (view, options))| Self::render_modal_layer(i, view.clone(), options, cx))
+                    .map(|(i, (view, options))| {
+                        let form = (i + 1 == self.modals.len()).then_some(&self.modal_focus);
+                        Self::render_modal_layer(i, view.clone(), form, options, cx)
+                    })
                     .collect::<Vec<_>>(),
             )
             .when_some(self.toasts.current(), |d, toast| d.child(render_toast(toast, p)))

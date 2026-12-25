@@ -166,6 +166,11 @@ bindings of another program); this one shows the 77 rows whose key does what the
 words. The dialog can
 be dragged by its title bar, and `Esc` closes it. Rows are added as the features they belong to are built.
 
+In every dialog with a form, and on the Settings page, `Tab` and `Shift+Tab` go to the next and previous control and
+round at the ends, also out of a multi-line field; a control out of view is scrolled to. `Enter` or `Space` presses a
+button, opens a dropdown or ticks a box. A list is one stop, with `↑`/`↓` inside it. Terminals still get their `Tab`, and
+in the File Explorer it still changes panes.
+
 ## Runbooks
 
 On the Nexus page, `Ctrl+Shift+B` slides the **Nexus Notebook** in from the right and gives it the keyboard; the
