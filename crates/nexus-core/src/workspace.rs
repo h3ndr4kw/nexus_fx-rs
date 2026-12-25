@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::agents::AgentInfo;
+use crate::agents::watch::{self, Subject};
 use crate::connection::local::spawn_local_in;
 use crate::connection::ssh::{SshSpec, spawn_ssh};
 use crate::connection::{ConnectionHandle, ConnectionIo, ConnectionStatus};
@@ -113,6 +115,8 @@ pub enum WorkspaceEvent {
     /// word it as Dart's `_onLogFailure` does.
     LogFailed { id: SessionId, message: String, error: String, disk_full: bool },
     Closed { id: SessionId },
+    /// `Workspace::agent` gives something else than before.
+    AgentChanged { id: SessionId },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -188,7 +192,11 @@ struct Session {
     generation: AtomicU64,
     /// `_wasEverConnected`: the stopped block (and auto-close) only follow
     /// a session that was connected at some point.
-    ever_connected: std::sync::atomic::AtomicBool,
+    ever_connected: AtomicBool,
+    /// The coding agent that runs in it, while it is connected.
+    agent: Mutex<Option<AgentInfo>>,
+    /// `Workspace::pin_agent` set the agent: it stays.
+    agent_pinned: AtomicBool,
 }
 
 /// The log a session writes to now.
@@ -243,7 +251,7 @@ impl Drop for ArchiveJob {
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     paths: AppPaths,
     settings: Arc<Mutex<SettingsStore>>,
     sessions: Arc<Mutex<SessionManager>>,
@@ -285,6 +293,41 @@ impl Inner {
 
     fn session(&self, id: SessionId) -> Option<Arc<Session>> {
         lock(&self.open).get(&id).cloned()
+    }
+
+    /// The sessions that can have an agent now: the connected ones, without
+    /// the File Explorer's terminals.
+    pub(crate) fn agent_subjects(&self) -> Vec<Subject> {
+        lock(&self.open)
+            .values()
+            .filter(|s| s.explorer.is_none() && matches!(*lock(&s.status), ConnectionStatus::Connected { .. }))
+            .map(|s| Subject {
+                id: s.id,
+                generation: s.generation.load(Ordering::Acquire),
+                is_local: s.is_local,
+                shell: lock(&s.connection).as_ref().and_then(|c| c.shell_pid()),
+                terminal: s.terminal.clone(),
+            })
+            .collect()
+    }
+
+    /// Takes what was found on connection `generation` of a session, unless
+    /// that connection is no longer the one in use. `on_status` stores the
+    /// status before it takes the agent away, so nothing stays behind.
+    pub(crate) fn store_agent(&self, id: SessionId, generation: u64, agent: Option<AgentInfo>) {
+        let Some(session) = self.session(id) else { return };
+        if session.agent_pinned.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut current = lock(&session.agent);
+            let connected = matches!(*lock(&session.status), ConnectionStatus::Connected { .. });
+            if !connected || session.generation.load(Ordering::Acquire) != generation || *current == agent {
+                return;
+            }
+            *current = agent;
+        }
+        self.emit_for(id, WorkspaceEvent::AgentChanged { id });
     }
 
     fn logs_dir(&self) -> PathBuf {
@@ -745,27 +788,27 @@ impl Workspace {
         let transfers = Center::new(runtime.clone(), nodes, Some(LINGER), move |event| {
             lock(&told).retain(|tx| tx.send(event.clone()).is_ok());
         });
-        Workspace {
-            inner: Arc::new(Inner {
-                paths,
-                settings,
-                sessions,
-                groups,
-                known_hosts,
-                import: Mutex::new(import),
-                storage_gate: Mutex::new(()),
-                verifier,
-                runtime,
-                owned_runtime: Mutex::new(owned_runtime),
-                subscribers: Mutex::new(Vec::new()),
-                open: Mutex::new(BTreeMap::new()),
-                next_id: AtomicU64::new(1),
-                links,
-                transfers,
-                transfer_subscribers,
-                archive_jobs: AtomicUsize::new(0),
-            }),
-        }
+        let inner = Arc::new(Inner {
+            paths,
+            settings,
+            sessions,
+            groups,
+            known_hosts,
+            import: Mutex::new(import),
+            storage_gate: Mutex::new(()),
+            verifier,
+            runtime,
+            owned_runtime: Mutex::new(owned_runtime),
+            subscribers: Mutex::new(Vec::new()),
+            open: Mutex::new(BTreeMap::new()),
+            next_id: AtomicU64::new(1),
+            links,
+            transfers,
+            transfer_subscribers,
+            archive_jobs: AtomicUsize::new(0),
+        });
+        inner.runtime.spawn(watch::watch(Arc::downgrade(&inner)));
+        Workspace { inner }
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -1047,7 +1090,9 @@ impl Workspace {
             status: Mutex::new(ConnectionStatus::Connecting),
             log,
             generation: AtomicU64::new(0),
-            ever_connected: std::sync::atomic::AtomicBool::new(false),
+            ever_connected: AtomicBool::new(false),
+            agent: Mutex::new(None),
+            agent_pinned: AtomicBool::new(false),
         });
 
         // The terminal's replies (ConPTY waits for the cursor position
@@ -1121,6 +1166,9 @@ impl Workspace {
         }
         // The tab's status dot and view follow events, so Connecting is one.
         inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: ConnectionStatus::Connecting });
+        // The title goes too: over SSH it tells which agent runs, and what
+        // ran on the old connection does not run on the new one.
+        self.write_local(id, "\x1b]0;\x07");
         self.write_local(id, &restart_line(&host));
         replace_connection(&session, |old| old.close(), || launch(inner, &session, &route, &local_shell, size));
         Ok(())
@@ -1431,6 +1479,21 @@ impl Workspace {
         self.inner.session(id).map(|s| lock(&s.status).clone())
     }
 
+    /// The coding agent that runs in the session.
+    pub fn agent(&self, id: SessionId) -> Option<AgentInfo> {
+        self.inner.session(id).and_then(|s| lock(&s.agent).clone())
+    }
+
+    /// For tests of the UI: gives the session this agent, whatever runs in
+    /// it and however its connection does.
+    #[doc(hidden)]
+    pub fn pin_agent(&self, id: SessionId, agent: Option<AgentInfo>) {
+        let Some(session) = self.inner.session(id) else { return };
+        session.agent_pinned.store(true, Ordering::Release);
+        *lock(&session.agent) = agent;
+        self.inner.emit_for(id, WorkspaceEvent::AgentChanged { id });
+    }
+
     /// Sends the bytes to each listed session's connection; unknown ids are
     /// skipped.
     pub fn send_bytes(&self, ids: &[SessionId], bytes: &[u8]) {
@@ -1737,6 +1800,12 @@ async fn on_status(inner: &Arc<Inner>, id: SessionId, generation: u64, status: C
     let auto_close = lock(&inner.settings).get().nexus_auto_close_tab_on_disconnect;
     *lock(&session.status) = status.clone();
     inner.emit_for(id, WorkspaceEvent::StateChanged { id, status: status.clone() });
+    if !matches!(status, ConnectionStatus::Connected { .. })
+        && !session.agent_pinned.load(Ordering::Acquire)
+        && lock(&session.agent).take().is_some()
+    {
+        inner.emit_for(id, WorkspaceEvent::AgentChanged { id });
+    }
     // A node's shell lands in the folder at every login, restarts included.
     if let (ConnectionStatus::Connected { .. }, Some(ExplorerShell { dir, spec: Some(_) })) = (&status, &session.explorer)
         && !dir.chars().any(char::is_control)
@@ -1871,6 +1940,30 @@ mod tests {
             },
         );
         assert!(closed.get());
+        ws.close_session(id);
+    }
+
+    #[tokio::test]
+    async fn a_late_result_for_an_ended_connection_is_dropped() {
+        use crate::agents::{AgentInfo, AgentKind, AgentState};
+        let (_dir, ws) = local_workspace();
+        let id = ws.open_session("sess_local_default", (80, 24)).unwrap();
+        let session = ws.inner.session(id).unwrap();
+        // The test alone says how the connection is doing.
+        let now = session.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut rx = ws.subscribe();
+        let agent = || Some(AgentInfo { kind: AgentKind::Claude, state: AgentState::Idle, title: None });
+        *lock(&session.status) = ConnectionStatus::Connected { used_fallback: false, via: None };
+        ws.inner.store_agent(id, now - 1, agent());
+        assert_eq!(ws.agent(id), None, "found on the connection before");
+        *lock(&session.status) = stopped();
+        ws.inner.store_agent(id, now, agent());
+        assert_eq!(ws.agent(id), None, "the connection has ended");
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e == WorkspaceEvent::AgentChanged { id }));
+        *lock(&session.status) = ConnectionStatus::Connected { used_fallback: false, via: None };
+        ws.inner.store_agent(id, now, agent());
+        assert_eq!(ws.agent(id), agent());
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e == WorkspaceEvent::AgentChanged { id }));
         ws.close_session(id);
     }
 

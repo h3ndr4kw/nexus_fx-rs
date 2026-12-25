@@ -7,6 +7,7 @@
 
 mod process;
 mod rules;
+pub(crate) mod watch;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AgentKind {
