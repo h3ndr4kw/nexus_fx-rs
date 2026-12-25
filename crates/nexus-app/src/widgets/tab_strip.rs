@@ -32,6 +32,8 @@ pub struct TabSlot {
     /// What stands before the label, with its own gap.
     pub lead: AnyElement,
     pub title: SharedString,
+    /// What stands between the label and the close button, with its own gap.
+    pub trail: Option<AnyElement>,
     pub close_tooltip: Option<&'static str>,
     pub on_close: Callback,
 }
@@ -42,7 +44,7 @@ pub struct TabSlot {
 /// under the pointer cannot lose its own hover: the caller puts its
 /// handlers on what this returns.
 pub fn tab_slot(tab: TabSlot) -> Stateful<Div> {
-    let TabSlot { ids, selectors, look, style, width, lead, title, close_tooltip, on_close } = tab;
+    let TabSlot { ids, selectors, look, style, width, lead, title, trail, close_tooltip, on_close } = tab;
     let [slot_id, box_id, close_id] = ids;
     let [selector, close_selector] = selectors;
     let weight = match look.label_weight {
@@ -107,6 +109,7 @@ pub fn tab_slot(tab: TabSlot) -> Stateful<Div> {
                         .when(width.is_none(), |d| d.whitespace_nowrap())
                         .child(title),
                 )
+                .children(trail)
                 .child(close),
         )
 }

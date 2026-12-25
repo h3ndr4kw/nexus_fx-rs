@@ -1,20 +1,22 @@
-//! How an agent looks: its icon and its texts, the same in a tab and in the
-//! Agents panel.
+//! How an agent looks: its icon, the mark of its state and its texts, the same
+//! in a tab, above its terminal and in the Agents panel.
 
 use std::time::Duration;
 
 use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, svg};
 use nexus_core::agents::{AgentInfo, AgentKind, AgentState};
+use nexus_core::workspace::SessionId;
 
 use crate::assets::IconName;
 use crate::theme::palette::{AppPalette, Rgba8};
 
-/// A working agent's icon turns in this many steps (design §6.4).
+/// The ring of a working agent turns in this many steps (design §6.4).
 pub const SPIN_STEPS: u8 = 8;
 pub const SPIN_TICK: Duration = Duration::from_millis(125);
 
 const ICON_SIZE: f32 = 14.0;
-const BADGE_SIZE: f32 = 5.0;
+const STATUS_SIZE: f32 = 12.0;
+const DOT_SIZE: f32 = 6.0;
 /// The most characters of a title in a tab that is as wide as its text.
 const AUTO_WIDTH_CHARS: usize = 40;
 
@@ -46,13 +48,20 @@ pub fn agent_tooltip(session_name: &str, info: &AgentInfo) -> String {
     format!("{session_name} · {} · {}", info.kind.label(), state_label(info.state))
 }
 
+/// For how long, in the largest unit that fits.
+pub fn time_text(time: Duration) -> String {
+    match time.as_secs() {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentLook {
     pub icon: IconName,
     pub color: Rgba8,
-    pub turning: bool,
-    /// The dot that says it waits for an answer.
-    pub badge: Option<Rgba8>,
 }
 
 pub fn agent_look(info: &AgentInfo, p: &AppPalette) -> AgentLook {
@@ -64,31 +73,63 @@ pub fn agent_look(info: &AgentInfo, p: &AppPalette) -> AgentLook {
     AgentLook {
         icon,
         color: if info.state == AgentState::Idle { color.with_alpha(0.6) } else { color },
-        turning: info.state == AgentState::Working,
-        badge: (info.state == AgentState::Waiting).then_some(p.warning),
     }
 }
 
-/// The drawing of the icon, `step` steps into its turn when it turns.
-fn icon_path(look: &AgentLook, step: u8) -> SharedString {
-    let step = if look.turning { step % SPIN_STEPS } else { 0 };
-    look.icon.turned_path(u16::from(step) * 360 / u16::from(SPIN_STEPS))
+/// What tells an agent's state at the end of its tab, its line and its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusMark {
+    /// Turns while the agent works.
+    Ring,
+    /// It waits for an answer.
+    Dot,
 }
 
-pub fn agent_icon(selector: String, look: &AgentLook, step: u8) -> AnyElement {
+pub fn status_mark(state: AgentState) -> Option<StatusMark> {
+    match state {
+        AgentState::Working => Some(StatusMark::Ring),
+        AgentState::Waiting => Some(StatusMark::Dot),
+        AgentState::Idle => None,
+    }
+}
+
+/// The drawing of the ring, `step` steps into its turn.
+fn ring_path(step: u8) -> SharedString {
+    IconName::ProgressRing.turned_path(u16::from(step % SPIN_STEPS) * 360 / u16::from(SPIN_STEPS))
+}
+
+pub fn agent_icon(selector: String, look: &AgentLook) -> AnyElement {
     div()
         .debug_selector(move || selector)
-        .relative()
         .flex_shrink_0()
         .size(px(ICON_SIZE))
-        .child(
-            svg()
-                .path(icon_path(look, step))
-                .size(px(ICON_SIZE))
-                .text_color(look.color.hsla()),
-        )
-        .when_some(look.badge, |d, color| {
-            d.child(div().absolute().right(px(-1.0)).bottom(px(-1.0)).size(px(BADGE_SIZE)).rounded_full().bg(color.hsla()))
+        .child(svg().path(look.icon.path()).size(px(ICON_SIZE)).text_color(look.color.hsla()))
+        .into_any_element()
+}
+
+/// The mark of the agent of `session`; an idle one has its place empty, so
+/// that nothing moves when the state changes. `place` names it for the tests.
+pub fn agent_status(place: &'static str, session: SessionId, state: AgentState, step: u8, p: &AppPalette) -> AnyElement {
+    let selector = move |part: &str| format!("{place}-{part}-{}", session.0);
+    let color = p.warning.hsla();
+    div()
+        .debug_selector(move || selector("status"))
+        .flex_shrink_0()
+        .size(px(STATUS_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match status_mark(state) {
+            Some(StatusMark::Ring) => d.child(
+                div()
+                    .debug_selector(move || selector("ring"))
+                    .size(px(STATUS_SIZE))
+                    .child(svg().path(ring_path(step)).size(px(STATUS_SIZE)).text_color(color)),
+            ),
+            Some(StatusMark::Dot) => {
+                d.child(div().debug_selector(move || selector("dot")).size(px(DOT_SIZE)).rounded_full().bg(color))
+            }
+            None => d,
         })
         .into_any_element()
 }
@@ -126,6 +167,15 @@ mod tests {
     }
 
     #[test]
+    fn times_are_short() {
+        let text = |secs| time_text(Duration::from_secs(secs));
+        assert_eq!([text(0), text(59)], ["0s", "59s"]);
+        assert_eq!([text(60), text(11 * 60 + 40), text(3599)], ["1m", "11m", "59m"]);
+        assert_eq!([text(3600), text(86_399)], ["1h", "23h"]);
+        assert_eq!([text(86_400), text(3 * 86_400 + 5)], ["1d", "3d"]);
+    }
+
+    #[test]
     fn the_tooltip_names_session_agent_and_state() {
         let info = agent(AgentKind::Claude, AgentState::Working, Some("Release build"));
         assert_eq!(agent_tooltip("Debian", &info), "Debian · Claude Code · Working");
@@ -134,17 +184,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_working_agent_turns_and_only_a_waiting_one_has_a_badge() {
+    fn a_working_agent_has_the_turning_ring_and_a_waiting_one_a_dot() {
         let look = |kind, state| agent_look(&agent(kind, state, None), p());
         let claude = Rgba8::hex(0xD97757);
-        let want = AgentLook { icon: IconName::AgentClaude, color: claude, turning: true, badge: None };
+        let want = AgentLook { icon: IconName::AgentClaude, color: claude };
         assert_eq!(look(AgentKind::Claude, AgentState::Working), want);
-        assert_eq!(look(AgentKind::Claude, AgentState::Waiting), AgentLook { turning: false, badge: Some(p().warning), ..want });
-        assert_eq!(look(AgentKind::Claude, AgentState::Idle), AgentLook { turning: false, color: claude.with_alpha(0.6), ..want });
-        assert_eq!(icon_path(&want, 0), IconName::AgentClaude.path());
-        assert_eq!(icon_path(&want, 3), IconName::AgentClaude.turned_path(135));
-        assert_eq!(icon_path(&want, SPIN_STEPS), IconName::AgentClaude.path());
-        assert_eq!(icon_path(&look(AgentKind::Claude, AgentState::Idle), 3), IconName::AgentClaude.path());
+        assert_eq!(look(AgentKind::Claude, AgentState::Waiting), want);
+        assert_eq!(look(AgentKind::Claude, AgentState::Idle), AgentLook { color: claude.with_alpha(0.6), ..want });
+        assert_eq!(status_mark(AgentState::Working), Some(StatusMark::Ring));
+        assert_eq!(status_mark(AgentState::Waiting), Some(StatusMark::Dot));
+        assert_eq!(status_mark(AgentState::Idle), None);
+        assert_eq!(ring_path(0), IconName::ProgressRing.path());
+        assert_eq!(ring_path(3), IconName::ProgressRing.turned_path(135));
+        assert_eq!(ring_path(SPIN_STEPS), IconName::ProgressRing.path());
         let agy = look(AgentKind::Antigravity, AgentState::Working);
         assert_eq!((agy.icon, agy.color), (IconName::AgentAntigravity, Rgba8::hex(0x4F8DF7)));
         // OpenCode has no colour of its own: black and white, as the theme is.

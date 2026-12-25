@@ -20,7 +20,7 @@ use nexus_core::broadcast::{BroadcastTarget, History, Selection};
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
-use crate::agents::look::{self, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_tooltip};
+use crate::agents::look::{self, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_status, agent_tooltip};
 use crate::agents::model::AgentRow;
 use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
@@ -48,8 +48,10 @@ use crate::widgets::tab_strip::{TabSlot, close_all_button, tab_frame, tab_slot};
 /// The grid a session opens with; its terminal view resizes it to fit.
 const OPEN_GRID: (u16, u16) = (80, 24);
 
-/// Between an agent's icon and the tab's text.
+/// Between an agent's icon, the tab's text and the mark of its state.
 const AGENT_GAP: f32 = 6.0;
+/// The line with the agent's name above its terminal.
+const AGENT_HEAD_HEIGHT: f32 = 28.0;
 
 /// What the page asks the root to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +98,7 @@ pub struct NexusView {
     filter: TabFilter,
     /// Whether the choice is that filter's row or has moved on to a session.
     pick: SidebarPick,
-    /// How far the icons of the working agents have turned; one clock turns
+    /// How far the rings of the working agents have turned; one clock turns
     /// them all, and it runs only while an agent works.
     spin_step: u8,
     spin: Option<Task<()>>,
@@ -157,7 +159,7 @@ impl NexusView {
 
     // ---- the agents in the tabs ----
 
-    /// Of [`SPIN_STEPS`]: how far a working agent's icon has turned.
+    /// Of [`SPIN_STEPS`]: how far a working agent's ring has turned.
     pub fn spin_step(&self) -> u8 {
         self.spin_step
     }
@@ -176,7 +178,10 @@ impl NexusView {
     /// The tabs with an agent, in the order of `strip_tabs`; those the filter
     /// hides are among them.
     pub fn agent_rows(&self) -> Vec<AgentRow> {
-        let row = |t: TabRow| Some(AgentRow { session: t.session, info: self.workspace.agent(t.session)?, session_name: t.title });
+        let row = |t: TabRow| {
+            let (info, since) = (self.workspace.agent(t.session)?, self.workspace.agent_since(t.session)?);
+            Some(AgentRow { session: t.session, session_name: t.title, info, since })
+        };
         self.strip_tabs().into_iter().filter_map(row).collect()
     }
 
@@ -196,8 +201,8 @@ impl NexusView {
         tabs.any(|t| self.workspace.agent(t.session).is_some_and(|a| a.state == AgentState::Working))
     }
 
-    /// Starts the clock of the icons, unless it runs or nothing would turn.
-    /// It stops by itself, with the icons upright again.
+    /// Starts the clock of the rings, unless it runs or nothing would turn.
+    /// It stops by itself, with the rings upright again.
     fn turn_icons(&mut self, cx: &mut Context<Self>) {
         if self.spin.is_some() || !self.an_agent_works() {
             return;
@@ -939,7 +944,7 @@ impl NexusView {
             Some(info) => div()
                 .mr(px(AGENT_GAP))
                 .flex_shrink_0()
-                .child(agent_icon(format!("nexus-tab-agent-{}", session.0), &agent_look(info, p), self.spin_step()))
+                .child(agent_icon(format!("nexus-tab-agent-{}", session.0), &agent_look(info, p)))
                 .into_any_element(),
             None => div()
                 .size(px(DOT_SIZE))
@@ -949,6 +954,10 @@ impl NexusView {
                 .bg(status_dot_color(status.as_ref(), p).hsla())
                 .into_any_element(),
         };
+        let trail = agent.as_ref().map(|info| {
+            let mark = agent_status("nexus-tab", session, info.state, self.spin_step(), p);
+            div().ml(px(AGENT_GAP)).flex_shrink_0().child(mark).into_any_element()
+        });
         let this = cx.entity().downgrade();
         let slot = tab_slot(TabSlot {
             ids: [("nexus-tab", session.0).into(), ("nexus-tab-box", session.0).into(), ("nexus-tab-close", session.0).into()],
@@ -958,6 +967,7 @@ impl NexusView {
             width,
             lead,
             title: self.tab_text(tab).into(),
+            trail,
             close_tooltip: None,
             on_close: Rc::new(move |_, cx| {
                 let _ = this.update(cx, |this, cx| this.close_tab(session, cx));
@@ -1168,6 +1178,38 @@ impl NexusView {
         tab_frame(style, STRIP_HEIGHT, p, row)
     }
 
+    /// The line above a terminal in which an agent runs: which agent, the
+    /// session's own name, which the tab does not show then, and the mark of
+    /// its state. A terminal in fullscreen has none.
+    fn agent_head(&self, pane: Pane, p: &AppPalette, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.fullscreen.is_some() {
+            return None;
+        }
+        let session = self.shown(pane)?;
+        let info = self.workspace.agent(session)?;
+        let ground = cx.global::<Theme>().terminal_colors().background;
+        Some(
+            div()
+                .debug_selector(move || format!("agent-head-{}", session.0))
+                .flex_none()
+                .h(px(AGENT_HEAD_HEIGHT))
+                .px(px(12.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(AGENT_GAP))
+                .bg(Rgba8::rgb(ground.0, ground.1, ground.2).hsla())
+                .border_b_1()
+                .border_color(p.input_border.with_alpha(0.6).hsla())
+                .text_size(px(12.0))
+                .child(agent_icon(format!("agent-head-icon-{}", session.0), &agent_look(&info, p)))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(p.primary_text().hsla()).child(info.kind.label()))
+                .child(div().flex_1().min_w_0().truncate().text_color(p.dim_text(0.6).hsla()).child(self.tab_title(session)))
+                .child(agent_status("agent-head", session, info.state, self.spin_step(), p))
+                .into_any_element(),
+        )
+    }
+
     /// `_buildPaneStack`: the active tab's body.
     fn pane_body(&self, pane: Pane, p: &AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs.tabs(pane);
@@ -1201,8 +1243,11 @@ impl NexusView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .flex()
+            .flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, _| this.tabs.focus_pane(pane)))
-            .child(body)
+            .children(self.agent_head(pane, p, cx))
+            .child(div().flex_1().min_h_0().w_full().child(body))
             .into_any_element()
     }
 }
@@ -1491,8 +1536,60 @@ mod tests {
         cleanup(&root, cx);
     }
 
+    /// Where something that belongs to the session `id` was drawn.
+    fn drawn(what: &str, id: SessionId, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.run_until_parked();
+        cx.debug_bounds(Box::leak(format!("{what}-{}", id.0).into_boxed_str()))
+    }
+
     #[gpui::test]
-    fn the_icon_turns_only_while_an_agent_works(cx: &mut TestAppContext) {
+    fn the_ring_of_a_working_agent_is_before_the_close_button(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        assert!(drawn("nexus-tab-status", id, cx).is_none());
+        ws.pin_agent(id, claude(AgentState::Working, "Release build"));
+        let ring = drawn("nexus-tab-ring", id, cx).expect("the ring");
+        let icon = drawn("nexus-tab-agent", id, cx).expect("the icon");
+        let close = cx.debug_bounds("nexus-tab-close-0").expect("the close button");
+        assert!(icon.right() < ring.left() && ring.right() <= close.left(), "{icon:?} {ring:?} {close:?}");
+        let place = drawn("nexus-tab-status", id, cx).expect("its place");
+        ws.pin_agent(id, claude(AgentState::Waiting, "Release build"));
+        assert!(drawn("nexus-tab-ring", id, cx).is_none() && drawn("nexus-tab-dot", id, cx).is_some());
+        // The place stays, so the tab does not change with the state.
+        ws.pin_agent(id, claude(AgentState::Idle, "Release build"));
+        assert_eq!(drawn("nexus-tab-status", id, cx), Some(place));
+        assert!(drawn("nexus-tab-ring", id, cx).is_none() && drawn("nexus-tab-dot", id, cx).is_none());
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn an_agent_has_a_line_above_its_terminal(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        assert!(drawn("agent-head", id, cx).is_none());
+        ws.pin_agent(id, claude(AgentState::Working, "Release build"));
+        let head = drawn("agent-head", id, cx).expect("the line");
+        let ring = drawn("agent-head-ring", id, cx).expect("its ring");
+        let page = cx.debug_bounds("nexus-page").expect("the page");
+        assert_eq!(f32::from(head.top() - page.top()), STRIP_HEIGHT);
+        assert_eq!((head.left(), head.right()), (page.left(), page.right()));
+        assert!(head.right() - ring.right() <= px(14.0), "at the right end: {ring:?} in {head:?}");
+        // The whole screen is the terminal's.
+        view.update_in(cx, |v, window, cx| v.toggle_session_fullscreen(Some(id), window, cx));
+        assert!(drawn("agent-head", id, cx).is_none());
+        view.update_in(cx, |v, window, cx| v.exit_fullscreen(window, cx));
+        assert!(drawn("agent-head", id, cx).is_some());
+        ws.pin_agent(id, None);
+        assert!(drawn("agent-head", id, cx).is_none());
+        cleanup(&root, cx);
+    }
+
+    #[gpui::test]
+    fn the_ring_turns_only_while_an_agent_works(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
         let view = nexus(&root, cx);
         let ws = root.read_with(cx, |r, _| r.workspace().clone());

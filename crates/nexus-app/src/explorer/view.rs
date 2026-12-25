@@ -103,6 +103,7 @@ impl ExplorerPage {
                     width,
                     lead: icon(lead, 13.0, tint).mr(px(6.0)).into_any_element(),
                     title: tab_label(&tab.named_for).into(),
+                    trail: None,
                     close_tooltip: Some("Close Tab (Ctrl+W)"),
                     on_close: Rc::new(move |window, cx| {
                         let _ = closer.update(cx, |this, cx| {

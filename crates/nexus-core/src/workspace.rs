@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Instant;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -159,6 +160,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Puts `agent` in its session's place and says whether that changed
+/// anything. The time goes on while the same agent stays in its state.
+fn set_agent(current: &mut Option<(AgentInfo, Instant)>, agent: Option<AgentInfo>) -> bool {
+    if current.as_ref().map(|(info, _)| info) == agent.as_ref() {
+        return false;
+    }
+    *current = agent.map(|agent| {
+        let since = match current {
+            Some((before, since)) if (before.kind, before.state) == (agent.kind, agent.state) => *since,
+            _ => Instant::now(),
+        };
+        (agent, since)
+    });
+    true
+}
+
 /// What makes a session one of the File Explorer's terminals: the folder it
 /// opens in and, for a node, how to reach it. Such a session is not a tab of
 /// the Nexus page and is not listed with the open sessions.
@@ -193,8 +210,9 @@ struct Session {
     /// `_wasEverConnected`: the stopped block (and auto-close) only follow
     /// a session that was connected at some point.
     ever_connected: AtomicBool,
-    /// The coding agent that runs in it, while it is connected.
-    agent: Mutex<Option<AgentInfo>>,
+    /// The coding agent that runs in it, while it is connected, and since
+    /// when it is in its state.
+    agent: Mutex<Option<(AgentInfo, Instant)>>,
     /// `Workspace::pin_agent` set the agent: it stays.
     agent_pinned: AtomicBool,
 }
@@ -322,10 +340,9 @@ impl Inner {
         {
             let mut current = lock(&session.agent);
             let connected = matches!(*lock(&session.status), ConnectionStatus::Connected { .. });
-            if !connected || session.generation.load(Ordering::Acquire) != generation || *current == agent {
+            if !connected || session.generation.load(Ordering::Acquire) != generation || !set_agent(&mut current, agent) {
                 return;
             }
-            *current = agent;
         }
         self.emit_for(id, WorkspaceEvent::AgentChanged { id });
     }
@@ -1481,7 +1498,12 @@ impl Workspace {
 
     /// The coding agent that runs in the session.
     pub fn agent(&self, id: SessionId) -> Option<AgentInfo> {
-        self.inner.session(id).and_then(|s| lock(&s.agent).clone())
+        self.inner.session(id).and_then(|s| lock(&s.agent).as_ref().map(|(agent, _)| agent.clone()))
+    }
+
+    /// Since when that agent is in its state.
+    pub fn agent_since(&self, id: SessionId) -> Option<Instant> {
+        self.inner.session(id).and_then(|s| lock(&s.agent).as_ref().map(|(_, since)| *since))
     }
 
     /// For tests of the UI: gives the session this agent, whatever runs in
@@ -1490,7 +1512,7 @@ impl Workspace {
     pub fn pin_agent(&self, id: SessionId, agent: Option<AgentInfo>) {
         let Some(session) = self.inner.session(id) else { return };
         session.agent_pinned.store(true, Ordering::Release);
-        *lock(&session.agent) = agent;
+        set_agent(&mut lock(&session.agent), agent);
         self.inner.emit_for(id, WorkspaceEvent::AgentChanged { id });
     }
 
@@ -1963,6 +1985,20 @@ mod tests {
         *lock(&session.status) = ConnectionStatus::Connected { used_fallback: false, via: None };
         ws.inner.store_agent(id, now, agent());
         assert_eq!(ws.agent(id), agent());
+
+        // The time of a state goes on while only the title changes.
+        let since = ws.agent_since(id).expect("since when it is idle");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let titled = |state| Some(AgentInfo { kind: AgentKind::Claude, state, title: Some("Fix login".into()) });
+        ws.inner.store_agent(id, now, titled(AgentState::Idle));
+        assert_eq!((ws.agent(id), ws.agent_since(id)), (titled(AgentState::Idle), Some(since)));
+        ws.inner.store_agent(id, now, titled(AgentState::Working));
+        let working = ws.agent_since(id).expect("since when it works");
+        assert!(working > since);
+        ws.pin_agent(id, agent());
+        assert!(ws.agent_since(id).expect("a pinned agent has a time too") >= working);
+        ws.pin_agent(id, None);
+        assert_eq!(ws.agent_since(id), None);
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e == WorkspaceEvent::AgentChanged { id }));
         ws.close_session(id);
     }

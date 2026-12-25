@@ -1,5 +1,7 @@
 //! What the Agents panel lists.
 
+use std::time::Instant;
+
 use nexus_core::agents::{AgentInfo, AgentState};
 use nexus_core::workspace::SessionId;
 
@@ -9,6 +11,8 @@ pub struct AgentRow {
     pub session: SessionId,
     pub session_name: String,
     pub info: AgentInfo,
+    /// Since when it is in its state.
+    pub since: Instant,
 }
 
 pub struct AgentSection {
@@ -37,6 +41,7 @@ mod tests {
             session: SessionId(id),
             session_name: format!("s{id}"),
             info: AgentInfo { kind: AgentKind::Claude, state, title: None },
+            since: Instant::now(),
         };
         let rows = vec![row(1, AgentState::Idle), row(2, AgentState::Waiting), row(3, AgentState::Idle)];
         let found: Vec<_> =

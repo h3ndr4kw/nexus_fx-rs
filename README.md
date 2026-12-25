@@ -151,16 +151,17 @@ Not there yet, though the Dart app's screen has them:
   of a tab and of a session in the Session Manager (for every selected session). Groups are off while the sessions are
   still in the old `sessions.json`.
 - **Agents (the owner's, not Dart's):** a tab in which Claude Code, OpenCode or Antigravity (`agy`) runs shows the
-  agent's icon and what Claude or OpenCode says it works on, else the agent's name; the icon turns while the agent works
-  and has a dot while it waits for an answer. The `Agents` panel at the bottom of the `Terminal` sidebar lists every
-  agent under `Waiting`,
-  `Working` and `Idle`, those in tabs the picked group hides too; a click goes to the tab. Everything else (the Command
+  agent's icon and what Claude or OpenCode says it works on, else the agent's name. Before the close button a ring turns
+  while the agent works, and a dot is there while it waits for an answer. A line above the terminal has the agent's
+  name, the session's name and the same mark at its right end. The `Agents` panel at the bottom of the `Terminal`
+  sidebar lists every agent under `Waiting`, `Working` (with the time it has worked so far) and `Idle`, those in tabs
+  the picked group hides too; a click goes to the tab. Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code
   (from the first time it is idle) and OpenCode are found, by the title they set; tmux passes that title on only with
   `set -g set-titles on` and `set -g set-titles-string '#T'`.
 - **The tab beacon:** the feature itself is not built.
-- **Reduce motion:** the only animation is the turning icon of a working agent; there is no setting for it.
+- **Reduce motion:** the only animation is the turning ring of a working agent; there is no setting for it.
 - Moving between the controls with Tab.
 
 The exported file holds the sessions as the session files do, passwords

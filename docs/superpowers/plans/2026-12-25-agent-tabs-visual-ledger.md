@@ -71,6 +71,10 @@ titles end in `…`; with 14 agents the panel stops at 45 % and scrolls, the gro
   took in the edge of its neighbour in the texture atlas. The icon is now drawn turned (8 drawings).
 - The left sidebar is closed when the app starts, as before; the panel shows once it is open.
 
+- **Changed at the owner's wish, after herdr's own window:** the icon stands still; a ring turns before the
+  close button, at the right end of a new line above the terminal, and in the panel's row after the time.
+  Looked at again in Pill (dark), Classic (light, `Auto`) and Attached (dark, sidebar 150 px).
+
 ## 5. CPU use (debug build, 15 s, 10 local tabs)
 
 | | of one core |

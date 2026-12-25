@@ -451,6 +451,7 @@ impl RunbookSidebar {
                 width: None,
                 lead: svg().path(IconName::FolderOpen.path()).size(px(15.0)).flex_shrink_0().mr(px(6.0)).text_color(files_tint.hsla()).into_any_element(),
                 title: "Files".into(),
+                trail: None,
                 close_tooltip: None,
                 on_close: Rc::new(|_, _| {}),
             })
@@ -482,6 +483,7 @@ impl RunbookSidebar {
                     width: None,
                     lead: div().into_any_element(),
                     title: title.into(),
+                    trail: None,
                     close_tooltip: Some("Close tab"),
                     on_close: Rc::new(move |_, cx| {
                         let _ = closer.update(cx, |s, cx| s.close_tab(i, cx));

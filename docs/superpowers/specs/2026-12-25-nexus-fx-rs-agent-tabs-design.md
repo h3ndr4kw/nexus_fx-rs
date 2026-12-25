@@ -13,7 +13,7 @@ menunggu jawaban. Tab dan panel kiri bawah harus menjawab itu sekilas.
 ## 2. Tujuan, bukan tujuan, anti-tujuan
 
 Tujuan:
-- Nama dan ikon tab berubah selama agent berjalan, ikon berputar selama agent bekerja, dan semuanya
+- Nama dan ikon tab berubah selama agent berjalan, lingkaran berputar selama agent bekerja, dan semuanya
   kembali seperti semula saat agent keluar.
 - Panel `Agents` di bawah sidebar halaman Terminal: semua agent di semua tab, yang menunggu di atas.
 - Tab lokal didukung penuh. Tab SSH: hanya Claude Code dan OpenCode yang judul terminalnya sampai ke
@@ -141,7 +141,8 @@ memakai kata Indonesia)*: `Agents`, `Waiting`, `Working`, `Idle`.
 ### 6.1 Tab
 
 ```
-[◐ Release build ×]  [● Debian ×]
+[✳ Release build ◌ ×]  [● Debian ×]
+ ✳ Claude Code  Debian             ◌
 ```
 
 - Nama: judul dari Claude tanpa simbol depannya, atau judul sesi OpenCode tanpa `OC | ` (OpenCode
@@ -150,8 +151,12 @@ memakai kata Indonesia)*: `Agents`, `Waiting`, `Working`, `Idle`.
   terekam, jadi judulnya tidak dipakai agar path shell tidak muncul sebagai nama tab.)*
 - Karakter kontrol dibuang. Dengan Tab Width `Auto`, nama dipotong pada 40 karakter dengan `…`.
 - Ikon 14 px menggantikan titik status sambungan; agent hanya ada selama tersambung, jadi titik merah
-  selalu kembali saat koneksi putus. Working: berputar. Waiting: diam dengan titik kecil warna
-  peringatan. Idle: diam dan diredupkan.
+  selalu kembali saat koneksi putus. Ikon tidak bergerak; saat Idle diredupkan.
+- Tanda status 12 px di antara nama dan tombol tutup. Working: lingkaran yang berputar. Waiting: titik.
+  Keduanya warna peringatan. Idle: kosong, tetapi tempatnya tetap ada agar tab tidak bergeser.
+- Di atas terminal yang punya agent ada baris 28 px: ikon, nama agent, nama sesi, dan tanda status di
+  ujung kanan. Tidak ada saat layar penuh. *(Lingkaran dan baris ini diminta pemilik 2026-12-25 dari
+  gambar herdr; semula ikonnya sendiri yang berputar.)*
 - Ikon digambar sendiri untuk aplikasi ini, bukan logo resmi Claude, Antigravity, atau OpenCode.
 - Tooltip tab: `<nama sesi> · <nama agent> · <status>`.
 
@@ -166,24 +171,27 @@ memakai nama sesi, karena nama itulah yang menunjukkan servernya.
 ```
 Agents              3
 Waiting 1
-  ! Perbaiki login
+  ✳ Perbaiki login    •
 Working 1
-  ◐ Release build
+  ✳ Release build 11m ◌
 Idle 1
-  ○ Antigravity
+  ↥ Antigravity
 ```
 
 - Menempel di bawah sidebar kiri, hanya di halaman Terminal, tidak pada sidebar ringkas (ikon saja).
   Tingginya paling banyak 45% sidebar, lalu bisa digulir. Tanpa agent, panel tidak ada.
 - Urutan status: Waiting, Working, Idle; status tanpa agent tidak ditulis. Di dalam satu status urut
-  seperti tab strip (kiri lalu kanan). Ikon dan tooltip sama dengan di tab.
+  seperti tab strip (kiri lalu kanan). Ikon, tanda status, dan tooltip sama dengan di tab.
+- Yang Working menampilkan lamanya sejak mulai bekerja (`42s`, `11m`, `2h`, `3d`). Status lain tidak:
+  tanpa lingkaran yang berputar tidak ada yang menggambar ulang waktunya, dan aplikasi tidak boleh terus
+  bekerja saat semua agent diam (§2).
 - Mencakup tab yang disembunyikan pilihan grup. Klik membuka tabnya; bila tab itu tersembunyi, semua
   tab ditampilkan lagi. Target broadcast **tidak** ikut berubah.
 
 ### 6.4 Animasi
 
-Pengecualian dari aturan "tanpa animasi", atas permintaan pemilik (2026-12-25), hanya untuk ikon agent
-yang Working: 8 langkah per putaran, 125 ms per langkah, satu jam untuk semua ikon, dan berhenti saat
+Pengecualian dari aturan "tanpa animasi", atas permintaan pemilik (2026-12-25), hanya untuk lingkaran
+agent yang Working: 8 langkah per putaran, 125 ms per langkah, satu jam untuk semua lingkaran, dan berhenti saat
 tidak ada yang Working. Tidak ada pengaturan untuk mematikannya.
 
 ## 7. Letak kode

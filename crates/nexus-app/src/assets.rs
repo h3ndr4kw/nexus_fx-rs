@@ -8,7 +8,8 @@
 //! `fullscreen_exit.svg` and `terminal_prompt.svg` are drawn for this app, in the
 //! line weight of the sidebar icons. `agent_claude.svg`,
 //! `agent_antigravity.svg` and `agent_opencode.svg` are drawn for this app too:
-//! they are not the logos of Claude, Antigravity and OpenCode.
+//! they are not the logos of Claude, Antigravity and OpenCode. So is
+//! `progress_ring.svg`.
 
 use std::borrow::Cow;
 
@@ -96,6 +97,7 @@ icons! {
     FolderSpecialOutlined => "folder_special_outlined.svg",
     PasteOutlined => "paste_outlined.svg",
     PlayArrow => "play_arrow.svg",
+    ProgressRing => "progress_ring.svg",
     Refresh => "refresh.svg",
     Tune => "tune.svg",
     Key => "key.svg",
