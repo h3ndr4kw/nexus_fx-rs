@@ -13,6 +13,8 @@ use crate::theme::palette::{AppPalette, Rgba8};
 /// The ring of a working agent turns in this many steps (design §6.4).
 pub const SPIN_STEPS: u8 = 8;
 pub const SPIN_TICK: Duration = Duration::from_millis(125);
+/// How often the times in the panel are drawn anew while nothing turns.
+pub const AGE_TICK: Duration = Duration::from_secs(30);
 
 const ICON_SIZE: f32 = 14.0;
 const STATUS_SIZE: f32 = 12.0;
@@ -51,7 +53,7 @@ pub fn agent_tooltip(session_name: &str, info: &AgentInfo) -> String {
 /// For how long, in the largest unit that fits.
 pub fn time_text(time: Duration) -> String {
     match time.as_secs() {
-        s @ 0..60 => format!("{s}s"),
+        0..60 => "<1m".to_string(),
         s @ 60..3600 => format!("{}m", s / 60),
         s @ 3600..86_400 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86_400),
@@ -169,7 +171,7 @@ mod tests {
     #[test]
     fn times_are_short() {
         let text = |secs| time_text(Duration::from_secs(secs));
-        assert_eq!([text(0), text(59)], ["0s", "59s"]);
+        assert_eq!([text(0), text(59)], ["<1m", "<1m"]);
         assert_eq!([text(60), text(11 * 60 + 40), text(3599)], ["1m", "11m", "59m"]);
         assert_eq!([text(3600), text(86_399)], ["1h", "23h"]);
         assert_eq!([text(86_400), text(3 * 86_400 + 5)], ["1d", "3d"]);

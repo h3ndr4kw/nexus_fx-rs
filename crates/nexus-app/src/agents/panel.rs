@@ -2,8 +2,8 @@
 //! by what the agent is doing (design §6.3).
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    relative,
 };
 use nexus_core::agents::AgentState;
 
@@ -82,22 +82,17 @@ fn counted(label: &'static str, count: usize, p: &AppPalette) -> gpui::Div {
 
 fn agent_row(row: AgentRow, step: u8, p: &AppPalette, cx: &mut Context<Root>) -> impl IntoElement + use<> {
     let session = row.session;
-    // Only here: the turning ring draws it anew. An agent at rest has nothing
-    // that would move its time on.
-    let time = (row.info.state == AgentState::Working).then(|| time_text(row.since.elapsed()));
     row_base(format!("agent-row-{}", session.0), 8.0, false, p)
         .child(agent_icon(format!("agent-row-icon-{}", session.0), &agent_look(&row.info, p)))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(agent_label(&row.info)))
-        .when_some(time, |d, time| {
-            d.child(
-                div()
-                    .debug_selector(move || format!("agent-row-time-{}", session.0))
-                    .flex_none()
-                    .text_size(px(11.0))
-                    .text_color(p.dim_text(0.6).hsla())
-                    .child(time),
-            )
-        })
+        .child(
+            div()
+                .debug_selector(move || format!("agent-row-time-{}", session.0))
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(p.dim_text(0.6).hsla())
+                .child(time_text(row.since.elapsed())),
+        )
         .child(agent_status("agent-row", session, row.info.state, step, p))
         .tooltip(dart_tooltip(agent_tooltip(&row.session_name, &row.info)))
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
@@ -193,7 +188,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_working_agents_row_ends_with_its_time_and_the_ring(cx: &mut TestAppContext) {
+    fn a_row_ends_with_its_time_and_the_mark_of_its_state(cx: &mut TestAppContext) {
         let (_root, ws, view, cx) = setup(cx);
         let id = open(&view, LOCAL, cx);
         let at = |part: &str, cx: &mut VisualTestContext| bounds(&format!("agent-row-{part}{}", id.0), cx);
@@ -203,12 +198,12 @@ mod tests {
         assert!(time.right() < ring.left() && ring.right() <= row.right(), "{time:?} {ring:?} in {row:?}");
         assert!(row.right() - ring.right() <= px(10.0), "at the end: {ring:?} in {row:?}");
         assert!(at("dot-", cx).is_none());
-        // A time that nothing moves on is not shown.
         ws.pin_agent(id, agent(AgentState::Waiting));
-        assert!(at("time-", cx).is_none() && at("ring-", cx).is_none());
-        assert!(at("dot-", cx).is_some());
+        assert_eq!(at("time-", cx), Some(time), "in the same place in every state");
+        assert!(at("ring-", cx).is_none() && at("dot-", cx).is_some());
         ws.pin_agent(id, agent(AgentState::Idle));
-        assert!(at("time-", cx).is_none() && at("ring-", cx).is_none() && at("dot-", cx).is_none());
+        assert_eq!(at("time-", cx), Some(time));
+        assert!(at("ring-", cx).is_none() && at("dot-", cx).is_none());
         done(&view, cx);
     }
 

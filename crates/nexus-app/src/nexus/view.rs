@@ -20,7 +20,7 @@ use nexus_core::broadcast::{BroadcastTarget, History, Selection};
 use nexus_core::settings::{SettingsStore, TabStyle};
 use nexus_core::workspace::{SessionId, Workspace, WorkspaceEvent};
 
-use crate::agents::look::{self, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_status, agent_tooltip};
+use crate::agents::look::{self, AGE_TICK, SPIN_STEPS, SPIN_TICK, agent_icon, agent_look, agent_status, agent_tooltip};
 use crate::agents::model::AgentRow;
 use crate::nexus::command_pane::{CommandPane, PANE_ROOM, Sending};
 use crate::nexus::fullscreen::Fullscreen;
@@ -102,6 +102,9 @@ pub struct NexusView {
     /// them all, and it runs only while an agent works.
     spin_step: u8,
     spin: Option<Task<()>>,
+    /// The clock of the times in the Agents panel; it runs while a tab has an
+    /// agent.
+    ages: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -153,6 +156,7 @@ impl NexusView {
             pick: SidebarPick::default(),
             spin_step: 0,
             spin: None,
+            ages: None,
             _events: task,
         }
     }
@@ -196,9 +200,17 @@ impl NexusView {
         self.activate(session, window, cx);
     }
 
+    fn has_agent(&self) -> bool {
+        self.any_agent(|_| true)
+    }
+
     fn an_agent_works(&self) -> bool {
+        self.any_agent(|state| state == AgentState::Working)
+    }
+
+    fn any_agent(&self, which: fn(AgentState) -> bool) -> bool {
         let mut tabs = self.tabs.left().iter().chain(self.tabs.right());
-        tabs.any(|t| self.workspace.agent(t.session).is_some_and(|a| a.state == AgentState::Working))
+        tabs.any(|t| self.workspace.agent(t.session).is_some_and(|a| which(a.state)))
     }
 
     /// Starts the clock of the rings, unless it runs or nothing would turn.
@@ -220,6 +232,31 @@ impl NexusView {
                     turns
                 });
                 if !matches!(turns, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Starts the clock of the times, unless it runs or there is no agent. It
+    /// stops by itself after the last one.
+    fn move_ages_on(&mut self, cx: &mut Context<Self>) {
+        if self.ages.is_some() || !self.has_agent() {
+            return;
+        }
+        self.ages = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGE_TICK).await;
+                let goes_on = this.update(cx, |view, cx| {
+                    let goes_on = view.has_agent();
+                    if goes_on {
+                        cx.notify();
+                    } else {
+                        view.ages = None;
+                    }
+                    goes_on
+                });
+                if !matches!(goes_on, Ok(true)) {
                     return;
                 }
             }
@@ -547,6 +584,7 @@ impl NexusView {
             WorkspaceEvent::StateChanged { id, .. } if self.tabs.position(id).is_some() => cx.notify(),
             WorkspaceEvent::AgentChanged { id } if self.tabs.position(id).is_some() => {
                 self.turn_icons(cx);
+                self.move_ages_on(cx);
                 cx.notify();
             }
             // `_onLogFailure`: an error snack bar for 8 s.
@@ -1619,6 +1657,42 @@ mod tests {
         assert_eq!(step(2, cx), 2);
         view.update(cx, |v, cx| v.close_tab(id, cx));
         assert_eq!(step(1, cx), 0);
+        cleanup(&root, cx);
+    }
+
+    /// The times in the panel move on though no agent does anything, and
+    /// nothing is drawn for them once the last agent is gone.
+    #[gpui::test]
+    fn the_times_are_drawn_anew_only_while_there_is_an_agent(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        let view = nexus(&root, cx);
+        let ws = root.read_with(cx, |r, _| r.workspace().clone());
+        let id = view.update(cx, |v, cx| v.open_profile(LOCAL, cx)).unwrap();
+        ws.pin_agent(id, claude(AgentState::Idle, "x"));
+        cx.run_until_parked();
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let _watch = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+        let after = |time: Duration, cx: &mut VisualTestContext| {
+            drawn.set(0);
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+            drawn.get()
+        };
+        assert_eq!(after(AGE_TICK / 2, cx), 0);
+        assert_eq!(after(AGE_TICK / 2, cx), 1);
+        assert_eq!(after(AGE_TICK, cx), 1);
+        // More news of it does not start a second clock.
+        ws.pin_agent(id, claude(AgentState::Waiting, "y"));
+        cx.run_until_parked();
+        assert_eq!(after(AGE_TICK, cx), 1);
+        ws.pin_agent(id, None);
+        cx.run_until_parked();
+        after(AGE_TICK, cx);
+        assert_eq!(after(AGE_TICK * 3, cx), 0);
+        ws.pin_agent(id, claude(AgentState::Idle, "x"));
+        cx.run_until_parked();
+        assert_eq!(after(AGE_TICK, cx), 1, "it starts again");
         cleanup(&root, cx);
     }
 

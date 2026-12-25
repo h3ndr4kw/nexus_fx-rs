@@ -154,8 +154,8 @@ Not there yet, though the Dart app's screen has them:
   agent's icon and what Claude or OpenCode says it works on, else the agent's name. Before the close button a ring turns
   while the agent works, and a dot is there while it waits for an answer. A line above the terminal has the agent's
   name, the session's name and the same mark at its right end. The `Agents` panel at the bottom of the `Terminal`
-  sidebar lists every agent under `Waiting`, `Working` (with the time it has worked so far) and `Idle`, those in tabs
-  the picked group hides too; a click goes to the tab. Everything else (the Command
+  sidebar lists every agent under `Waiting`, `Working` and `Idle` with the time it has been so (`<1m`, `11m`, `2h`,
+  `3d`), those in tabs the picked group hides too; a click goes to the tab. Everything else (the Command
   Pane, the Nexus Notebook, the groups, `Duplicate Tab`, the logs) keeps the session's name, which the tab's tooltip
   shows. In a local tab the agent is found by its process, but not inside an `ssh` typed there. Over SSH only Claude Code
   (from the first time it is idle) and OpenCode are found, by the title they set; tmux passes that title on only with

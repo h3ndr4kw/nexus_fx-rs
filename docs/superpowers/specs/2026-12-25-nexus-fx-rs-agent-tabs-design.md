@@ -171,20 +171,21 @@ memakai nama sesi, karena nama itulah yang menunjukkan servernya.
 ```
 Agents              3
 Waiting 1
-  ✳ Perbaiki login    •
+  ✳ Perbaiki login  2m •
 Working 1
   ✳ Release build 11m ◌
 Idle 1
-  ↥ Antigravity
+  ↥ Antigravity     1h
 ```
 
 - Menempel di bawah sidebar kiri, hanya di halaman Terminal, tidak pada sidebar ringkas (ikon saja).
   Tingginya paling banyak 45% sidebar, lalu bisa digulir. Tanpa agent, panel tidak ada.
 - Urutan status: Waiting, Working, Idle; status tanpa agent tidak ditulis. Di dalam satu status urut
   seperti tab strip (kiri lalu kanan). Ikon, tanda status, dan tooltip sama dengan di tab.
-- Yang Working menampilkan lamanya sejak mulai bekerja (`42s`, `11m`, `2h`, `3d`). Status lain tidak:
-  tanpa lingkaran yang berputar tidak ada yang menggambar ulang waktunya, dan aplikasi tidak boleh terus
-  bekerja saat semua agent diam (§2).
+- Tiap baris menampilkan sudah berapa lama agent berada di statusnya: `<1m`, `11m`, `2h`, `3d`, dibulatkan
+  ke bawah. Sama dengan herdr-app 0.1.21 *(diminta pemilik 2026-12-25)*, kecuali waktunya tidak disimpan
+  setelah aplikasi ditutup, karena sesinya ikut berakhir. Selama ada agent, waktunya digambar ulang tiap
+  30 detik; tanpa agent, tidak ada kerja (§2).
 - Mencakup tab yang disembunyikan pilihan grup. Klik membuka tabnya; bila tab itu tersembunyi, semua
   tab ditampilkan lagi. Target broadcast **tidak** ikut berubah.
 
