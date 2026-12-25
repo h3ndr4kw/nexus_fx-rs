@@ -29,7 +29,7 @@ use crate::agents::sounds::{AgentSounds, system_player};
 use crate::shell::notify::{TransferNotifier, system_toaster};
 use crate::shell::shortcuts_dialog::ShortcutsDialog;
 use crate::shell::transfer_bar::TransferBar;
-use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, render_resize_handle};
+use crate::shell::resize_handle::{BAR_DELAY, DOTS_IDLE, DotsState, HandleState, PANEL_GAP, render_resize_handle};
 use crate::shell::sidebar::{self, render_sidebar};
 use crate::shell::title_bar::{TitleBarState, mode_labels_shown, render_title_bar};
 use crate::shell::toast::{Toast, ToastKind, ToastQueue, render_toast};
@@ -1162,7 +1162,9 @@ impl Render for Root {
             .id("body")
             .flex_1()
             .min_w_0()
-            .when(!full, |d| d.ml(px(if self.sidebar_drawn() { 0.0 } else { 3.0 })).mr(px(3.0)).my(px(3.0)).rounded(px(8.0)).border_1())
+            .when(!full, |d| {
+                d.ml(px(if self.sidebar_drawn() { 0.0 } else { PANEL_GAP })).mr(px(PANEL_GAP)).mb(px(PANEL_GAP)).rounded(px(8.0)).border_1()
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1543,6 +1545,34 @@ mod shortcut_tests {
         assert_eq!(page(&root, cx), Page::Nexus);
     }
 
+    /// The owner, 2026-12-25: above and below the title bar's switcher, at the
+    /// window's edges and between the panels.
+    #[gpui::test]
+    fn the_gaps_around_the_panels_are_all_the_same(cx: &mut TestAppContext) {
+        let (root, cx) = root_window(cx);
+        cx.simulate_resize(gpui::size(px(1200.0), px(700.0)));
+        if cx.debug_bounds("sidebar").is_none() {
+            root.update(cx, |r, cx| r.toggle_sidebar(cx));
+        }
+        cx.run_until_parked();
+        let [modes, sidebar, body] = ["title-modes", "sidebar", "body"].map(|id| cx.debug_bounds(id).expect(id));
+        let gaps = [
+            modes.top(),
+            sidebar.top() - modes.bottom(),
+            body.top() - modes.bottom(),
+            sidebar.left(),
+            body.left() - sidebar.right(),
+            px(1200.0) - body.right(),
+            px(700.0) - body.bottom(),
+            px(700.0) - sidebar.bottom(),
+        ];
+        assert_eq!(gaps.map(f32::from), [5.0; 8]);
+        // Without the sidebar the page takes its place.
+        root.update(cx, |r, cx| r.toggle_sidebar(cx));
+        cx.run_until_parked();
+        assert_eq!(f32::from(cx.debug_bounds("body").unwrap().left()), 5.0);
+    }
+
     #[gpui::test]
     fn the_sidebar_has_no_file_explorer_and_hides_on_its_page(cx: &mut TestAppContext) {
         let (root, cx) = root_window(cx);
@@ -1622,7 +1652,7 @@ mod shortcut_tests {
         let sidebar = cx.debug_bounds("sidebar").expect("the sidebar");
         let handle = cx.debug_bounds("resize-handle").expect("the handle");
         let body = cx.debug_bounds("body").expect("the page frame");
-        assert_eq!((f32::from(sidebar.left()), f32::from(sidebar.size.width)), (3.0, width));
+        assert_eq!((f32::from(sidebar.left()), f32::from(sidebar.size.width)), (PANEL_GAP, width));
         assert_eq!((handle.left(), f32::from(handle.size.width)), (sidebar.right(), 5.0));
         assert_eq!(body.left(), handle.right(), "the page gives up the sidebar and the handle, nothing more");
         // Hovering the handle marks it busy at once; the bar follows after its delay.
@@ -1634,7 +1664,7 @@ mod shortcut_tests {
         // Without the sidebar the page keeps a 3 px margin.
         cx.simulate_keystrokes("ctrl-b");
         cx.run_until_parked();
-        assert_eq!(f32::from(cx.debug_bounds("body").unwrap().left()), 3.0);
+        assert_eq!(f32::from(cx.debug_bounds("body").unwrap().left()), PANEL_GAP);
         assert!(cx.debug_bounds("resize-handle").is_none());
     }
 

@@ -36,6 +36,7 @@ use crate::nexus::tabs::{Pane, Tab, Tabs, duplicate_insert_index};
 use crate::palette::items::{PaletteEntry, palette_entries};
 use crate::palette::view::CommandPalette;
 use crate::runbook::{RunbookEvent, RunbookSidebar};
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::title_bar::dart_tooltip;
 use crate::shell::toast::ToastKind;
 use crate::terminal::view::{TerminalEvent, TerminalView, log_failed_text};
@@ -1410,7 +1411,7 @@ impl NexusView {
                 .flex()
                 .flex_row()
                 .child(self.runbook_handle(p, cx))
-                .child(div().w(px(width)).h_full().pt(px(3.0)).pb(px(3.0)).pr(px(3.0)).child(sidebar))
+                .child(div().w(px(width)).h_full().pt(px(PANEL_GAP)).pb(px(PANEL_GAP)).pr(px(PANEL_GAP)).child(sidebar))
                 .into_any_element(),
         )
     }

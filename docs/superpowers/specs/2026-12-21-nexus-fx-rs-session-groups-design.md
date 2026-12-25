@@ -151,7 +151,7 @@ File Explorer
   sesinya sebagai tab. Tab terbuka diberi titik status sambungan.
 - `Lainnya`: tab terbuka yang tidak masuk grup mana pun. Tidak tampil bila kosong.
 - Klik tab di sidebar: pindah ke tab itu (pane-nya ikut aktif).
-- **Judul `Sessions` di atas grup adalah teks biasa, bukan tombol (diputuskan pemilik, 2026-12-25)**: abu-abu redup, tidak bisa diklik atau tersorot. Hanya `+` di ujung kanannya yang tombol, berwarna sama, sejajar dengan jumlah tab grup: dialog `New Group`; klik kanan: `New group…` dan
+- **Judul `Sessions` di atas grup adalah teks biasa, bukan tombol (diputuskan pemilik, 2026-12-25)**: abu-abu redup, tidak bisa diklik atau tersorot. Hanya `+` di ujung kanannya yang tombol, berwarna sama, sejajar dengan jumlah tab grup: dialog `New Session Group`; klik kanan: `New group…` dan
   `Save open tabs as group…`. `Create` membuka sesi terpilih yang belum punya tab (lebih dari
   sepuluh ditanya dulu). *(Diminta pemilik saat mencoba tahap B.)*
 - Klik segitiga: buka/tutup daftarnya. Klik nama grup: memilih grup itu (§5.1). **Klik ganda** grup: buka semua sesi anggota yang belum
@@ -188,10 +188,10 @@ File Explorer
 
 ### 6.1 Dialog grup
 
-Satu dialog untuk `New Group` dan `Edit Group`:
+Satu dialog untuk `New Session Group` (nama judulnya dari pemilik, 2026-12-25) dan `Edit Group`:
 
 ```
-┌ New Group ───────────────────────────────┐
+┌ New Session Group ───────────────────────┐
 │ Name   [ kng1-app                      ] │
 │ Search [ kng1                          ] │
 │ ☑ kng1-app01   prod / Connect SSH to …   │
@@ -217,12 +217,12 @@ Satu dialog untuk `New Group` dan `Edit Group`:
 
 | Dari | Apa |
 |---|---|
-| Sidebar `+ New Group` | Dialog kosong |
+| Sidebar `+` | Dialog kosong |
 | Sidebar, menu sidebar | `Save open tabs as group…`: dialog dengan sesi semua tab terbuka sudah tercentang |
 | Menu klik kanan tab (tab strip) | `Add to group ▸` daftar grup (yang sudah memuat sesi itu bercentang, klik = tambah/keluarkan) + `New group…` (dialog dengan sesi itu tercentang) |
 | Session Manager, menu klik kanan sesi (juga multi-pilihan) | `Add to group ▸` sama seperti di atas, berlaku untuk semua sesi terpilih; `New group…` |
 | Sidebar, klik kanan grup | `Open all`, `Rename`, `Edit`, `Delete` *(label diminta pemilik, 2026-12-25)* |
-| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename` dan `Edit`: dialog `New Group` dengan sesi tabnya sudah tercentang; `Delete`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
+| Sidebar, klik kanan `Lainnya` | Menu yang sama dengan grup *(diputuskan pemilik, 2026-12-24)*. *(Keputusan Claude.)* `Rename` dan `Edit`: dialog `New Session Group` dengan sesi tabnya sudah tercentang; `Delete`: menutup tab-tabnya setelah bertanya, sesinya tidak dihapus; `Open all` selalu mati |
 | Sidebar, klik kanan tab di bawah grup | `Remove from group` (mengeluarkan sesinya dari grup itu, tab tetap terbuka) |
 
 - `Delete` meminta konfirmasi (`Delete group "<nama>"? Its sessions are not deleted.`).
@@ -294,6 +294,6 @@ Tiap tahap bisa dipakai dan di-merge sendiri.
 
 - Tata letak dan gaya visual sidebar, dialog, dan bagian Groups di pemilih node, mengikuti tema dan
   komponen yang ada.
-- Ikon, teks tooltip, pintasan papan ketik (bila ada) untuk `New Group`.
+- Ikon, teks tooltip, pintasan papan ketik (bila ada) untuk `New Session Group`.
 - Perilaku gulir dan fokus papan ketik di sidebar grup.
 - README: bagian fitur di luar Dart, dan baris di tabel pintasan bila ada.

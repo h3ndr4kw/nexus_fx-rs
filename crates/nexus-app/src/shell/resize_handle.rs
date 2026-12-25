@@ -14,6 +14,11 @@ use crate::theme::palette::AppPalette;
 
 /// `SidebarResizeHandle.width`.
 pub const HANDLE_WIDTH: f32 = 5.0;
+
+/// The space around the panels: at the window's edges, between them (the
+/// handle), and above and below the title bar's switcher. All the same
+/// (owner, 2026-12-25; Dart has 3 at the edges and 8 under the switcher).
+pub const PANEL_GAP: f32 = HANDLE_WIDTH;
 /// How long the pointer rests on the handle before the accent bar shows, so
 /// a pointer that only crosses the handle does not make it flash.
 pub const BAR_DELAY: Duration = Duration::from_millis(100);
@@ -124,14 +129,13 @@ pub fn render_resize_handle(state: &HandleState, p: &AppPalette, cx: &mut Contex
             }),
         )
         // The bar fills the whole handle, flush with the sidebar and the
-        // page; its 3 px vertical margin matches the sidebar's, and its ends
-        // are fully rounded.
+        // page and as tall as they are, and its ends are fully rounded.
         .when(bar, |d| {
             d.child(
                 div()
                     .absolute()
-                    .top(px(3.0))
-                    .bottom(px(3.0))
+                    .top_0()
+                    .bottom(px(PANEL_GAP))
                     .left_0()
                     .right_0()
                     .rounded(px(HANDLE_WIDTH / 2.0))

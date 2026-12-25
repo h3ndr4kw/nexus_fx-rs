@@ -87,7 +87,7 @@ pub fn render_group_section(root: &Root, p: &AppPalette, cx: &mut Context<Root>)
 }
 
 /// The `+` in the `Sessions` heading, in the colour of its text: a click opens
-/// `New Group`, a right-click offers `Save open tabs as group…` too.
+/// `New Session Group`, a right-click offers `Save open tabs as group…` too.
 fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyElement {
     let hover = p.text.with_alpha(0.08);
     div()
@@ -101,7 +101,7 @@ fn add_button(blocked: bool, p: &AppPalette, cx: &mut Context<Root>) -> AnyEleme
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover.hsla()))
-        .tooltip(dart_tooltip("New Group"))
+        .tooltip(dart_tooltip("New Session Group"))
         .tooltip_show_delay(Duration::from_millis(300))
         .child(
             svg()
@@ -627,7 +627,7 @@ fn ask_delete(id: &str, name: &str, window: &mut Window, cx: &mut Context<Root>)
     });
 }
 
-/// Right-click on `+ New Group`: `New group…`, `Save open tabs as group…`.
+/// Right-click on the `+`: `New group…`, `Save open tabs as group…`.
 fn new_group_menu(root: &mut Root, at: Point<Pixels>, blocked: bool, window: &mut Window, cx: &mut Context<Root>) {
     let open = tab_sessions(&root.nexus().read(cx).strip_tabs());
     let has_tabs = !open.is_empty();

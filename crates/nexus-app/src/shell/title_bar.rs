@@ -11,11 +11,15 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 
 use crate::assets::IconName;
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::root::{Page, Root};
 use crate::theme::{InterfaceFont, Theme};
 use crate::theme::palette::{AppPalette, Rgba8};
 
-pub const HEIGHT: f32 = 38.0;
+/// The page switcher, with the same space above it as below it: the panels
+/// begin where the title bar ends.
+pub const HEIGHT: f32 = SWITCHER_HEIGHT + 2.0 * PANEL_GAP;
+const SWITCHER_HEIGHT: f32 = 28.0;
 pub const MINIMIZE_TOOLTIP: &str = "Minimize";
 pub const CLOSE_TOOLTIP: &str = "Close";
 pub const SESSION_MANAGER_TOOLTIP: &str = "Session Manager";
@@ -252,7 +256,7 @@ fn mode_switcher(shown: Page, labels: bool, p: &AppPalette, cx: &mut Context<Roo
     div()
         .debug_selector(|| "title-modes".to_string())
         .flex_shrink_0()
-        .h(px(28.0))
+        .h(px(SWITCHER_HEIGHT))
         .px(px(2.0))
         .flex()
         .flex_row()

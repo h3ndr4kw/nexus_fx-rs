@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::root::{Page, Root};
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::palette::{AppPalette, Rgba8};
@@ -106,8 +107,8 @@ pub fn render_sidebar(
         .track_focus(focus)
         .w(px(width))
         .flex_shrink_0()
-        .ml(px(3.0))
-        .my(px(3.0))
+        .ml(px(PANEL_GAP))
+        .mb(px(PANEL_GAP))
         .flex()
         .flex_col()
         .pt(px(8.0))

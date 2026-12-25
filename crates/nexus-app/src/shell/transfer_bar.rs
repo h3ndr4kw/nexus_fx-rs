@@ -15,6 +15,7 @@ use nexus_core::workspace::Workspace;
 
 use crate::assets::IconName;
 use crate::explorer::view::MONO;
+use crate::shell::resize_handle::PANEL_GAP;
 use crate::shell::title_bar::dart_tooltip;
 use crate::theme::Theme;
 use crate::theme::palette::{AppPalette, Rgba8};
@@ -447,8 +448,8 @@ impl Render for TransferBar {
         let border = if attention.is_some() { p.warning } else { p.border_subtle() };
         div()
             .id("transfer-bar")
-            .mx(px(3.0))
-            .mb(px(3.0))
+            .mx(px(PANEL_GAP))
+            .mb(px(PANEL_GAP))
             .flex()
             .flex_col()
             .rounded(px(6.0))

@@ -1,4 +1,4 @@
-//! The `New Group` / `Edit Group` dialog (design §6.1): a name, a search
+//! The `New Session Group` / `Edit Group` dialog (design §6.1): a name, a search
 //! box and a checklist of every session; ticks survive a new search.
 
 use std::collections::HashSet;
@@ -335,7 +335,7 @@ impl Render for GroupDialog {
             .enabled(self.can_save(cx));
         let view: AnyView = cx.entity().into();
         let cancel = app_button("group-dialog-cancel", "Cancel", move |window, cx| close_modal_view(window, cx, &view)).focus(&self.cancel_focus);
-        let title = if self.before.is_some() { "Edit Group" } else { "New Group" };
+        let title = if self.before.is_some() { "Edit Group" } else { "New Session Group" };
         let header = AppDialogSpec { title: title.into(), icon: IconName::FolderSpecialOutlined, danger: false, width: 560.0 };
         dialog_layer(app_dialog(header, body, vec![cancel.into_any_element(), ok.into_any_element()], Some(count.into_any_element()), cx))
     }
