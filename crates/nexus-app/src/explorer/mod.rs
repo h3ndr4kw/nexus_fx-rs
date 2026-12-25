@@ -11,6 +11,7 @@ pub mod compare_view;
 pub mod open;
 pub mod viewer;
 pub mod icons;
+pub mod look;
 pub mod model;
 pub mod ops;
 pub mod page;
