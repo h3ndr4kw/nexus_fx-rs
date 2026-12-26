@@ -67,6 +67,17 @@ disalin. Ikon tetap Material Icons yang sudah ada.
 | Terminal di panel | Lembaran yang sama; terminalnya berjarak 4 px dari tepi agar sudutnya tidak menutupi lengkungan |
 | Seret ke folder | Sorotan sama seperti kursor di baris bertanda |
 
+### Ditambah 2026-12-26: Up dan New Folder
+
+Diminta pemilik dengan gambar bilah alamat Arke. Keduanya sudah ada di menu dan sebagai pintasan; ini tombolnya,
+di header tiap panel: `[Up] [path] [New Folder] [sumber] [panel lain] [CLI] [Refresh]`.
+
+- **Up** membuka folder di atasnya (`Backspace`). Di akar drive atau server: redup dan tidak bisa diklik.
+- **New Folder** meminta nama lalu membuat folder di panel itu (`Shift+N`).
+- Panel yang tombolnya diklik menjadi panel aktif, seperti Refresh.
+- Tulisan `New Folder` hanya ada bila path dan tombol sumber masih punya 340 px; di panel yang lebih sempit
+  tinggal ikonnya, dengan nama dan pintasan di tooltip *(Keputusan Claude)*. Path selalu punya 84 px.
+
 ## 6. Untuk pembangun
 
 Warna dan ukuran dihitung di satu berkas tanpa gambar (`explorer/look.rs`) agar bisa diuji, seperti

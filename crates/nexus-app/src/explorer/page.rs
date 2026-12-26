@@ -15,9 +15,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use nexus_core::files::cloud::CloudSpace;
 use nexus_core::files::external::{Editor, Launcher, System};
-use nexus_core::files::{
-    FileEntry, FilesError, NodeTarget, PaneState, SortKey, local_parent, normalize_remote_dir, remote_parent,
-};
+use nexus_core::files::{FileEntry, FilesError, NodeTarget, PaneState, SortKey, normalize_remote_dir};
 use nexus_core::settings::SettingsStore;
 use nexus_core::workspace::Workspace;
 
@@ -577,14 +575,7 @@ impl ExplorerPage {
 
     /// The parent folder. The filter's text stays.
     pub(super) fn go_parent(&mut self, side: Side, cx: &mut Context<Self>) {
-        let pane = self.tab().pane(side);
-        let parent = if pane.target.is_local() {
-            local_parent(&pane.path)
-        } else {
-            let parent = remote_parent(&pane.path);
-            (parent != pane.path).then_some(parent)
-        };
-        if let Some(parent) = parent {
+        if let Some(parent) = self.tab().pane(side).parent() {
             self.go_to(side, parent, cx);
         }
     }

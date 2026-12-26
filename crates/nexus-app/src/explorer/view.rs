@@ -18,7 +18,9 @@ use crate::assets::IconName;
 use crate::explorer::drop::{FileDrag, can_drop_into};
 use crate::explorer::icons::entry_icon;
 use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
-use crate::explorer::model::{Body, DIVIDER_WIDTH, Pane, Side, columns, dual_widths, idle_status, rows_in_sight, source_label, tab_label};
+use crate::explorer::model::{
+    Body, DIVIDER_WIDTH, Pane, Side, columns, dual_widths, header_room, idle_status, rows_in_sight, source_label, tab_label,
+};
 use crate::explorer::page::{ExplorerPage, Tone, loading_text};
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics, tab_width};
 use crate::shell::resize_handle::PANEL_GAP;
@@ -62,19 +64,15 @@ fn icon(name: IconName, size: f32, color: Rgba8) -> gpui::Svg {
     svg().path(name.path()).size(px(size)).flex_shrink_0().text_color(color.hsla())
 }
 
+/// The place of a button of the header, which does nothing by itself.
+fn control_off(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    div().id(id).h(px(CONTROL)).flex_shrink_0().flex().flex_row().items_center().rounded(px(6.0))
+}
+
 /// A button of the header: it lights up under the pointer.
 fn control(id: impl Into<gpui::ElementId>, look: &Look) -> Stateful<Div> {
     let hover = look.hover;
-    div()
-        .id(id)
-        .h(px(CONTROL))
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover.hsla()))
+    control_off(id).cursor_pointer().hover(move |s| s.bg(hover.hsla()))
 }
 
 impl ExplorerPage {
@@ -297,14 +295,50 @@ impl ExplorerPage {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.ask_path(side, window, cx)))
                     .child(icon(IconName::EditOutlined, 14.0, p.muted())),
             );
-        // The arrow and the CLI button are not drawn while a terminal is shown.
-        let buttons = if self.tab().cli.shown { 0.0 } else { 2.0 * (CONTROL + CONTROL_GAP) };
+        // Up, New Folder and Refresh; the arrow and the CLI button are not drawn
+        // while a terminal is shown.
+        let buttons = if self.tab().cli.shown { 3.0 } else { 5.0 };
+        let room = header_room(pane_width, buttons * (CONTROL + CONTROL_GAP));
+        // Not in Dart (owner, 2026-12-26): both are in the menu and on a key.
+        let up_id = ("fe-up", side.index());
+        let up = if pane.parent().is_some() {
+            control(up_id, &look)
+                .tooltip(dart_tooltip("Parent Folder (Backspace)"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.activate(side, cx);
+                    this.go_parent(side, cx);
+                }))
+                .child(icon(IconName::ArrowUpward, 16.0, p.text))
+        } else {
+            control_off(up_id).child(icon(IconName::ArrowUpward, 16.0, p.muted().with_alpha(0.4)))
+        };
+        let up = up.debug_selector(move || format!("fe-up-{}", side.name())).mr(px(CONTROL_GAP)).w(px(CONTROL)).justify_center();
+        let new_folder = control(("fe-new-folder", side.index()), &look)
+            .debug_selector(move || format!("fe-new-folder-{}", side.name()))
+            .ml(px(CONTROL_GAP))
+            .map(|d| if room.label { d.px(px(8.0)) } else { d.w(px(CONTROL)).justify_center() })
+            .tooltip(dart_tooltip("New Folder (Shift+N)"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.activate(side, cx);
+                this.ask_new(side, true, window, cx);
+            }))
+            .child(icon(IconName::CreateNewFolderOutlined, 16.0, p.text))
+            .when(room.label, |d| {
+                d.child(
+                    self.text(12.0)
+                        .debug_selector(move || format!("fe-new-folder-label-{}", side.name()))
+                        .ml(px(6.0))
+                        .whitespace_nowrap()
+                        .text_color(p.text.hsla())
+                        .child("New Folder"),
+                )
+            });
         // Green says that the files are a server's.
         let source_ink = if pane.is_remote() { p.success } else { p.text };
         let source = control(("fe-source", side.index()), &look)
             .debug_selector(move || format!("fe-source-{}", side.name()))
             .ml(px(6.0))
-            .max_w(px((pane_width - 84.0 - 90.0 - 24.0 - buttons).max(40.0)))
+            .max_w(px(room.source))
             .px(px(8.0))
             .tooltip(dart_tooltip("Change source (local or SSH host)"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_for_pane(side, window, cx)))
@@ -361,7 +395,9 @@ impl ExplorerPage {
             .flex()
             .flex_row()
             .items_center()
+            .child(up)
             .child(path_bar)
+            .child(new_folder)
             .child(source)
             .when(!shown, |d| d.child(mirror).child(terminal))
             .child(refresh)

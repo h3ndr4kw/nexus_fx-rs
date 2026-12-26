@@ -1766,6 +1766,90 @@ fn the_arrow_opens_this_folder_in_the_other_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_up_button_opens_the_folder_above_in_its_pane(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let sub = home.join("work").join("alpha").to_string_lossy().into_owned();
+    page.update(cx, |p, cx| p.go_to(Side::Right, sub, cx));
+    wait(cx, &page, "alpha", loaded);
+    click(cx, "fe-up-right");
+    wait(cx, &page, "work", loaded);
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tab().pane(Side::Right).path, home.join("work").to_string_lossy());
+        assert_eq!(p.tab().active, Side::Right, "the pane of the button is the active one");
+        assert_eq!(p.tab().pane(Side::Left).path, home.to_string_lossy(), "the other pane stays");
+    });
+    // Once more, on the other side.
+    click(cx, "fe-up-left");
+    wait(cx, &page, "above home", loaded);
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.tab().pane(Side::Left).path, home.parent().unwrap().to_string_lossy());
+        assert_eq!(p.tab().active, Side::Left);
+    });
+}
+
+#[gpui::test]
+fn above_a_root_there_is_nothing_to_go_up_to(cx: &mut TestAppContext) {
+    let (root, page, _home, cx) = open(cx, work);
+    on_a_node(&root, &page, cx);
+    let parent = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().pane(Side::Left).parent());
+    assert_eq!(parent(cx).as_deref(), Some("/"));
+    page.update(cx, |p, cx| {
+        p.tab_mut().pane_mut(Side::Left).path = "/".to_string();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(parent(cx), None);
+    let before = names(&page, cx);
+    click(cx, "fe-up-left");
+    page.read_with(cx, |p, _| {
+        let pane = p.tab().pane(Side::Left);
+        assert_eq!(pane.path, "/");
+        assert!(!pane.loading, "the folder is not listed again");
+    });
+    assert_eq!(names(&page, cx), before);
+}
+
+#[gpui::test]
+fn the_new_folder_button_makes_a_folder_in_its_pane(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    // The left pane is on `work`, the right on the home folder.
+    click(cx, "fe-new-folder-right");
+    assert_eq!(modal_count(&root, cx), 1);
+    assert_eq!(answer(&root, cx, "made"), None);
+    finished(cx, &page, "Created directory 'made'.");
+    assert!(home.join("made").is_dir());
+    assert!(!home.join("work").join("made").exists());
+    assert_eq!(page.read_with(cx, |p, _| p.tab().active), Side::Right);
+}
+
+#[gpui::test]
+fn up_stands_before_the_path_and_new_folder_after_it(cx: &mut TestAppContext) {
+    let (_root, page, _home, cx) = open(cx, work);
+    for (width, label) in [(1600.0, true), (800.0, false)] {
+        cx.simulate_resize(gpui::size(px(width), px(600.0)));
+        cx.run_until_parked();
+        for (side, wanted) in [
+            ("left", ["fe-up-left", "fe-path-left", "fe-new-folder-left", "fe-source-left", "fe-refresh-left"]),
+            ("right", ["fe-up-right", "fe-path-right", "fe-new-folder-right", "fe-source-right", "fe-refresh-right"]),
+        ] {
+            let at = wanted.map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} is not drawn at {width}")));
+            for (a, b) in at.iter().zip(&at[1..]) {
+                assert!(a.right() <= b.left(), "{width}, {side}: {at:?}");
+            }
+            let pane = cx.debug_bounds(if side == "left" { "fe-pane-left" } else { "fe-pane-right" }).unwrap();
+            assert!(at[0].left() >= pane.left() && at[4].right() <= pane.right(), "{width}, {side}: inside the pane");
+            assert!(at[1].size.width >= px(84.0), "{width}, {side}: the path keeps its room");
+        }
+        assert_eq!(cx.debug_bounds("fe-new-folder-label-left").is_some(), label, "{width}");
+    }
+    // One pane has the whole width.
+    page.update(cx, |p, cx| p.toggle_dual(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-new-folder-label-left").is_some());
+}
+
+#[gpui::test]
 fn the_arrow_turns_dual_on_and_a_local_folder_never_goes_to_a_node(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);
     in_work(&page, &home, cx);

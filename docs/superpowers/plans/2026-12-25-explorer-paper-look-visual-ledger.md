@@ -38,6 +38,7 @@ other 16 themes with the eye.
 | `..` | blue name | the name as of a folder |
 | Buttons of the header | boxes | plain icons, lit under the pointer |
 | Path | a box, blue or green | a soft field without an edge |
+| Up and New Folder (2026-12-26) | in the menu and on a key only | buttons too, before and after the path; the word goes in a narrow pane |
 | Source button | blue, green for a server | neutral, green for a server |
 | Filter | green edge | accent edge |
 | Column of the order | blue | the strong text colour, and the arrow |
