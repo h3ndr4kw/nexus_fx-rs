@@ -173,6 +173,28 @@ fn keys_choose_the_pane_and_the_number_of_panes(cx: &mut TestAppContext) {
     assert_eq!(active(cx), Side::Right);
 }
 
+/// In Dart it is always the left one, and the keys go on working on the pane
+/// that is not to be seen.
+#[gpui::test]
+fn one_pane_is_the_active_one(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let shown = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        ["fe-pane-left", "fe-pane-right"].map(|pane| cx.debug_bounds(pane).map(|b| b.size.width))
+    };
+    cx.simulate_keystrokes("ctrl-l ctrl-d");
+    let all = cx.debug_bounds("fe-panes").unwrap().size.width;
+    assert_eq!(shown(cx), [None, Some(all)]);
+    // The other pane takes its place with the keys that pick a pane.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(shown(cx), [Some(all), None]);
+    cx.simulate_keystrokes("ctrl-l");
+    assert_eq!(shown(cx), [None, Some(all)]);
+    cx.simulate_keystrokes("ctrl-d");
+    assert!(shown(cx).iter().all(|width| width.is_some_and(|w| w < all)));
+}
+
 #[gpui::test]
 fn keys_mark_rows_and_escape_lets_go(cx: &mut TestAppContext) {
     let (_root, page, home, cx) = open(cx, work);

@@ -991,10 +991,21 @@ impl ExplorerPage {
                 .child(self.divider(p, cx))
                 .child(self.slot(Side::Right, None, total - left, p, cx))
         } else {
-            area.child(self.slot(Side::Left, None, width, p, cx))
+            // The active one, so that the keys work on what is to be seen (in
+            // Dart always the left one).
+            area.child(self.slot(self.tab().active, None, width, p, cx))
         };
         // The gap of the app's panels, around the sheets too.
-        div().flex_1().min_h_0().flex().flex_row().px(px(PANEL_GAP)).pt(px(PANEL_GAP)).child(area).into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .px(px(PANEL_GAP))
+            .pt(px(PANEL_GAP))
+            .when(self.places_side().is_some(), |d| d.child(self.places_bar(p, cx)))
+            .child(area)
+            .into_any_element()
     }
 
     /// The status bar line of a running compress or extract
