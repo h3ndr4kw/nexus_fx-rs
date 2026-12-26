@@ -160,6 +160,11 @@ pub const STATUS_BAR_FONT_SIZE_DEFAULT: f64 = 11.5;
 pub const STATUS_BAR_FONT_SIZE_MIN: f64 = 10.0;
 pub const STATUS_BAR_FONT_SIZE_MAX: f64 = 18.0;
 
+/// The width of the File Explorer's sidebar.
+pub const PLACES_WIDTH_DEFAULT: f64 = 230.0;
+pub const PLACES_WIDTH_MIN: f64 = 200.0;
+pub const PLACES_WIDTH_MAX: f64 = 350.0;
+
 /// `interface_font` when the user picked none (Dart `defaultInterfaceFont`).
 pub const DEFAULT_INTERFACE_FONT: &str = "Courier";
 /// The range of `ui_zoom`.
@@ -231,6 +236,11 @@ pub struct Settings {
     pub file_explorer_archive_format: String,
     pub file_explorer_sort_key: String,
     pub file_explorer_sort_descending: bool,
+    /// The folders of this computer pinned to the File Explorer's sidebar.
+    /// Not in Dart.
+    pub file_explorer_pins: Vec<String>,
+    /// How wide that sidebar is. Not in Dart.
+    pub file_explorer_places_width: f64,
     pub nexus_terminal_font_family: TerminalFontFamily,
     pub nexus_terminal_font_size: f64,
     pub status_bar_font_size: f64,
@@ -312,6 +322,8 @@ impl std::fmt::Debug for Settings {
             .field("file_explorer_archive_format", &self.file_explorer_archive_format)
             .field("file_explorer_sort_key", &self.file_explorer_sort_key)
             .field("file_explorer_sort_descending", &self.file_explorer_sort_descending)
+            .field("file_explorer_pins", &self.file_explorer_pins)
+            .field("file_explorer_places_width", &self.file_explorer_places_width)
             .field("nexus_terminal_font_family", &self.nexus_terminal_font_family)
             .field("nexus_terminal_font_size", &self.nexus_terminal_font_size)
             .field("status_bar_font_size", &self.status_bar_font_size)
@@ -388,6 +400,8 @@ impl Default for Settings {
             file_explorer_archive_format: s("tarGz"),
             file_explorer_sort_key: s("name"),
             file_explorer_sort_descending: false,
+            file_explorer_pins: Vec::new(),
+            file_explorer_places_width: PLACES_WIDTH_DEFAULT,
             nexus_terminal_font_family: TerminalFontFamily::JetbrainsMono,
             nexus_terminal_font_size: 14.0,
             status_bar_font_size: STATUS_BAR_FONT_SIZE_DEFAULT,
@@ -430,6 +444,7 @@ impl Settings {
         c(&mut self.floating_command_width, 20.0, 100.0);
         c(&mut self.right_sidebar_width, 320.0, 1200.0);
         c(&mut self.left_sidebar_width, 50.0, 480.0);
+        c(&mut self.file_explorer_places_width, PLACES_WIDTH_MIN, PLACES_WIDTH_MAX);
         c(&mut self.border_animation_duration, 1.0, 30.0);
         c(&mut self.nexus_terminal_font_size, 8.0, 36.0);
         c(&mut self.status_bar_font_size, STATUS_BAR_FONT_SIZE_MIN, STATUS_BAR_FONT_SIZE_MAX);
