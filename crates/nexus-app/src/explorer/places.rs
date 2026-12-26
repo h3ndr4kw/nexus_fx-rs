@@ -85,7 +85,7 @@ pub(super) struct Places {
     source: Arc<dyn PlacesSource>,
     pub(super) scroll: ScrollHandle,
     /// The width since it was changed here; before that, the stored one.
-    width: Option<f32>,
+    pub(super) width: Option<f32>,
     /// The handle being dragged: where the pointer took it, and the width then.
     drag: Option<(f32, f32)>,
     pub(super) handle_hover: bool,

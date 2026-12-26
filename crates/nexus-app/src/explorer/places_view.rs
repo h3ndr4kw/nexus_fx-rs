@@ -26,7 +26,7 @@ const INDENT: f32 = 12.0;
 const HEADING_ICON: f32 = 16.0;
 const BAR: f32 = 3.0;
 /// The folders of the user stand in rows of this many.
-const TILES: f32 = 3.0;
+const TILES: u16 = 3;
 
 fn folder_icon(folder: UserFolder) -> (IconName, Tint) {
     match folder {
@@ -72,7 +72,7 @@ impl ExplorerPage {
             self.section(IconName::PushPinOutlined, "Favorites", p),
         ];
         let tiles: Vec<AnyElement> = places.folders.iter().map(|(folder, path)| self.tile(*folder, path, &pen, cx)).collect();
-        rows.push(div().flex().flex_row().flex_wrap().children(tiles).into_any_element());
+        rows.push(div().flex_shrink_0().grid().grid_cols(TILES).children(tiles).into_any_element());
         for (i, path) in pins.into_iter().enumerate() {
             let name = place_name(&path).to_string();
             let pinned = path.clone();
@@ -207,7 +207,7 @@ impl ExplorerPage {
             .text_color(pen.p.text.hsla())
             .child(folder.name());
         self.place_box(PlaceId::Folder(folder), path.to_string(), path.to_string(), pen, cx)
-            .w(relative(1.0 / TILES))
+            .min_w_0()
             .h_auto()
             .px(px(2.0))
             .py(px(7.0))

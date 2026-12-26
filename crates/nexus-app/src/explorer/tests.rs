@@ -2767,6 +2767,34 @@ fn a_place_opens_in_the_pane(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("fe-places").is_none());
 }
 
+/// Three thirds are a little more than the whole in `f32`, at some widths.
+#[gpui::test]
+fn the_folders_stand_three_to_a_row_at_every_width(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    one_pane(&page, &home, cx);
+    let folders = UserFolder::ALL.map(|folder| (folder, home.join(folder.name()).to_string_lossy().into_owned())).to_vec();
+    let free = Mutex::new([('C', GB), ('D', GB), ('Z', GB)].into());
+    let fake = FakePlaces { folders, clouds: Vec::new(), free, dead: Mutex::new(()), asked: Mutex::default() };
+    page.update(cx, |p, cx| {
+        p.set_places(Arc::new(fake));
+        cx.notify();
+    });
+    wait(cx, &page, "the folders", |p| p.places.folders.len() == 6);
+    for width in 200..=350 {
+        page.update(cx, |p, cx| {
+            p.places.width = Some(width as f32);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mut at = |name: &'static str| cx.debug_bounds(name).unwrap().origin;
+        let (desktop, downloads, documents) = (at("fe-place-desktop"), at("fe-place-downloads"), at("fe-place-documents"));
+        let (pictures, videos) = (at("fe-place-pictures"), at("fe-place-videos"));
+        assert_eq!((desktop.y, desktop.y), (downloads.y, documents.y), "{width} px");
+        assert!(pictures.y > desktop.y && pictures.y == videos.y, "{width} px");
+        assert_eq!((pictures.x, videos.x), (desktop.x, documents.x), "{width} px");
+    }
+}
+
 #[gpui::test]
 fn the_bar_of_a_drive_is_as_long_as_it_is_full(cx: &mut TestAppContext) {
     let (_root, page, home, cx) = open(cx, work);
