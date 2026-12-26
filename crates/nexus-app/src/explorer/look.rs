@@ -31,7 +31,14 @@ pub struct Look {
     pub marked: Rgba8,
     /// The cursor's line and the tick of a marked row.
     pub accent: Rgba8,
+    /// The place of the sidebar that is open. The sidebar lies on the desk.
+    pub place: Rgba8,
+    /// What is free of a drive, under the bar of what is taken.
+    pub track: Rgba8,
 }
+
+/// A drive as full as this is nearly full.
+const NEARLY_FULL: f32 = 0.9;
 
 /// How one row is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +67,14 @@ impl Look {
             hover: p.text.with_alpha(0.06),
             marked: p.primary.with_alpha(if p.is_light { 0.12 } else { 0.16 }),
             accent: p.primary,
+            place: p.text.with_alpha(0.11),
+            track: p.text.with_alpha(0.14),
         }
+    }
+
+    /// The bar of a drive of which the part `used` (0 to 1) is taken.
+    pub fn bar(&self, p: &AppPalette, used: f32) -> Rgba8 {
+        if used >= NEARLY_FULL { p.error } else { p.warning }
     }
 
     /// A row; `strong` for a folder, whose name is brighter than a file's.
@@ -134,6 +148,28 @@ mod tests {
                 let r = ratio(look.accent, below);
                 assert!(r >= NON_TEXT_MINIMUM, "{name}: the accent on {ground} is {r:.2}:1");
             }
+        }
+    }
+
+    #[test]
+    fn the_places_are_readable_in_every_theme() {
+        for (name, p, look) in all() {
+            assert_ne!(look.place, look.hover, "{name}: the open place is not the one under the pointer");
+            let grounds = [Cf::from(look.desk), over(look.hover, look.desk), over(look.place, look.desk)];
+            for ground in grounds {
+                for text in [p.primary_text(), p.text] {
+                    let r = ratio(text, ground);
+                    assert!(r >= TEXT_MINIMUM, "{name}: {text:?} is {r:.2}:1");
+                }
+                for used in [0.5, 0.95] {
+                    let r = ratio(look.bar(p, used), ground);
+                    assert!(r >= NON_TEXT_MINIMUM, "{name}: the bar at {used} is {r:.2}:1");
+                }
+            }
+            // Red from 90% on.
+            assert_eq!(look.bar(p, 0.899), look.bar(p, 0.0), "{name}");
+            assert_eq!(look.bar(p, 0.9), look.bar(p, 1.0), "{name}");
+            assert_ne!(look.bar(p, 0.899), look.bar(p, 0.9), "{name}");
         }
     }
 

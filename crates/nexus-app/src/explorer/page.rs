@@ -91,6 +91,8 @@ pub struct ExplorerPage {
     pub(super) archive_seq: u64,
     /// What the folders hold, for the Size column.
     pub(super) sizes: crate::explorer::sizes::FolderSizes,
+    /// What the sidebar beside a single pane shows.
+    pub(super) places: crate::explorer::places::Places,
 }
 
 /// Runs `f` on the root view once the current update is over: the page is
@@ -156,6 +158,7 @@ impl ExplorerPage {
             archive: None,
             archive_seq: 0,
             sizes: Default::default(),
+            places: Default::default(),
         };
         page.add_tab(NodeTarget::Local, window, cx);
         page
@@ -520,6 +523,7 @@ impl ExplorerPage {
         if pane.target.is_local() {
             let dir = pane.path.clone();
             self.sizes.touched(&dir);
+            self.places.outdated();
         }
         self.load(tab, side, cx);
     }
@@ -535,7 +539,7 @@ impl ExplorerPage {
 
     // ---- navigation ----
 
-    fn close_filter(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_filter(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.tab_mut().pane_mut(side);
         pane.state.close_filter();
         let input = pane.filter_input.clone();
@@ -934,6 +938,16 @@ impl ExplorerPage {
             items.push(self.menu_item(cx, format!("Copy Path{suffix}"), Some(IconName::CopyOutlined), None, true, move |this, _, cx| {
                 this.copy_paths(paths.clone(), cx)
             }));
+            if let [one] = targets.as_slice()
+                && one.is_dir
+                && self.tab().pane(side).target.is_local()
+            {
+                let (path, pinned) = (one.path.clone(), self.is_pinned(&one.path));
+                let label = if pinned { "Unpin from Sidebar" } else { "Pin to Sidebar" };
+                items.push(self.menu_item(cx, label, Some(IconName::PushPinOutlined), None, true, move |this, _, cx| {
+                    this.set_pin(path.clone(), !pinned, cx)
+                }));
+            }
             let other = self.other_pane_label(side);
             items.push(self.menu_item(cx, format!("Copy to {other}{suffix}"), Some(IconName::FileCopyOutlined), Some("C"), true, move |this, window, cx| {
                 this.ask_transfer(side, false, window, cx)

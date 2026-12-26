@@ -189,6 +189,11 @@ icons! {
     ReportOutlined => "report_outlined.svg",
     BrokenImageOutlined => "broken_image_outlined.svg",
     KeyboardArrowRight => "keyboard_arrow_right.svg",
+    HomeOutlined => "home_outlined.svg",
+    PushPinOutlined => "push_pin_outlined.svg",
+    DesktopWindowsOutlined => "desktop_windows_outlined.svg",
+    MusicNote => "music_note.svg",
+    MovieOutlined => "movie_outlined.svg",
 }
 
 /// Between an icon's path and its turn in degrees.

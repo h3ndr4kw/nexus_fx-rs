@@ -2591,3 +2591,269 @@ fn a_count_stops_when_its_folder_is_left(cx: &mut TestAppContext) {
         assert!(!walking.iter().any(|path| path.ends_with("alpha")), "{walking:?}");
     });
 }
+
+// ---- the sidebar of places ----
+
+use std::collections::HashMap;
+
+use nexus_core::files::{DriveInfo, DriveKind, DriveSpace, LocalDrive, UserFolder};
+
+use crate::explorer::places::PlacesSource;
+
+const GB: u64 = 1 << 30;
+
+/// A computer with the drives C, D and Z. Z is on another one and says
+/// nothing for as long as `dead` is locked.
+struct FakePlaces {
+    folders: Vec<(UserFolder, String)>,
+    clouds: Vec<String>,
+    free: Mutex<HashMap<char, u64>>,
+    dead: Mutex<()>,
+    asked: Mutex<Vec<char>>,
+}
+
+impl PlacesSource for FakePlaces {
+    fn drives(&self) -> Vec<LocalDrive> {
+        let kind = |letter| if letter == 'Z' { DriveKind::Network } else { DriveKind::Disk };
+        ['C', 'D', 'Z'].map(|letter| LocalDrive { letter, kind: kind(letter) }).to_vec()
+    }
+    fn drive_info(&self, drive: LocalDrive) -> DriveInfo {
+        self.asked.lock().unwrap().push(drive.letter);
+        if drive.letter == 'Z' {
+            drop(self.dead.lock().unwrap());
+        }
+        let free = self.free.lock().unwrap()[&drive.letter];
+        DriveInfo { label: String::new(), space: Some(DriveSpace { total: 100 * GB, free }) }
+    }
+    fn folders(&self) -> Vec<(UserFolder, String)> {
+        self.folders.clone()
+    }
+    fn clouds(&self) -> Vec<String> {
+        self.clouds.clone()
+    }
+}
+
+/// `home/work` is the desktop, `home/cloud` the folder of OneDrive.
+fn with_places(page: &Entity<ExplorerPage>, home: &Path, cx: &mut VisualTestContext) -> Arc<FakePlaces> {
+    let at = |name: &str| home.join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(home.join("cloud")).unwrap();
+    let fake = Arc::new(FakePlaces {
+        folders: vec![(UserFolder::Desktop, at("work"))],
+        clouds: vec![at("cloud")],
+        free: Mutex::new([('C', 5 * GB), ('D', 75 * GB), ('Z', GB)].into()),
+        dead: Mutex::new(()),
+        asked: Mutex::default(),
+    });
+    let source = fake.clone();
+    page.update(cx, |p, cx| {
+        p.set_places(source);
+        cx.notify();
+    });
+    fake
+}
+
+/// What is free on the drive `letter`, once it said so.
+fn free(page: &ExplorerPage, letter: char) -> Option<u64> {
+    page.places.info.get(&letter)?.space.map(|space| space.free)
+}
+
+#[gpui::test]
+fn the_sidebar_needs_one_pane_on_this_computer(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let fake = with_places(&page, &home, cx);
+    let side = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| p.places_side())
+    };
+    assert_eq!(side(cx), None);
+    assert!(fake.asked.lock().unwrap().is_empty(), "nothing is asked for a sidebar that is not there");
+    cx.simulate_keystrokes("ctrl-d");
+    assert_eq!(side(cx), Some(Side::Left));
+    // The other pane, in its place.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(side(cx), Some(Side::Right));
+    cx.simulate_keystrokes("tab");
+    on_a_node(&root, &page, cx);
+    assert_eq!(side(cx), None);
+    // The other one is on this computer still.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(side(cx), Some(Side::Right));
+}
+
+#[gpui::test]
+fn a_drive_that_does_not_answer_holds_nobody_up(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let fake = with_places(&page, &home, cx);
+    let dead = fake.dead.lock().unwrap();
+    cx.simulate_keystrokes("ctrl-d");
+    wait(cx, &page, "C and D", |p| free(p, 'C') == Some(5 * GB) && free(p, 'D') == Some(75 * GB));
+    assert_eq!(page.read_with(cx, |p, _| p.places.drives.len()), 3, "Z has its row");
+    // Refresh asks again, but not the one that has yet to answer.
+    fake.free.lock().unwrap().insert('C', 4 * GB);
+    page.update(cx, |p, cx| p.refresh(Side::Left, cx));
+    wait(cx, &page, "C anew", |p| free(p, 'C') == Some(4 * GB));
+    assert_eq!(page.read_with(cx, |p, _| free(p, 'Z')), None);
+    drop(dead);
+    wait(cx, &page, "Z", |p| free(p, 'Z') == Some(GB));
+    assert_eq!(fake.asked.lock().unwrap().iter().filter(|letter| **letter == 'Z').count(), 1);
+}
+
+#[gpui::test]
+fn the_drives_are_left_alone_while_another_page_is_in_front(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let fake = with_places(&page, &home, cx);
+    cx.simulate_keystrokes("ctrl-d");
+    wait(cx, &page, "the drives", |p| ['C', 'D', 'Z'].iter().all(|letter| free(p, *letter).is_some()));
+    let asked = fake.asked.lock().unwrap().len();
+    root.update(cx, |r, cx| r.select_page(Page::Nexus, cx));
+    cx.run_until_parked();
+    // Due again, and drawn, as every page is with the window.
+    page.update(cx, |p, cx| {
+        p.places.outdated();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(fake.asked.lock().unwrap().len(), asked);
+    root.update(cx, |r, cx| r.select_page(Page::FileExplorer, cx));
+    cx.run_until_parked();
+    assert!(fake.asked.lock().unwrap().len() > asked);
+}
+
+/// One pane, in `home`, with every answer there.
+fn one_pane(page: &Entity<ExplorerPage>, home: &Path, cx: &mut VisualTestContext) -> Arc<FakePlaces> {
+    let fake = with_places(page, home, cx);
+    cx.simulate_keystrokes("ctrl-d");
+    wait(cx, page, "the places", |p| !p.places.folders.is_empty() && ['C', 'D', 'Z'].iter().all(|l| free(p, *l).is_some()));
+    fake
+}
+
+#[gpui::test]
+fn a_place_opens_in_the_pane(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let at = |name: &str| home.join(name).to_string_lossy().into_owned();
+    cx.simulate_keystrokes("ctrl-l");
+    one_pane(&page, &home, cx);
+    let right = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().pane(Side::Right).path.clone());
+    // What is typed in the filter is for the folder that is left.
+    cx.simulate_keystrokes("/");
+    cx.run_until_parked();
+    cx.simulate_input("wor");
+    for (place, dir) in [("fe-place-desktop", at("work")), ("fe-place-cloud-0", at("cloud")), ("fe-place-home", home.to_string_lossy().into_owned())] {
+        click(cx, place);
+        wait(cx, &page, place, loaded);
+        assert_eq!(right(cx), dir);
+        assert!(!page.read_with(cx, |p, _| p.tab().pane(Side::Right).state.filtering()));
+    }
+    // The keyboard is the list's.
+    cx.simulate_keystrokes("j");
+    assert_eq!(page.read_with(cx, |p, _| p.tab().pane(Side::Right).state.cursor()), Some(1));
+    assert_eq!(path(&page, cx), home.to_string_lossy(), "the pane that is not shown stays");
+    // Two panes, and a node: no sidebar.
+    cx.simulate_keystrokes("ctrl-d");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-places").is_none());
+}
+
+#[gpui::test]
+fn the_bar_of_a_drive_is_as_long_as_it_is_full(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let fake = with_places(&page, &home, cx);
+    let dead = fake.dead.lock().unwrap();
+    cx.simulate_keystrokes("ctrl-d");
+    wait(cx, &page, "C and D", |p| free(p, 'C').is_some() && free(p, 'D').is_some());
+    let width = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).map(|b| f32::from(b.size.width));
+    let track = width(cx, "fe-place-track-C").unwrap();
+    assert!(track > 100.0, "{track}");
+    assert!((width(cx, "fe-place-bar-C").unwrap() - track * 0.95).abs() <= 1.0);
+    assert!((width(cx, "fe-place-bar-D").unwrap() - track * 0.25).abs() <= 1.0);
+    // The one that says nothing has its row, and no bar.
+    assert!(width(cx, "fe-place-drive-Z").is_some());
+    assert_eq!(width(cx, "fe-place-track-Z"), None);
+    drop(dead);
+}
+
+/// The pinned folders, as they are in the settings.
+fn pinned(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<String> {
+    root.read_with(cx, |r, _| r.workspace().settings().lock().unwrap().get().file_explorer_pins.clone())
+}
+
+#[gpui::test]
+fn a_folder_is_pinned_and_let_go(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    in_work(&page, &home, cx);
+    let alpha = home.join("work").join("alpha").to_string_lossy().into_owned();
+    // Only a folder, and only one.
+    let offers = |cx: &mut VisualTestContext, name: &str| {
+        menu_labels(&page, cx, name).into_iter().filter(|label| label.contains("Sidebar")).collect::<Vec<_>>()
+    };
+    assert_eq!(offers(cx, "alpha"), ["Pin to Sidebar|"]);
+    assert!(offers(cx, "beta.txt").is_empty() && offers(cx, "..").is_empty());
+    page.update(cx, |p, cx| p.set_pin(alpha.clone(), true, cx));
+    until(cx, "the pin", |cx| (!pinned(&root, cx).is_empty()).then_some(()));
+    // Pinned once, however often it is.
+    page.update(cx, |p, cx| p.set_pin(format!("{alpha}{}", std::path::MAIN_SEPARATOR), true, cx));
+    wait(cx, &page, "the word", |p| p.status_text().is_some());
+    assert_eq!(pinned(&root, cx).len(), 1);
+    assert_eq!(offers(cx, "alpha"), ["Unpin from Sidebar|"]);
+    one_pane(&page, &home, cx);
+    click(cx, "fe-place-pin-0");
+    wait(cx, &page, "alpha", loaded);
+    assert_eq!(path(&page, cx).trim_end_matches(std::path::MAIN_SEPARATOR), alpha);
+    // Its own menu: Open, and Unpin.
+    let at = cx.debug_bounds("fe-place-pin-0").unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "popup-menu-row-1");
+    until(cx, "no pin", |cx| pinned(&root, cx).is_empty().then_some(()));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fe-place-pin-0").is_none());
+}
+
+#[gpui::test]
+fn a_pinned_folder_that_is_gone_can_be_tried_again(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    let gone = home.join("gone");
+    page.update(cx, |p, cx| p.set_pin(gone.to_string_lossy().into_owned(), true, cx));
+    until(cx, "the pin", |cx| (!pinned(&root, cx).is_empty()).then_some(()));
+    one_pane(&page, &home, cx);
+    let body = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tab().pane(Side::Left).body());
+    click(cx, "fe-place-pin-0");
+    wait(cx, &page, "the error", loaded);
+    assert_eq!(body(cx), Body::Error);
+    std::fs::create_dir(&gone).unwrap();
+    click(cx, "fe-place-pin-0");
+    wait(cx, &page, "the folder", loaded);
+    assert_eq!(body(cx), Body::List);
+}
+
+#[gpui::test]
+fn the_sidebar_is_as_wide_as_it_was_dragged(cx: &mut TestAppContext) {
+    let (root, page, home, cx) = open(cx, work);
+    one_pane(&page, &home, cx);
+    let width = |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("fe-places").unwrap().size.width);
+    let stored = |cx: &mut VisualTestContext| {
+        root.read_with(cx, |r, _| r.workspace().settings().lock().unwrap().get().file_explorer_places_width)
+    };
+    let drag = |cx: &mut VisualTestContext, by: f32| {
+        let from = cx.debug_bounds("fe-places-handle").unwrap().center();
+        let to = point(from.x + px(by), from.y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    assert_eq!(width(cx), 230.0);
+    drag(cx, 40.0);
+    assert_eq!(width(cx), 270.0);
+    until(cx, "the save", |cx| (stored(cx) == 270.0).then_some(()));
+    drag(cx, 500.0);
+    assert_eq!(width(cx), 350.0);
+    drag(cx, -300.0);
+    assert_eq!(width(cx), 200.0);
+    // Two clicks: as it was at first.
+    let at = cx.debug_bounds("fe-places-handle").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: 2, first_mouse: false });
+    cx.run_until_parked();
+    assert_eq!(width(cx), 230.0);
+    until(cx, "the save", |cx| (stored(cx) == 230.0).then_some(()));
+}
