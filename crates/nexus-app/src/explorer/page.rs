@@ -628,7 +628,7 @@ impl ExplorerPage {
         self.load(tab, side, cx);
     }
 
-    /// The arrow button of `side` (`_mirrorToOtherPane`): the other pane
+    /// The sync button of `side` (`_mirrorToOtherPane`): the other pane
     /// opens this pane's folder, two panes are shown, and `side` stays the
     /// active one. The other pane keeps its node unless a local folder would
     /// be shown on a node (or the reverse): then it takes this pane's.

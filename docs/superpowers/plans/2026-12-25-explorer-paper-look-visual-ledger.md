@@ -39,7 +39,8 @@ other 16 themes with the eye.
 | Buttons of the header | boxes | plain icons, lit under the pointer |
 | Path | a box, blue or green | a soft field without an edge |
 | Up and New Folder (2026-12-26) | in the menu and on a key only | buttons too, before and after the path, each an icon |
-| Source button | blue, green for a server | neutral, green for a server |
+| Source button | blue, green for a server; `Local Drive (C)` | neutral, green for a server; `C` |
+| Folder to the other pane | an arrow that points at it | the sync icon |
 | Filter | green edge | accent edge |
 | Column of the order | blue | the strong text colour, and the arrow |
 | Footer and status bar | a line above each | no lines |

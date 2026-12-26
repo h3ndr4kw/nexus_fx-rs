@@ -1740,7 +1740,7 @@ fn closing_the_window_with_an_archive_job_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_arrow_opens_this_folder_in_the_other_pane(cx: &mut TestAppContext) {
+fn the_sync_button_opens_this_folder_in_the_other_pane(cx: &mut TestAppContext) {
     let (_root, page, home, cx) = open(cx, work);
     in_work(&page, &home, cx);
     let work_dir = home.join("work").to_string_lossy().into_owned();
@@ -1755,7 +1755,7 @@ fn the_arrow_opens_this_folder_in_the_other_pane(cx: &mut TestAppContext) {
         assert_eq!(p.tab().active, Side::Left, "this pane stays the active one");
         assert!(p.tab().dual);
     });
-    // The right pane's arrow points back: it sends its own folder to the left.
+    // The right pane's button sends its own folder to the left.
     let sub = home.join("work").join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     page.update(cx, |p, cx| p.go_to(Side::Right, sub.to_string_lossy().into_owned(), cx));
@@ -1846,10 +1846,10 @@ fn up_stands_before_the_path_and_new_folder_after_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_arrow_turns_dual_on_and_a_local_folder_never_goes_to_a_node(cx: &mut TestAppContext) {
+fn the_sync_button_turns_dual_on_and_a_local_folder_never_goes_to_a_node(cx: &mut TestAppContext) {
     let (root, page, home, cx) = open(cx, work);
     in_work(&page, &home, cx);
-    // One pane shown: the arrow is the way to the second.
+    // One pane shown: the button is the way to the second.
     page.update(cx, |p, cx| p.toggle_dual(cx));
     assert!(!page.read_with(cx, |p, _| p.tab().dual));
     page.update_in(cx, |p, window, cx| p.mirror_to_other_pane(Side::Left, window, cx));

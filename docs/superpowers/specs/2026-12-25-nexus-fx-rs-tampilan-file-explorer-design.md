@@ -77,6 +77,9 @@ di header tiap panel: `[Up] [path] [New Folder] [sumber] [panel lain] [CLI] [Ref
 - Panel yang tombolnya diklik menjadi panel aktif, seperti Refresh.
 - Keduanya hanya ikon; nama dan pintasannya di tooltip. Tulisan `New Folder` seperti di gambar sempat dibuat,
   lalu dihilangkan atas permintaan pemilik. Path selalu punya 84 px.
+- Tombol "buka folder ini di panel lain" memakai ikon sinkron, bukan panah, dan tombol sumber hanya menulis huruf
+  drive-nya: `C`, bukan `Local Drive (C)`. Daftar pilihan sumber tetap menulis `Local Drive (C)`
+  *(Keputusan Claude)*.
 
 ## 6. Untuk pembangun
 

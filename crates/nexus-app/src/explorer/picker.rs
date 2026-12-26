@@ -37,7 +37,7 @@ pub struct Choice {
 impl Choice {
     fn title(&self) -> String {
         match self.drive {
-            // As the source selector then names it (`source_label`).
+            // Written out: the source selector has the letter only.
             Some(d) => format!("Local Drive ({})", d.letter),
             None => node_title(&self.node).to_string(),
         }

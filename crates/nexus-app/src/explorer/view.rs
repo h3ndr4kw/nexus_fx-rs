@@ -295,7 +295,7 @@ impl ExplorerPage {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.ask_path(side, window, cx)))
                     .child(icon(IconName::EditOutlined, 14.0, p.muted())),
             );
-        // Up, New Folder and Refresh; the arrow and the CLI button are not drawn
+        // Up, New Folder and Refresh; the sync and the CLI button are not drawn
         // while a terminal is shown.
         let buttons = if self.tab().cli.shown { 3.0 } else { 5.0 };
         // Not in Dart (owner, 2026-12-26): both are in the menu and on a key.
@@ -354,19 +354,15 @@ impl ExplorerPage {
                 this.refresh(side, cx);
             }))
             .child(icon(IconName::Refresh, 16.0, p.text));
-        // Open this folder in the other pane: the arrow points at it.
-        let (arrow, arrow_id) = match side {
-            Side::Left => (IconName::ArrowForward, "fe-mirror-left"),
-            Side::Right => (IconName::ArrowBack, "fe-mirror-right"),
-        };
+        // Open this folder in the other pane (in Dart an arrow that points at it).
         let mirror = control(("fe-mirror", side.index()), &look)
-            .debug_selector(move || arrow_id.to_string())
+            .debug_selector(move || format!("fe-mirror-{}", side.name()))
             .ml(px(CONTROL_GAP))
             .w(px(CONTROL))
             .justify_center()
             .tooltip(dart_tooltip("Open this folder in the other pane"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.mirror_to_other_pane(side, window, cx)))
-            .child(icon(arrow, 16.0, p.text));
+            .child(icon(IconName::Sync, 16.0, p.text));
         let cli_id = match side {
             Side::Left => "fe-cli-left",
             Side::Right => "fe-cli-right",

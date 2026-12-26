@@ -196,15 +196,15 @@ pub fn tab_label(target: &NodeTarget) -> String {
     if target.is_local() { "Local Explorer".to_string() } else { format!("SFTP: {}", target.label()) }
 }
 
-/// The text of the source selector: `SFTP: lab`, `Local Drive (C)` for a
-/// local path with a drive letter, or `Local`.
+/// The text of the source selector: `SFTP: lab`, `C` for a local path with a
+/// drive letter (owner, 2026-12-26; in Dart `Local Drive (C)`), or `Local`.
 pub fn source_label(target: &NodeTarget, path: &str) -> String {
     if !target.is_local() {
         return format!("SFTP: {}", target.label());
     }
     let b = path.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        format!("Local Drive ({})", (b[0] as char).to_ascii_uppercase())
+        (b[0] as char).to_ascii_uppercase().to_string()
     } else {
         "Local".to_string()
     }
@@ -327,8 +327,8 @@ mod tests {
         assert_eq!(tab_label(&NodeTarget::Local), "Local Explorer");
         assert_eq!(tab_label(&lab), "SFTP: SSH (10.0.0.5)");
         assert_eq!(source_label(&lab, "/home"), "SFTP: SSH (10.0.0.5)");
-        assert_eq!(source_label(&NodeTarget::Local, r"c:\Users"), "Local Drive (C)");
-        assert_eq!(source_label(&NodeTarget::Local, r"D:\"), "Local Drive (D)");
+        assert_eq!(source_label(&NodeTarget::Local, r"c:\Users"), "C");
+        assert_eq!(source_label(&NodeTarget::Local, r"D:\"), "D");
         assert_eq!(source_label(&NodeTarget::Local, "/home/me"), "Local");
         assert_eq!(source_label(&NodeTarget::Local, r"\\server\share"), "Local");
     }
@@ -412,7 +412,7 @@ mod tests {
     fn the_source_button_leaves_the_path_its_room() {
         // Five buttons, as while no terminal is shown.
         let source = |width| source_room(width, 160.0);
-        // `Local (C:)` can be read in the smallest window too.
+        // The start of a server's name can be read in the smallest window too.
         assert_eq!(source(390.0), 120.0);
         // The name of a server has more room in a wide pane.
         assert_eq!(source(760.0), 434.0);
