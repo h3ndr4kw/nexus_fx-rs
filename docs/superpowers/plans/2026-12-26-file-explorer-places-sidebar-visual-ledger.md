@@ -2,7 +2,7 @@
 
 The owner's picture of 2026-12-26 (the sidebar of Arke) against the File Explorer, looked at in the real app with a
 throwaway home: Herdr (sans serif, standard rows) in a window 1180 x 720, and Light (monospace, large rows) in
-windows 800 x 500 and 1180 x 720, at 125%.
+windows 800 x 500 and 1180 x 720, at 125%; and Herdr at exactly 100% (the zoom of the app at 0.8).
 
 ## 1. As in the picture
 
@@ -26,6 +26,7 @@ windows 800 x 500 and 1180 x 720, at 125%.
 - The bar of C, 93% full, is red; the one of D is not.
 - A OneDrive folder made while nobody touched the window came by itself within 11.5 s. The first build did not do
   that: the timer rang a little before the numbers were due, and nothing asked again.
+- At 100% the tiles stand three to a row. The first build put two in a row there, as the review found.
 - In the smallest window the sidebar scrolls and the pane keeps Name, Modified and Size.
 
 ## 4. Measured and not tried
