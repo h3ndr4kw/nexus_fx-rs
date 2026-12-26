@@ -167,10 +167,14 @@ impl ExplorerPage {
             |places, (folders, clouds)| (places.folders, places.clouds) = (folders, clouds),
             cx,
         );
-        // Drawn again then, it asks again.
+        // Painted again then, it asks again. The timer decides that it is due:
+        // it may ring a little before `asked` is as old as that.
         self.places.again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(EVERY).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |this, cx| {
+                this.places.outdated();
+                cx.notify();
+            });
         }));
         cx.notify();
     }

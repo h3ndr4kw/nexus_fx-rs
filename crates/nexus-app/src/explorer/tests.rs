@@ -2727,6 +2727,19 @@ fn one_pane(page: &Entity<ExplorerPage>, home: &Path, cx: &mut VisualTestContext
     fake
 }
 
+/// Nobody touches the page, and the numbers follow all the same. The clock of
+/// the test runs ahead of the real one, as a timer that rings a little early.
+#[gpui::test]
+fn the_drives_are_asked_again_every_ten_seconds(cx: &mut TestAppContext) {
+    let (_root, page, home, cx) = open(cx, work);
+    let fake = one_pane(&page, &home, cx);
+    for gb in [4, 3] {
+        fake.free.lock().unwrap().insert('C', gb * GB);
+        cx.executor().advance_clock(Duration::from_secs(10));
+        wait(cx, &page, "C anew", |p| free(p, 'C') == Some(gb * GB));
+    }
+}
+
 #[gpui::test]
 fn a_place_opens_in_the_pane(cx: &mut TestAppContext) {
     let (_root, page, home, cx) = open(cx, work);

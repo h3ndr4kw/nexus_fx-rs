@@ -267,25 +267,22 @@ impl ExplorerPage {
         self.place_box(PlaceId::Drive(letter), drive.root(), tip, pen, cx)
             .h(px(self.place_height() + 8.0))
             .pl(px(PAD + INDENT))
-            .child(icon(IconName::StorageRounded, size, Tint::Muted.color(p)))
+            .flex_col()
+            .items_stretch()
+            .justify_center()
+            .gap(px(4.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(ICON_GAP))
-                            .child(self.place_label(drive_title(drive, info), p))
-                            .children(free),
-                    )
-                    .children(bar),
+                    .flex_row()
+                    .items_center()
+                    .gap(px(ICON_GAP))
+                    .child(icon(IconName::StorageRounded, size, Tint::Muted.color(p)))
+                    .child(self.place_label(drive_title(drive, info), p))
+                    .children(free),
             )
+            // Under the name, not under the icon.
+            .children(bar.map(|bar| div().pl(px(size + ICON_GAP)).child(bar)))
             .into_any_element()
     }
 }
