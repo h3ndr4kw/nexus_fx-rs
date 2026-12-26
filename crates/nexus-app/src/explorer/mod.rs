@@ -16,6 +16,8 @@ pub mod model;
 pub mod ops;
 pub mod page;
 pub mod picker;
+mod places;
+mod places_view;
 pub mod reveal;
 mod sizes;
 pub mod transfer;

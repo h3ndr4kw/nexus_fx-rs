@@ -60,7 +60,7 @@ pub fn tick_size(density: Density) -> f32 {
     if density == Density::Compact { 12.0 } else { 14.0 }
 }
 
-fn icon(name: IconName, size: f32, color: Rgba8) -> gpui::Svg {
+pub(super) fn icon(name: IconName, size: f32, color: Rgba8) -> gpui::Svg {
     svg().path(name.path()).size(px(size)).flex_shrink_0().text_color(color.hsla())
 }
 
@@ -76,7 +76,7 @@ fn control(id: impl Into<gpui::ElementId>, look: &Look) -> Stateful<Div> {
 }
 
 impl ExplorerPage {
-    fn text(&self, size: f32) -> Div {
+    pub(super) fn text(&self, size: f32) -> Div {
         text_in(self.prefs.font, size)
     }
 
@@ -991,10 +991,21 @@ impl ExplorerPage {
                 .child(self.divider(p, cx))
                 .child(self.slot(Side::Right, None, total - left, p, cx))
         } else {
-            area.child(self.slot(Side::Left, None, width, p, cx))
+            // The active one, so that the keys work on what is to be seen (in
+            // Dart always the left one).
+            area.child(self.slot(self.tab().active, None, width, p, cx))
         };
         // The gap of the app's panels, around the sheets too.
-        div().flex_1().min_h_0().flex().flex_row().px(px(PANEL_GAP)).pt(px(PANEL_GAP)).child(area).into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .px(px(PANEL_GAP))
+            .pt(px(PANEL_GAP))
+            .when(self.places_side().is_some(), |d| d.child(self.places_bar(p, cx)))
+            .child(area)
+            .into_any_element()
     }
 
     /// The status bar line of a running compress or extract
@@ -1143,9 +1154,17 @@ impl Render for ExplorerPage {
             .rounded_b(px(7.0))
             .bg(Look::of(p).desk.hsla())
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                this.drag_moved(f32::from(e.position.x), e.pressed_button == Some(MouseButton::Left), cx)
+                let (x, pressed) = (f32::from(e.position.x), e.pressed_button == Some(MouseButton::Left));
+                this.drag_moved(x, pressed, cx);
+                this.places_dragged(x, pressed, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_ended(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.drag_ended(cx);
+                    this.places_drag_ended(cx);
+                }),
+            )
             .child(self.tab_strip(style, width_setting, p, cx))
             .child(self.panes(p, cx))
             .child(self.status_bar(p, cx))

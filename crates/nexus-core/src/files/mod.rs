@@ -15,6 +15,7 @@ pub mod local;
 pub mod models;
 pub mod ops;
 pub mod pane;
+pub mod places;
 pub mod prefs;
 pub mod remote;
 pub mod service;
@@ -30,5 +31,6 @@ pub use local::{
 };
 pub use ops::validate_new_name;
 pub use pane::PaneState;
+pub use places::{DriveInfo, DriveSpace, UserFolder, cloud_folders, drive_info, drive_title, user_folders};
 pub use remote::{LIST_TIMEOUT, NodeTarget, REMOTE_START_DIR, RemoteLink, mirror_target};
 pub use prefs::{Density, ExplorerFont, IconTheme, StatusBarStyle};

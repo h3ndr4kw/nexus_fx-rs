@@ -143,7 +143,7 @@ impl ExplorerPage {
         let mut wanted = VecDeque::new();
         for side in [Side::Left, Side::Right] {
             let pane = tab.pane(side);
-            let covered = (tab.cli.shown && tab.cli.side == side) || (!tab.dual && side == Side::Right);
+            let covered = (tab.cli.shown && tab.cli.side == side) || (!tab.dual && side != tab.active);
             if covered || !pane.target.is_local() {
                 continue;
             }

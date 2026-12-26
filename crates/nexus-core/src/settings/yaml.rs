@@ -51,6 +51,8 @@ const KNOWN_KEYS: &[&str] = &[
     "file_explorer_archive_format",
     "file_explorer_sort_key",
     "file_explorer_sort_descending",
+    "file_explorer_pins",
+    "file_explorer_places_width",
     "nexus_terminal_font_family",
     "nexus_terminal_font_size",
     "status_bar_font_size",
@@ -282,6 +284,11 @@ pub fn parse_settings(text_in: &str) -> Result<Settings, SettingsError> {
     if let Some(v) = text(m, "file_explorer_sort_descending") {
         s.file_explorer_sort_descending = v.trim() == "true";
     }
+    if let Some(Value::Sequence(items)) = get(m, "file_explorer_pins") {
+        let paths = items.iter().filter_map(scalar).map(|path| path.trim().to_string());
+        s.file_explorer_pins = dedup(paths.filter(|path| !path.is_empty()).collect());
+    }
+    num_into(m, "file_explorer_places_width", PLACES_WIDTH_MIN, PLACES_WIDTH_MAX, &mut s.file_explorer_places_width);
 
     enum_into(m, "nexus_terminal_font_family", TerminalFontFamily::ALL, |f, v| {
         let v = v.trim().to_lowercase();
@@ -480,6 +487,15 @@ pub fn render_settings(s: &Settings) -> String {
     line!("file_explorer_archive_format: {}", dq(&s.file_explorer_archive_format));
     line!("file_explorer_sort_key: {}", dq(&s.file_explorer_sort_key));
     line!("file_explorer_sort_descending: {}", s.file_explorer_sort_descending);
+    if !s.file_explorer_pins.is_empty() {
+        line!("file_explorer_pins:");
+        for path in &s.file_explorer_pins {
+            line!("  - {}", sq(path));
+        }
+    }
+    if s.file_explorer_places_width != PLACES_WIDTH_DEFAULT {
+        line!("file_explorer_places_width: {}", s.file_explorer_places_width.round() as i64);
+    }
     line!("nexus_terminal_font_family: {}", dq(s.nexus_terminal_font_family.dart_name()));
     line!("nexus_terminal_font_size: {:?}", s.nexus_terminal_font_size);
     line!("status_bar_font_size: {:?}", s.status_bar_font_size);
@@ -545,6 +561,37 @@ mod tests {
         assert_eq!(on.matches("agents_by_group: true\n").count(), 1, "{on}");
         let read = parse_settings(&on).unwrap();
         assert!(read.agents_by_group && read.unknown_blocks.is_empty());
+    }
+
+    /// As the sounds: neither is a key of Dart.
+    #[test]
+    fn the_places_of_the_explorer_are_written_only_when_changed() {
+        let text = render_settings(&Settings::default());
+        assert!(!text.contains("file_explorer_pins") && !text.contains("file_explorer_places_width"), "{text}");
+        let pins = vec![r"D:\Work".to_string(), r"C:\it's here".to_string()];
+        let set = Settings { file_explorer_pins: pins.clone(), file_explorer_places_width: 260.4, ..Default::default() };
+        let text = render_settings(&set);
+        assert!(text.contains("file_explorer_pins:\n  - 'D:\\Work'\n  - 'C:\\it''s here'\n"), "{text}");
+        assert!(text.contains("file_explorer_places_width: 260\n"), "{text}");
+        let read = parse_settings(&text).unwrap();
+        assert_eq!((read.file_explorer_pins, read.file_explorer_places_width), (pins, 260.0));
+        assert!(read.unknown_blocks.is_empty(), "{:?}", read.unknown_blocks);
+    }
+
+    #[test]
+    fn pins_and_a_width_that_make_no_sense_are_left_out() {
+        let read = |text: &str| {
+            let s = parse_settings(text).unwrap();
+            (s.file_explorer_pins, s.file_explorer_places_width)
+        };
+        assert_eq!(read("file_explorer_pins: D:/Work\nfile_explorer_places_width: 5000\n"), (vec![], 230.0));
+        assert_eq!(read("file_explorer_pins:\nfile_explorer_places_width: wide\n"), (vec![], 230.0));
+        let list = "file_explorer_pins:\n  - D:/Work\n  - ' '\n  -\n  - [a, b]\n  - D:/Work\n  - ' E:/x '\n";
+        assert_eq!(read(list).0, ["D:/Work", "E:/x"]);
+        // Set by the app, out of range all the same.
+        let mut s = Settings { file_explorer_places_width: 9000.0, ..Default::default() };
+        s.clamp();
+        assert_eq!(s.file_explorer_places_width, 350.0);
     }
 
     #[test]
