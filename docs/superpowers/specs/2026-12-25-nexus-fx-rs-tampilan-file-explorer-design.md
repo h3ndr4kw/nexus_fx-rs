@@ -75,8 +75,8 @@ di header tiap panel: `[Up] [path] [New Folder] [sumber] [panel lain] [CLI] [Ref
 - **Up** membuka folder di atasnya (`Backspace`). Di akar drive atau server: redup dan tidak bisa diklik.
 - **New Folder** meminta nama lalu membuat folder di panel itu (`Shift+N`).
 - Panel yang tombolnya diklik menjadi panel aktif, seperti Refresh.
-- Tulisan `New Folder` hanya ada bila path dan tombol sumber masih punya 340 px; di panel yang lebih sempit
-  tinggal ikonnya, dengan nama dan pintasan di tooltip *(Keputusan Claude)*. Path selalu punya 84 px.
+- Keduanya hanya ikon; nama dan pintasannya di tooltip. Tulisan `New Folder` seperti di gambar sempat dibuat,
+  lalu dihilangkan atas permintaan pemilik. Path selalu punya 84 px.
 
 ## 6. Untuk pembangun
 

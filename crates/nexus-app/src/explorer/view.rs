@@ -19,7 +19,7 @@ use crate::explorer::drop::{FileDrag, can_drop_into};
 use crate::explorer::icons::entry_icon;
 use crate::explorer::look::{Look, SHEET_RADIUS, row_radius};
 use crate::explorer::model::{
-    Body, DIVIDER_WIDTH, Pane, Side, columns, dual_widths, header_room, idle_status, rows_in_sight, source_label, tab_label,
+    Body, DIVIDER_WIDTH, Pane, Side, columns, dual_widths, idle_status, rows_in_sight, source_label, source_room, tab_label,
 };
 use crate::explorer::page::{ExplorerPage, Tone, loading_text};
 use crate::nexus::tab_strip::{list_pad_left, tab_metrics, tab_width};
@@ -298,7 +298,6 @@ impl ExplorerPage {
         // Up, New Folder and Refresh; the arrow and the CLI button are not drawn
         // while a terminal is shown.
         let buttons = if self.tab().cli.shown { 3.0 } else { 5.0 };
-        let room = header_room(pane_width, buttons * (CONTROL + CONTROL_GAP));
         // Not in Dart (owner, 2026-12-26): both are in the menu and on a key.
         let up_id = ("fe-up", side.index());
         let up = if pane.parent().is_some() {
@@ -316,29 +315,20 @@ impl ExplorerPage {
         let new_folder = control(("fe-new-folder", side.index()), &look)
             .debug_selector(move || format!("fe-new-folder-{}", side.name()))
             .ml(px(CONTROL_GAP))
-            .map(|d| if room.label { d.px(px(8.0)) } else { d.w(px(CONTROL)).justify_center() })
+            .w(px(CONTROL))
+            .justify_center()
             .tooltip(dart_tooltip("New Folder (Shift+N)"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.activate(side, cx);
                 this.ask_new(side, true, window, cx);
             }))
-            .child(icon(IconName::CreateNewFolderOutlined, 16.0, p.text))
-            .when(room.label, |d| {
-                d.child(
-                    self.text(12.0)
-                        .debug_selector(move || format!("fe-new-folder-label-{}", side.name()))
-                        .ml(px(6.0))
-                        .whitespace_nowrap()
-                        .text_color(p.text.hsla())
-                        .child("New Folder"),
-                )
-            });
+            .child(icon(IconName::CreateNewFolderOutlined, 16.0, p.text));
         // Green says that the files are a server's.
         let source_ink = if pane.is_remote() { p.success } else { p.text };
         let source = control(("fe-source", side.index()), &look)
             .debug_selector(move || format!("fe-source-{}", side.name()))
             .ml(px(6.0))
-            .max_w(px(room.source))
+            .max_w(px(source_room(pane_width, buttons * (CONTROL + CONTROL_GAP))))
             .px(px(8.0))
             .tooltip(dart_tooltip("Change source (local or SSH host)"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_for_pane(side, window, cx)))

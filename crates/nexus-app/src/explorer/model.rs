@@ -285,32 +285,17 @@ pub fn columns(density: Density, pane_width: f32) -> Columns {
 }
 
 /// The edges of a pane, and the gap before its source button.
-pub const HEADER_EDGES: f32 = 24.0;
-/// What `New Folder` takes beside its icon, in the wider of the two fonts.
-pub const NEW_FOLDER_LABEL: f32 = 86.0;
+const HEADER_EDGES: f32 = 24.0;
 
-/// How the header of a pane shares its width.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HeaderRoom {
-    /// `New Folder` is written beside its icon.
-    pub label: bool,
-    /// The most that the source button may take.
-    pub source: f32,
-}
-
-/// The header of a pane as wide as `pane_width`, in which the buttons that are
-/// an icon only take `buttons`.
-pub fn header_room(pane_width: f32, buttons: f32) -> HeaderRoom {
+/// The most that the source button may take in the header of a pane as wide as
+/// `pane_width`, where the buttons that are an icon only take `buttons`. The
+/// path has the rest.
+pub fn source_room(pane_width: f32, buttons: f32) -> f32 {
     /// The path has more than its least where there is room for it.
     const LEAST_PATH: f32 = 84.0;
     const GOOD_PATH: f32 = 142.0;
-    /// What the path and the source button want before a word is written out.
-    const BEFORE_LABEL: f32 = 340.0;
-    let icons_only = pane_width - HEADER_EDGES - buttons;
-    let label = icons_only - NEW_FOLDER_LABEL >= BEFORE_LABEL;
-    let room = if label { icons_only - NEW_FOLDER_LABEL } else { icons_only };
-    let source = (room - GOOD_PATH).max((room - LEAST_PATH).min(120.0)).max(40.0);
-    HeaderRoom { label, source }
+    let room = pane_width - HEADER_EDGES - buttons;
+    (room - GOOD_PATH).max((room - LEAST_PATH).min(120.0)).max(40.0)
 }
 
 /// The rows of `pane` that are drawn: those that fit, and the one cut by
@@ -424,19 +409,17 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_is_written_out_only_where_the_path_keeps_its_room() {
+    fn the_source_button_leaves_the_path_its_room() {
         // Five buttons, as while no terminal is shown.
-        let room = |width| header_room(width, 160.0);
-        // Two panes in a window that fills a screen, and one pane alone.
-        assert!(room(760.0).label && room(1500.0).label);
-        // Two panes in a window 1166 wide, and in the smallest window.
-        assert!(!room(567.0).label && !room(390.0).label);
+        let source = |width| source_room(width, 160.0);
         // `Local (C:)` can be read in the smallest window too.
-        assert_eq!(room(390.0).source, 120.0);
+        assert_eq!(source(390.0), 120.0);
+        // The name of a server has more room in a wide pane.
+        assert_eq!(source(760.0), 434.0);
         // The path has 84 px at least, wherever a pane can be that narrow.
         for width in 370..2000 {
-            let HeaderRoom { label, source } = room(width as f32);
-            let path = width as f32 - HEADER_EDGES - 160.0 - if label { NEW_FOLDER_LABEL } else { 0.0 } - source;
+            let source = source(width as f32);
+            let path = width as f32 - HEADER_EDGES - 160.0 - source;
             assert!(path >= 84.0, "{width}: {path}");
             assert!(source >= 40.0, "{width}: {source}");
         }

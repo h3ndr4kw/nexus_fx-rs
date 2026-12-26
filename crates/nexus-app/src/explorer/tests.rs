@@ -1825,8 +1825,8 @@ fn the_new_folder_button_makes_a_folder_in_its_pane(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn up_stands_before_the_path_and_new_folder_after_it(cx: &mut TestAppContext) {
-    let (_root, page, _home, cx) = open(cx, work);
-    for (width, label) in [(1600.0, true), (800.0, false)] {
+    let (_root, _page, _home, cx) = open(cx, work);
+    for width in [1600.0, 800.0] {
         cx.simulate_resize(gpui::size(px(width), px(600.0)));
         cx.run_until_parked();
         for (side, wanted) in [
@@ -1840,13 +1840,9 @@ fn up_stands_before_the_path_and_new_folder_after_it(cx: &mut TestAppContext) {
             let pane = cx.debug_bounds(if side == "left" { "fe-pane-left" } else { "fe-pane-right" }).unwrap();
             assert!(at[0].left() >= pane.left() && at[4].right() <= pane.right(), "{width}, {side}: inside the pane");
             assert!(at[1].size.width >= px(84.0), "{width}, {side}: the path keeps its room");
+            assert_eq!(at[2].size, at[0].size, "{width}, {side}: New Folder is an icon, as Up is");
         }
-        assert_eq!(cx.debug_bounds("fe-new-folder-label-left").is_some(), label, "{width}");
     }
-    // One pane has the whole width.
-    page.update(cx, |p, cx| p.toggle_dual(cx));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("fe-new-folder-label-left").is_some());
 }
 
 #[gpui::test]
